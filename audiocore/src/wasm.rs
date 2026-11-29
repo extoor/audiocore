@@ -342,6 +342,16 @@ pub extern "C" fn mod_duration(h: u32) -> f64 {
     tracker(h, 0.0, |t| t.duration())
 }
 
+/// The engine's version (Cargo.toml): `major << 16 | minor << 8 | patch`.
+#[unsafe(no_mangle)]
+pub extern "C" fn audiocore_version() -> u32 {
+    env!("CARGO_PKG_VERSION")
+        .split('.')
+        .take(3)
+        .map(|p| p.parse::<u32>().unwrap_or(0).min(255))
+        .fold(0, |v, p| v << 8 | p)
+}
+
 /// The rate module `h` renders at, given the `rate` it was loaded for: that one, but a
 /// FLAC file's own (the worklet resamples it to the context's).
 #[unsafe(no_mangle)]

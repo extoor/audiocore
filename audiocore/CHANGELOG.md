@@ -6,7 +6,7 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
-## 0.2.0
+## 0.3.0
 
 - Pro Tracker 2 (`pt2`) and Sound Tracker, compiled (`stc`), on the row machinery of
   `rows` (the pattern streams read into rows, then positions, rows and frames), written
@@ -39,6 +39,9 @@ file starts with it and that a change to the crate raises it.
   carries the view's pattern and the row playing. A channel's level for the views: the
   volume scaled in 16 bits (in a byte it overflowed: a full volume read as 7 of 127), and
   a channel with the envelope on sounds even with tone and noise off (the "buzzer").
+
+## 0.2.0
+
 - Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
   whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
   the song (no loops), so the next track can follow it. Seeking snaps to a row start.

@@ -80,6 +80,7 @@ Tracker modules (`tracker::TrackerStream`):
 | `mod_read(h, frames) -> n` | up to `frames` frames into the output buffer; fewer: the song has ended |
 | `mod_duration(h) -> f64` | the song's length, seconds (row-granular) |
 | `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's own |
+| `audiocore_version() -> u32` | the engine's version: `major << 16 \| minor << 8 \| patch` |
 | `mod_seek(h, seconds) -> f64` | jumps there, snapped down to a row start; returns where it landed |
 | `mod_ended(h)` | 1 once the song has ended |
 | `mod_patterns(h) -> len`, `bytes_buffer()` | the patterns, see below (0: a format without them) |

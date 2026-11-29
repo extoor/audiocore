@@ -6,6 +6,11 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.5.0
+
+- `audiocore_version()`: the engine's version (`major << 16 | minor << 8 | patch`), for
+  the player's About.
+
 ## 0.4.0
 
 - FLAC (`flac::FlacStream`): the whole file in memory, decoded a frame at a time as it

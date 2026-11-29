@@ -8,13 +8,63 @@
 // Exports need #[unsafe(no_mangle)]; nothing else here is unsafe.
 #![allow(unsafe_code)]
 
+use crate::ay::{AyStream, Chip, Machine, Stereo};
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
+
+/// A piece the `mod_*` functions play: a tracker module or AY music (PT3).
+enum Piece {
+    Mod(Box<TrackerStream>),
+    Ay(AyStream),
+}
+
+impl Piece {
+    fn read(&mut self, dst: &mut [f32]) -> usize {
+        match self {
+            Self::Mod(t) => t.read(dst),
+            Self::Ay(a) => a.read(dst),
+        }
+    }
+    fn duration(&self) -> f64 {
+        match self {
+            Self::Mod(t) => t.duration(),
+            Self::Ay(a) => a.duration(),
+        }
+    }
+    fn seek(&mut self, seconds: f64) -> f64 {
+        match self {
+            Self::Mod(t) => t.seek(seconds),
+            Self::Ay(a) => a.seek(seconds),
+        }
+    }
+    fn ended(&self) -> bool {
+        match self {
+            Self::Mod(t) => t.ended(),
+            Self::Ay(a) => a.ended(),
+        }
+    }
+    fn take_events(&mut self, out: &mut Vec<u32>) {
+        match self {
+            Self::Mod(t) => t.take_events(out),
+            Self::Ay(a) => a.take_events(out),
+        }
+    }
+    fn patterns(&self) -> Option<&[u8]> {
+        match self {
+            Self::Mod(t) => t.patterns(),
+            Self::Ay(_) => None,
+        }
+    }
+}
 use std::sync::Mutex;
 
 struct State {
     streams: Vec<Option<Mp3Stream>>,
-    trackers: Vec<Option<TrackerStream>>,
+    trackers: Vec<Option<Piece>>,
+    // the machine AY music is loaded for (see `ay_machine`), its chip and stereo
+    ay_machine: u32,
+    ay_chip: u32,
+    ay_stereo: u32,
     input: Vec<u8>,
     output: Vec<f32>,
     scratch: Vec<f32>,
@@ -26,6 +76,9 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     streams: Vec::new(),
     trackers: Vec::new(),
+    ay_machine: 0,
+    ay_chip: 0,
+    ay_stereo: 0,
     input: Vec::new(),
     output: Vec::new(),
     scratch: Vec::new(),
@@ -187,20 +240,34 @@ pub extern "C" fn mp3_ended(h: u32) -> u32 {
 
 // --- tracker modules -----------------------------------------------------------------
 
-fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut TrackerStream) -> R) -> R {
+fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut Piece) -> R) -> R {
     with(|st| match st.trackers.get_mut(h as usize) {
         Some(Some(t)) => f(t),
         _ => default,
     })
 }
 
-/// Loads a module from the first `len` bytes of the input buffer, to play at `rate`;
-/// returns its handle, or u32::MAX if it is not a module this player knows.
+/// Loads a module from the first `len` bytes of the input buffer, to play at `rate`:
+/// a tracker module (MOD, XM, S3M, IT) or AY music (PT3, also TurboSound; as on the
+/// machine of `ay_machine`); returns its handle, or u32::MAX if it is neither.
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
     with(|st| {
         let bytes = &st.input[..(len as usize).min(st.input.len())];
-        let Some(t) = TrackerStream::new(bytes, rate) else {
+        // AY music first: xmrs takes almost anything for a 15-sample MOD
+        let machine = Machine::from_index(st.ay_machine);
+        let (chip, stereo) = (
+            Chip::from_index(st.ay_chip),
+            Stereo::from_index(st.ay_stereo),
+        );
+        let Some(t) = AyStream::new(bytes, rate, machine)
+            .map(|mut a| {
+                a.set_chip(chip);
+                a.set_stereo(stereo);
+                Piece::Ay(a)
+            })
+            .or_else(|| TrackerStream::new(bytes, rate).map(|t| Piece::Mod(Box::new(t))))
+        else {
             return u32::MAX;
         };
         match st.trackers.iter().position(Option::is_none) {
@@ -304,4 +371,39 @@ pub extern "C" fn mod_events(h: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn words_buffer() -> *const u32 {
     with(|st| st.words.as_ptr())
+}
+
+/// The machine AY music loaded from now on plays as: 0 the Pentagon (the default), 1 the
+/// ZX Spectrum 128 (see `ay::Machine`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ay_machine(m: u32) {
+    with(|st| st.ay_machine = m);
+}
+
+/// The chip AY music plays on, 0 the AY-3-8910 (the default), 1 the YM2149: for what is
+/// playing at once, and what is loaded from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn ay_chip(c: u32) {
+    with(|st| {
+        st.ay_chip = c;
+        for p in st.trackers.iter_mut().flatten() {
+            if let Piece::Ay(a) = p {
+                a.set_chip(Chip::from_index(c));
+            }
+        }
+    });
+}
+
+/// The stereo layout of AY music, 0 ABC (the default), 1 ACB, 2 mono: for what is
+/// playing at once, and what is loaded from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn ay_stereo(s: u32) {
+    with(|st| {
+        st.ay_stereo = s;
+        for p in st.trackers.iter_mut().flatten() {
+            if let Piece::Ay(a) = p {
+                a.set_stereo(Stereo::from_index(s));
+            }
+        }
+    });
 }

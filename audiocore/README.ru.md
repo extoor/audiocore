@@ -11,6 +11,10 @@
 - **Трекерные модули**: MOD, XM, S3M, IT. Файл загружается целиком (модули маленькие) и
   звучит на частоте вывода. Один проход песни без повторов, чтобы за ней мог идти
   следующий трек. У модуля с несколькими песнями (subsong) играет первая.
+- **AY-музыка** ZX Spectrum: модули Pro Tracker 3 (PT3), в том числе TurboSound (два-три
+  чипа AY), на эмулированных AY-3-8910 (`ay`, `pt3`), стерео ABC, как на машине: Pentagon
+  (48,83 Гц, AY на 1,75 МГц; по умолчанию) или Spectrum 128 (50 Гц, 1,7734 МГц) — выбор через
+  `ay_machine`. Длительности совпадают с zxart.ee до сотой секунды.
 - **Данные для трекерных режимов** плеера (паттерн и каналы): паттерны MOD и XM в том
   виде, в каком их показывает трекер, и строки и тики по мере воспроизведения.
 
@@ -119,13 +123,17 @@ cargo test -p audiocore
 ```sh
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
+AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 ```
 
 - `mp3_stream`: потоковый декодер против `nanomp3::decode_all`, побитово, при любых
   размерах кусков, которыми приходят байты;
 - `tracker`: модули загружаются, доигрывают до конца, знают свою длину с точностью до
   нескольких процентов, перематываются; многократно создаются и удаляются; каждая
-  сыгранная строка есть в разобранных паттернах, и начинается всё с первой позиции.
+  сыгранная строка есть в разобранных паттернах, и начинается всё с первой позиции;
+- `ay`: модули PT3 загружаются, играют один проход, перематываются; с `=<секунды>@p|s`
+  после пути их длительность на Pentagon (`p`) или Spectrum 128 (`s`) должна быть такой
+  (как на zxart.ee).
 
 ## Версии
 
@@ -139,7 +147,10 @@ AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --te
 - [nanomp3](https://github.com/robbie01/nanomp3) (MIT или Apache-2.0): порт minimp3,
   побитово совпадает с ним;
 - [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) и
-  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): загрузчик и плеер модулей.
+  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): загрузчик и плеер модулей;
+- [psg](https://github.com/thedjinn/psg-rs) (MIT): AY-3-8910 (Ayumi Петра Советова на Rust);
+- плеер PT3 — порт [C-версии Volutar](https://github.com/Volutar/pt3player) (MIT, её
+  уведомление — в `src/pt3.rs`) плеера PT3 Сергея Бульбы.
 
 Сам audiocore — MIT, как и весь репозиторий.
 
@@ -149,4 +160,4 @@ AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --te
 
 Известные ограничения: xmrs обрывает песню, когда строка прыгает внутри своей же позиции
 (`B00` с `D63` в одной строке — трюк ProTracker); такой модуль играет одну строку. Режима
-паттерна для S3M и IT пока нет. Дальше — PT2/PT3 (ZX Spectrum, AY-3-8910).
+паттерна для S3M, IT и PT3 пока нет. Дальше — PT2 и режим регистров AY.

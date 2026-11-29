@@ -11,6 +11,11 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **Tracker modules**: MOD, XM, S3M, IT. The whole file is loaded at once (modules are
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
+- **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
+  AY chips) too, on emulated AY-3-8910s (`ay`, `pt3`), ABC stereo, as on a machine: the
+  Pentagon (48.83 Hz, the AY at 1.75 MHz; the default) or the Spectrum 128 (50 Hz,
+  1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
+  second.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -119,13 +124,16 @@ Real files are not in the repository; point the tests to your own:
 ```sh
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
+AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
   the sizes of the chunks the bytes arrive in;
 - `tracker`: modules load, play to an end, know their length within a few percent,
   seek; created and dropped many times; every played row is a row of the parsed
-  patterns, starting at the first order.
+  patterns, starting at the first order;
+- `ay`: PT3 modules load, play one pass, seek; with `=<seconds>@p|s` after a path, its
+  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
 
 ## Versions
 
@@ -139,7 +147,11 @@ and CI checks that the changelog starts with it and that a change to the crate r
 - [nanomp3](https://github.com/robbie01/nanomp3) (MIT or Apache-2.0): a port of minimp3,
   bit-exact with it;
 - [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) and
-  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player.
+  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player;
+- [psg](https://github.com/thedjinn/psg-rs) (MIT): the AY-3-8910 (Ayumi by Peter Sovietov
+  in Rust);
+- the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player.
 
 audiocore itself is MIT, as the rest of the repository.
 
@@ -149,4 +161,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: PT2/PT3 (ZX Spectrum, AY-3-8910).
+no pattern view yet, nor has PT3. Next: PT2, the AY register view.

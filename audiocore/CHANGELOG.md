@@ -8,6 +8,18 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.2.0
 
+- AY music: Pro Tracker 3 modules (`pt3`), TurboSound too (two modules with a `02TS`
+  footer, three with `03TS`, or Vortex Tracker's one-module form), on emulated
+  AY-3-8910 chips (`ay::AyStream`, the `psg` crate: Ayumi in Rust, MIT). The replayer
+  is a port of Volutar's C version of Sergey Bulba's PT3 player (MIT), its note and
+  volume tables for every PT3 version; the sample's envelope offset as in Bulba's
+  original. As on a machine, `ay::Machine`: the Pentagon (48.83 Hz, AY at 1.75 MHz,
+  the default) or the Spectrum 128 (50 Hz, 1.7734 MHz); ABC stereo. Checked against
+  zxart.ee: 12 modules (6 TurboSound) as long as there to a hundredth of a second.
+  The same `mod_*` functions play it (`mod_new` tries PT3 first); `ay_machine(m)` picks
+  the machine for the next ones; `ay_chip(c)` (AY-3-8910 or YM2149, `ay::Chip`) and
+  `ay_stereo(s)` (ABC, ACB, mono; `ay::Stereo`) change at once, also
+  what is playing. Channels events per frame (3 or 6 channels).
 - Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
   whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
   the song (no loops), so the next track can follow it. Seeking snaps to a row start.

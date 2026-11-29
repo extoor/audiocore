@@ -10,8 +10,10 @@
 
 #![deny(unsafe_code)]
 
+pub mod ay;
 pub mod mp3;
 pub mod pattern;
+pub mod pt3;
 pub mod tracker;
 
 #[cfg(target_arch = "wasm32")]

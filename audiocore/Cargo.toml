@@ -1,6 +1,6 @@
 [package]
 name = "audiocore"
-version = "0.1.0"
+version = "0.2.0"
 description = "Audio engine of the text player: streaming gapless MP3 (later tracker formats), built to WebAssembly"
 edition.workspace = true
 license.workspace = true
@@ -11,3 +11,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 nanomp3 = { version = "0.2.0", default-features = false, features = ["alloc"] }
+# tracker modules (MOD, XM, S3M, IT): xmrsplayer and its data model, without the CLI
+xmrsplayer = { version = "0.15.0", default-features = false, features = ["std", "import", "synth_opl", "synth_sid"] }
+xmrs = { version = "0.15.2", default-features = false }

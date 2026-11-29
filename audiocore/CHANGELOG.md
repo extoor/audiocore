@@ -6,6 +6,17 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.2.0
+
+- Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
+  whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
+  the song (no loops), so the next track can follow it. Seeking snaps to a row start.
+  xmrsplayer would play on past the end after a seek (it ends a song when a row comes
+  round again, and a seek forgets the played rows), so the stream also ends where the
+  timeline goes back. A module with several subsongs plays the first one.
+- WebAssembly functions: `mod_new` (from the input buffer; `u32::MAX` if not a module),
+  `mod_read`, `mod_duration`, `mod_seek`, `mod_ended`, `mod_free`.
+
 ## 0.1.0
 
 - Streaming MP3 (`mp3::Mp3Stream`) on nanomp3 (a bit-exact port of minimp3): bytes go in

@@ -52,7 +52,7 @@ impl Piece {
     fn patterns(&self) -> Option<&[u8]> {
         match self {
             Self::Mod(t) => t.patterns(),
-            Self::Ay(_) => None,
+            Self::Ay(a) => Some(a.patterns()),
         }
     }
 }

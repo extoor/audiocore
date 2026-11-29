@@ -29,7 +29,16 @@ file starts with it and that a change to the crate raises it.
   The same `mod_*` functions play it (`mod_new` tries PT3 first); `ay_machine(m)` picks
   the machine for the next ones; `ay_chip(c)` (AY-3-8910 or YM2149, `ay::Chip`) and
   `ay_stereo(s)` (ABC, ACB, mono; `ay::Stereo`) change at once, also
-  what is playing. Channels events per frame (3 or 6 channels).
+  what is playing. Channels events per frame (3 or 6 channels), then `REGS | chips` and
+  the chips' registers 0..13 of the frame (`ay::REGS`; 13 is 0xFF when the shape was not
+  written), for the player's AY views. The pattern view for AY music (`aypattern`):
+  every position's rows as Vortex Tracker shows them, PT3 read from its channel streams
+  as the player reads them (checked: on 2740 library files every position has as many
+  rows as the player plays), PT2 and STC from their rows; the chips side by side, each
+  different combination once; `mod_patterns` gives their bytes (kind 3), and `ROW`
+  carries the view's pattern and the row playing. A channel's level for the views: the
+  volume scaled in 16 bits (in a byte it overflowed: a full volume read as 7 of 127), and
+  a channel with the envelope on sounds even with tone and noise off (the "buzzer").
 - Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
   whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
   the song (no loops), so the next track can follow it. Seeking snaps to a row start.

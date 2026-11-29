@@ -98,9 +98,31 @@ per pattern: rows u16 LE, then rows × channels cells of 5 bytes:
   fx, param the effect number (0..=15 in MOD, up to 35 in XM: G..Z) and its parameter
 ```
 
+AY music has patterns of its own form (`aypattern::Patterns`, as Vortex Tracker shows
+them): every position of each chip's song read into rows (PT3 from its channel streams,
+as the player reads them; PT2 and STC from their rows), the chips side by side, each
+different combination once. The same head with kind 3 and 3 channels a chip; then per
+row and chip:
+
+```
+flags u8  1: an envelope period set on the row, 2: a noise
+env u16 LE, noise u8
+3 cells of 8 bytes:
+  note      0 none, 1..=96 (1 = C-1), 255 a rest
+  sample    the sample's number + 1 (0 none)
+  envelope  1..=15 a shape, 16 the envelope off (0 none)
+  ornament  the ornament's number + 1 (0 none)
+  volume    1..=15 (0 none)
+  effect, delay, parameter   as Vortex Tracker numbers the effects (0 none)
+```
+
+Its `ROW` events carry the view's pattern at the first chip's position and the row
+playing, every frame.
+
 ### Events
 
-An observer on xmrsplayer records what is played, as 32-bit words:
+An observer on xmrsplayer (for AY music the stream itself; its rows are frames) records
+what is played, as 32-bit words:
 
 ```
 ROW      (1 << 28) | pattern << 10 | row        a row starts (pattern: the file's number)
@@ -109,6 +131,10 @@ CHANNELS (2 << 28) | count                      on every row and tick, followed 
                                                 low byte first: the channel's peak since
                                                 the last tick, 0..=127 for -48..0 dBFS,
                                                 +0x80 when the channel (re)starts its sample
+REGS     (3 << 28) | chips                      AY music, every frame after CHANNELS:
+                                                ceil(14 × chips / 4) words, the chips'
+                                                registers 0..13, low byte first (13 is
+                                                0xFF when the shape was not written)
 ```
 
 The worklet takes them after every `mod_read`, so their time is known to a render
@@ -166,5 +192,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet, nor have the AY formats. Next: ASC, STP, SQT and others, the AY
-register view.
+no pattern view yet. Next: ASC, STP, SQT and other AY formats.

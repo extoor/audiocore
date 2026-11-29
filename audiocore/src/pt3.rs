@@ -234,6 +234,11 @@ pub struct Song {
     pub regs: [u8; 14],
     /// The song came round to its loop position (one pass played).
     pub looped: bool,
+    /// The row playing in its position; the next row is the first of one.
+    row: usize,
+    fresh: bool,
+    /// The position and row that started on the last frame, if one did.
+    pub started: Option<(usize, usize)>,
 }
 
 impl Song {
@@ -274,6 +279,9 @@ impl Song {
             channels: Default::default(),
             regs: [0; 14],
             looped: false,
+            row: 0,
+            fresh: true,
+            started: None,
         };
         song.restart();
         Some(song)
@@ -326,6 +334,9 @@ impl Song {
         self.env_base = 0;
         self.position = 0;
         self.looped = false;
+        self.row = 0;
+        self.fresh = true;
+        self.started = None;
         self.channels = Default::default();
         self.start_position(0);
         let (orn, smp) = (self.ornament_ptr(0), self.sample_ptr(1));
@@ -680,12 +691,14 @@ impl Song {
         for ch in &mut self.channels {
             ch.struck = false;
         }
+        self.started = None;
         self.delay_counter = self.delay_counter.wrapping_sub(1);
         if self.delay_counter == 0 {
             let a = &mut self.channels[0];
             a.skip_counter = a.skip_counter.wrapping_sub(1);
             if a.skip_counter == 0 {
                 if self.byte(self.channels[0].address) == 0 {
+                    self.fresh = true;
                     self.position = self.position.wrapping_add(1);
                     if self.position >= self.positions {
                         self.position = self.ram[LOOP_AT].min(self.positions - 1);
@@ -696,6 +709,10 @@ impl Song {
                 }
                 self.interpret(0);
             }
+            // a new row: the first of a position, or the next
+            self.row = if self.fresh { 0 } else { self.row + 1 };
+            self.fresh = false;
+            self.started = Some((usize::from(self.position), self.row));
             for c in 1..3 {
                 let ch = &mut self.channels[c];
                 ch.skip_counter = ch.skip_counter.wrapping_sub(1);
@@ -736,6 +753,151 @@ impl Song {
                 self.env_slide = self.env_slide.wrapping_add(self.env_slide_add);
             }
         }
+    }
+
+    /// The rows of every position as the pattern view shows them. The channels' streams
+    /// are read as the player reads them (a skip count carried from one position to the
+    /// next), only into cells instead of sound.
+    pub fn positions(&self) -> crate::aypattern::Positions {
+        use crate::aypattern::Row;
+        let mut skip = [0u8; 3];
+        let mut out = Vec::with_capacity(usize::from(self.positions));
+        for p in 0..self.positions {
+            let i = self.pattern_of(p);
+            let base = usize::from(self.word(PATTERNS_AT));
+            let mut at = [0u16; 3];
+            for (k, a) in at.iter_mut().enumerate() {
+                *a = self.word(base.wrapping_add((i + k) * 2));
+            }
+            let mut wait = [1u8; 3];
+            let mut rows = Vec::new();
+            'rows: while rows.len() < 256 {
+                let mut row = Row::default();
+                for c in 0..3 {
+                    wait[c] = wait[c].wrapping_sub(1);
+                    if wait[c] != 0 {
+                        continue;
+                    }
+                    if c == 0 && self.byte(at[0]) == 0 {
+                        break 'rows;
+                    }
+                    at[c] = self.view_event(at[c], &mut row, c, &mut skip[c]);
+                    wait[c] = skip[c];
+                }
+                rows.push(row);
+            }
+            out.push(rows);
+        }
+        out
+    }
+
+    /// One event of a channel's stream (from `at`) into a row of the view; where the next
+    /// begins. The commands as `interpret` takes them.
+    fn view_event(
+        &self,
+        mut at: u16,
+        row: &mut crate::aypattern::Row,
+        c: usize,
+        skip: &mut u8,
+    ) -> u16 {
+        use crate::aypattern::{ENV_OFF, OFF, slide};
+        let period = |at: u16| u16::from_be_bytes([self.byte(at), self.byte(at.wrapping_add(1))]);
+        let mut effects = Vec::new();
+        for _ in 0..512 {
+            let op = self.byte(at);
+            let cell = &mut row.cells[c];
+            let mut quit = false;
+            match op {
+                0xF0..=0xFF => {
+                    cell.ornament = op - 0xF0 + 1;
+                    at = at.wrapping_add(1);
+                    cell.sample = self.byte(at) / 2 + 1;
+                    cell.envelope = ENV_OFF;
+                }
+                0xD1..=0xEF => cell.sample = op - 0xD0 + 1,
+                0xD0 => quit = true,
+                0xC1..=0xCF => cell.volume = op - 0xC0,
+                0xC0 => {
+                    cell.note = OFF;
+                    quit = true;
+                }
+                0xB2..=0xBF => {
+                    cell.envelope = op - 0xB1;
+                    row.env = Some(period(at.wrapping_add(1)));
+                    at = at.wrapping_add(2);
+                }
+                0xB1 => {
+                    at = at.wrapping_add(1);
+                    *skip = self.byte(at);
+                }
+                0xB0 => cell.envelope = ENV_OFF,
+                0x50..=0xAF => {
+                    cell.note = op - 0x50 + 1;
+                    quit = true;
+                }
+                0x40..=0x4F => cell.ornament = op - 0x40 + 1,
+                0x20..=0x3F => row.noise = Some(op - 0x20),
+                0x11..=0x1F => {
+                    cell.envelope = op - 0x10;
+                    row.env = Some(period(at.wrapping_add(1)));
+                    at = at.wrapping_add(3);
+                    cell.sample = self.byte(at) / 2 + 1;
+                }
+                0x10 => {
+                    cell.envelope = ENV_OFF;
+                    at = at.wrapping_add(1);
+                    cell.sample = self.byte(at) / 2 + 1;
+                }
+                1..=5 | 8 | 9 => effects.push(op),
+                _ => {}
+            }
+            at = at.wrapping_add(1);
+            if quit {
+                break;
+            }
+        }
+        // the effects' parameters follow the row, the last command's first
+        let cell = &mut row.cells[c];
+        let word = |at: u16| i32::from(self.word(usize::from(at)).cast_signed());
+        for &f in effects.iter().rev() {
+            match f {
+                1 => {
+                    cell.delay = self.byte(at);
+                    (cell.fx, cell.param) = slide(word(at.wrapping_add(1)));
+                    at = at.wrapping_add(3);
+                }
+                2 => {
+                    cell.fx = 3;
+                    cell.delay = self.byte(at);
+                    cell.param = slide(word(at.wrapping_add(3))).1;
+                    at = at.wrapping_add(5);
+                }
+                3 | 4 => {
+                    cell.fx = f + 1;
+                    cell.param = self.byte(at);
+                    at = at.wrapping_add(1);
+                }
+                5 => {
+                    cell.fx = 6;
+                    let (on, off) = (self.byte(at).min(15), self.byte(at.wrapping_add(1)).min(15));
+                    cell.param = (on << 4) | off;
+                    at = at.wrapping_add(2);
+                }
+                8 => {
+                    cell.delay = self.byte(at);
+                    let step = word(at.wrapping_add(1));
+                    cell.fx = if step < 0 { 9 } else { 0xA };
+                    cell.param = slide(step).1;
+                    at = at.wrapping_add(3);
+                }
+                _ => {
+                    cell.fx = 0xB;
+                    cell.param = self.byte(at);
+                    at = at.wrapping_add(1);
+                }
+            }
+        }
+        at
     }
 
     /// Whether a note started on channel `c` (0..3) on the last frame.

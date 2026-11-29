@@ -14,6 +14,7 @@
 #![deny(unsafe_code)]
 
 pub mod ay;
+pub mod aypattern;
 pub mod mp3;
 pub mod pattern;
 pub mod psg;

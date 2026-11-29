@@ -19,6 +19,10 @@ pub trait Tune: Send {
     fn regs(&self) -> [u8; 14];
     /// Whether channel `c` (0..3) started a note on the last frame.
     fn struck(&self, c: usize) -> bool;
+    /// The position and row that started on the last frame, if one did.
+    fn started(&self) -> Option<(usize, usize)>;
+    /// The rows of every position, for the pattern view.
+    fn positions(&self) -> crate::aypattern::Positions;
 }
 
 impl Tune for crate::pt3::Song {
@@ -34,6 +38,12 @@ impl Tune for crate::pt3::Song {
     fn struck(&self, c: usize) -> bool {
         crate::pt3::Song::struck(self, c)
     }
+    fn started(&self) -> Option<(usize, usize)> {
+        self.started
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        crate::pt3::Song::positions(self)
+    }
 }
 
 impl<S: Synth + Send> Tune for Player<S> {
@@ -48,6 +58,12 @@ impl<S: Synth + Send> Tune for Player<S> {
     }
     fn struck(&self, c: usize) -> bool {
         self.struck.get(c).copied().unwrap_or(false)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        self.started
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        Player::positions(self)
     }
 }
 
@@ -107,8 +123,14 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
         }
     }
 }
+use crate::aypattern::Patterns;
 use crate::psg::{ChipType, PSG};
 use crate::tracker::{CHANNELS, ROW, STRUCK};
+
+/// Event word: `REGS | chips`, then the chips' registers 0..=13 of the frame, 14 bytes a
+/// chip, four to a word, low byte first (13 is 0xFF when the shape was not written: a
+/// write restarts the envelope). After `CHANNELS`, every AY frame.
+pub const REGS: u32 = 3 << 28;
 
 /// The machine the music plays on: the AY's clock (the pitch) and the frame rate (the
 /// tempo: the player runs once a frame).
@@ -206,6 +228,17 @@ impl Stereo {
     }
 }
 
+/// Bytes into event words, four to a word, low byte first.
+fn pack(events: &mut Vec<u32>, bytes: &[u8]) {
+    for four in bytes.chunks(4) {
+        let mut w = 0u32;
+        for (k, &v) in four.iter().enumerate() {
+            w |= u32::from(v) << (8 * k);
+        }
+        events.push(w);
+    }
+}
+
 /// One AY piece and its chips.
 pub struct AyStream {
     tunes: Vec<Box<dyn Tune>>,
@@ -222,6 +255,12 @@ pub struct AyStream {
     total: u64,
     ended: bool,
     events: Vec<u32>,
+    /// The pattern view's bytes (`aypattern::Patterns::to_bytes`), and its pattern at
+    /// each position.
+    patterns: Vec<u8>,
+    orders: Vec<u8>,
+    /// The position and row the first chip plays.
+    at: (usize, usize),
 }
 
 impl AyStream {
@@ -253,7 +292,14 @@ impl AyStream {
             total,
             ended: false,
             events: Vec::new(),
+            patterns: Vec::new(),
+            orders: Vec::new(),
+            at: (0, 0),
         };
+        let positions: Vec<_> = s.tunes.iter().map(|t| t.positions()).collect();
+        let view = Patterns::new(&positions);
+        s.patterns = view.to_bytes();
+        s.orders = view.orders;
         s.set_chip(Chip::default());
         s.set_stereo(Stereo::default());
         Some(s)
@@ -276,6 +322,21 @@ impl AyStream {
         }
     }
 
+    /// The patterns in the page's byte form (`aypattern::Patterns::to_bytes`).
+    pub fn patterns(&self) -> &[u8] {
+        &self.patterns
+    }
+
+    /// Every song a frame on; where the first one is.
+    fn tick(&mut self) {
+        for s in &mut self.tunes {
+            s.tick();
+        }
+        if let Some(at) = self.tunes.first().and_then(|t| t.started()) {
+            self.at = at;
+        }
+    }
+
     /// AY chips (1, 2 with TurboSound, 3).
     pub fn chips(&self) -> usize {
         self.chips.len()
@@ -284,17 +345,23 @@ impl AyStream {
     /// The next AY frame: every song's registers into its chip, and the channels' state
     /// for the page.
     fn next_frame(&mut self) {
-        // a row event (pattern 0, the frame number as the row) marks the frames, so the
-        // views keep their place; then the channels' levels
+        self.tick();
+        // the row playing (`ROW | pattern << 10 | row`: the view's pattern at the first
+        // chip's position), every frame, so the views keep their place; then the
+        // channels' levels
         let channels = 3 * self.tunes.len();
-        #[allow(clippy::cast_possible_truncation)] // masked
-        self.events.push(ROW | (self.frame as u32 & 0x3FF));
+        let (position, row) = self.at;
+        let pattern = u32::from(self.orders.get(position).copied().unwrap_or(0));
+        #[allow(clippy::cast_possible_truncation)] // masked to its field
+        self.events
+            .push(ROW | (pattern << 10) | (row as u32 & 0x3FF));
         self.events
             .push(CHANNELS | u32::try_from(channels).unwrap_or(0));
         let mut levels = Vec::with_capacity(channels);
-        for (song, chip) in self.tunes.iter_mut().zip(&mut self.chips) {
-            song.tick();
+        let mut all = Vec::with_capacity(14 * self.tunes.len());
+        for (song, chip) in self.tunes.iter().zip(&mut self.chips) {
             let regs = song.regs();
+            all.extend_from_slice(&regs);
             for (r, &v) in regs.iter().enumerate() {
                 // 13 is the envelope's shape: writing it restarts the envelope, so only
                 // when the song set it (0xFF: unchanged)
@@ -307,13 +374,10 @@ impl AyStream {
                 levels.push(level(&regs, c) | if song.struck(c) { STRUCK } else { 0 });
             }
         }
-        for four in levels.chunks(4) {
-            let mut w = 0u32;
-            for (k, &v) in four.iter().enumerate() {
-                w |= u32::from(v) << (8 * k);
-            }
-            self.events.push(w);
-        }
+        pack(&mut self.events, &levels);
+        self.events
+            .push(REGS | u32::try_from(self.tunes.len()).unwrap_or(0));
+        pack(&mut self.events, &all);
         if self.events.len() > 1 << 16 {
             self.events.clear();
         }
@@ -372,11 +436,10 @@ impl AyStream {
                 s.restart();
             }
             self.frame = 0;
+            self.at = (0, 0);
         }
         while self.frame < target {
-            for s in &mut self.tunes {
-                s.tick();
-            }
+            self.tick();
             self.frame += 1;
         }
         // the chips take the registers of the landing frame at once
@@ -414,16 +477,39 @@ impl AyStream {
 
 /// A channel's level for the views, as the tracker views take it (0..=127 for -48..0 dB):
 /// its amplitude (the AY's 16 steps are about 3 dB each), a fixed high one with the
-/// envelope, nothing when the mixer lets neither tone nor noise through.
+/// envelope, nothing when the mixer lets neither tone nor noise through and there is no
+/// envelope (with one the channel sounds all the same: the "buzzer", the envelope's own
+/// wave, has the tone off).
 fn level(regs: &[u8; 14], c: usize) -> u8 {
     let mixer = regs[7];
-    let silent = mixer & (1 << c) != 0 && mixer & (8 << c) != 0;
     let amp = regs[8 + c];
+    let silent = mixer & (1 << c) != 0 && mixer & (8 << c) != 0 && amp & 0x10 == 0;
     if silent {
         0
     } else if amp & 0x10 != 0 {
         110
     } else {
-        (amp & 15) * 127 / 15
+        // in 16 bits: 15 × 127 does not fit a byte
+        u8::try_from(u16::from(amp & 15) * 127 / 15).unwrap_or(127)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::level;
+
+    #[test]
+    fn levels() {
+        let mut regs = [0u8; 14];
+        regs[7] = 0b11_1111; // tone and noise off everywhere
+        regs[8] = 15;
+        assert_eq!(level(&regs, 0), 0, "a fixed level, nothing let through");
+        regs[8] = 0x10;
+        assert_eq!(level(&regs, 0), 110, "the envelope alone: a buzzer");
+        regs[7] = 0b11_1110;
+        regs[8] = 15;
+        assert_eq!(level(&regs, 0), 127);
+        regs[8] = 0;
+        assert_eq!(level(&regs, 0), 0);
     }
 }

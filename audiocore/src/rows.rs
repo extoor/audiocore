@@ -121,6 +121,8 @@ pub struct Player<S> {
     pub looped: bool,
     /// The channels that started a note this frame.
     pub struck: [bool; 3],
+    /// The position and row that started this frame, if one did.
+    pub started: Option<(usize, usize)>,
 }
 
 impl<S: Synth> Player<S> {
@@ -136,6 +138,7 @@ impl<S: Synth> Player<S> {
             regs: [0; 14],
             looped: false,
             struck: [false; 3],
+            started: None,
         }
     }
 
@@ -162,7 +165,9 @@ impl<S: Synth> Player<S> {
     pub fn tick(&mut self) {
         self.regs[13] = 0xFF;
         self.struck = [false; 3];
+        self.started = None;
         if self.frame_in_row == 0 {
+            self.started = Some((self.position, self.row));
             let row = self.pattern().get(self.row).cloned().unwrap_or_default();
             for (c, cell) in row.iter().enumerate() {
                 if let Some(cell) = cell {
@@ -217,6 +222,62 @@ impl<S: Synth> Player<S> {
         self.restart();
         n
     }
+}
+
+impl<S> Player<S> {
+    /// The rows of every position, for the pattern view.
+    pub fn positions(&self) -> crate::aypattern::Positions {
+        self.song
+            .positions
+            .iter()
+            .map(|p| {
+                self.song
+                    .patterns
+                    .get(p.pattern)
+                    .map(|rows| rows.iter().map(view_row).collect())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+}
+
+/// A row as the pattern view shows it.
+fn view_row(row: &Row) -> crate::aypattern::Row {
+    use crate::aypattern::{self as ap, ENV_OFF, OFF};
+    let mut out = ap::Row::default();
+    for (c, cell) in row.iter().enumerate() {
+        let Some(cell) = cell else { continue };
+        let v = &mut out.cells[c];
+        v.note = if cell.enabled == Some(false) {
+            OFF
+        } else {
+            cell.note.map_or(0, |n| n.saturating_add(1))
+        };
+        v.sample = cell.sample.map_or(0, |n| n.saturating_add(1));
+        v.ornament = cell.ornament.map_or(0, |n| n.saturating_add(1));
+        v.volume = cell.volume.unwrap_or(0) & 15;
+        for cmd in &cell.commands {
+            match *cmd {
+                Command::Envelope(shape, period) => {
+                    v.envelope = shape & 15;
+                    out.env = Some(period);
+                }
+                Command::EnvelopeOff => v.envelope = ENV_OFF,
+                Command::Glide(step) => (v.fx, v.param) = ap::slide(i32::from(step)),
+                Command::GlideToNote(step) => {
+                    v.fx = 3;
+                    v.param = step.unsigned_abs();
+                }
+                Command::NoiseAdd(n) => out.noise = Some(n.cast_unsigned()),
+                Command::Tempo(t) => {
+                    v.fx = 0xB;
+                    v.param = t;
+                }
+                Command::GlideOff => {}
+            }
+        }
+    }
+    out
 }
 
 /// Tone register value of a note (clamped to the table) plus an offset, 12 bits.

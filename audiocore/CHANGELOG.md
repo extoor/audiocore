@@ -6,6 +6,19 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.4.0
+
+- FLAC (`flac::FlacStream`): the whole file in memory, decoded a frame at a time as it
+  plays by claxon (Apache-2.0; only its frame decoder, over a plain cursor: STREAMINFO
+  is read here). 4 to 32 bits, any rate, mono doubled, more than two channels give
+  their first two; at the file's own rate (`mod_rate(h, rate)`: the worklet resamples
+  it). Seeking to the sample: a bisection over the frames' positions by the sample
+  number in their headers (claxon's frame time is wrong for the last, shorter frame of
+  a fixed-blocksize stream: recomputed from the frame number). `mod_new` takes FLAC
+  first (by its `fLaC`). Checked: generated files bit for bit (a unit test), and
+  `flac` 1.5 files at levels 0, 5 and 8, 16 and 24 bits, 44.1 and 96 kHz, mono, against
+  their WAV (`tests/flac.rs`, `AUDIOCORE_FLAC`), seeks included.
+
 ## 0.3.0
 
 - Pro Tracker 2 (`pt2`) and Sound Tracker, compiled (`stc`), on the row machinery of

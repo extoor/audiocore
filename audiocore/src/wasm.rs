@@ -9,13 +9,16 @@
 #![allow(unsafe_code)]
 
 use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
+use crate::flac::FlacStream;
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
 
-/// A piece the `mod_*` functions play: a tracker module or AY music (PT3).
+/// A piece the `mod_*` functions play, the whole file loaded: a tracker module, AY music
+/// (PT3, PT2, STC) or FLAC.
 enum Piece {
     Mod(Box<TrackerStream>),
     Ay(AyStream),
+    Flac(FlacStream),
 }
 
 impl Piece {
@@ -23,36 +26,49 @@ impl Piece {
         match self {
             Self::Mod(t) => t.read(dst),
             Self::Ay(a) => a.read(dst),
+            Self::Flac(f) => f.read(dst),
         }
     }
     fn duration(&self) -> f64 {
         match self {
             Self::Mod(t) => t.duration(),
             Self::Ay(a) => a.duration(),
+            Self::Flac(f) => f.duration(),
         }
     }
     fn seek(&mut self, seconds: f64) -> f64 {
         match self {
             Self::Mod(t) => t.seek(seconds),
             Self::Ay(a) => a.seek(seconds),
+            Self::Flac(f) => f.seek(seconds),
         }
     }
     fn ended(&self) -> bool {
         match self {
             Self::Mod(t) => t.ended(),
             Self::Ay(a) => a.ended(),
+            Self::Flac(f) => f.ended(),
         }
     }
     fn take_events(&mut self, out: &mut Vec<u32>) {
         match self {
             Self::Mod(t) => t.take_events(out),
             Self::Ay(a) => a.take_events(out),
+            Self::Flac(_) => {}
         }
     }
     fn patterns(&self) -> Option<&[u8]> {
         match self {
             Self::Mod(t) => t.patterns(),
             Self::Ay(a) => Some(a.patterns()),
+            Self::Flac(_) => None,
+        }
+    }
+    /// The rate it renders at: the one asked for, FLAC its own.
+    fn rate(&self, asked: u32) -> u32 {
+        match self {
+            Self::Flac(f) => f.sample_rate(),
+            _ => asked,
         }
     }
 }
@@ -251,25 +267,32 @@ fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut Piece) -> R) -> R {
 }
 
 /// Loads a module from the first `len` bytes of the input buffer, to play at `rate`:
-/// a tracker module (MOD, XM, S3M, IT) or AY music (PT3, also TurboSound; PT2 and STC
-/// when `ay_format` says so; as on the machine of `ay_machine`); returns its handle, or
-/// u32::MAX if it is neither.
+/// FLAC (at its own rate: see `mod_rate`), a tracker module (MOD, XM, S3M, IT) or AY music
+/// (PT3, also TurboSound; PT2 and STC when `ay_format` says so; as on the machine of
+/// `ay_machine`); returns its handle, or u32::MAX if it is none of them.
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
     with(|st| {
         let bytes = &st.input[..(len as usize).min(st.input.len())];
-        // AY music first: xmrs takes almost anything for a 15-sample MOD
         let machine = Machine::from_index(st.ay_machine);
         let (chip, stereo) = (
             Chip::from_index(st.ay_chip),
             Stereo::from_index(st.ay_stereo),
         );
         let format = Format::from_index(st.ay_format);
-        let Some(t) = AyStream::with_format(bytes, rate, machine, format)
-            .map(|mut a| {
-                a.set_chip(chip);
-                a.set_stereo(stereo);
-                Piece::Ay(a)
+        // FLAC says what it is; then AY music: xmrs takes almost anything for a MOD
+        let flac = bytes
+            .starts_with(b"fLaC")
+            .then(|| FlacStream::new(bytes.to_vec()))
+            .flatten()
+            .map(Piece::Flac);
+        let Some(t) = flac
+            .or_else(|| {
+                AyStream::with_format(bytes, rate, machine, format).map(|mut a| {
+                    a.set_chip(chip);
+                    a.set_stereo(stereo);
+                    Piece::Ay(a)
+                })
             })
             .or_else(|| TrackerStream::new(bytes, rate).map(|t| Piece::Mod(Box::new(t))))
         else {
@@ -317,6 +340,13 @@ pub extern "C" fn mod_read(h: u32, frames: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_duration(h: u32) -> f64 {
     tracker(h, 0.0, |t| t.duration())
+}
+
+/// The rate module `h` renders at, given the `rate` it was loaded for: that one, but a
+/// FLAC file's own (the worklet resamples it to the context's).
+#[unsafe(no_mangle)]
+pub extern "C" fn mod_rate(h: u32, rate: u32) -> u32 {
+    tracker(h, rate, |t| t.rate(rate))
 }
 
 /// Jumps module `h` to `seconds` (snapped to a row start); returns where it landed.

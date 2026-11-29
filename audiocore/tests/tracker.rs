@@ -73,3 +73,91 @@ fn modules_play() {
         }
     }
 }
+
+/// The pattern view's data: the player's rows are rows of the parsed patterns (the
+/// same numbering), starting where the file's order list starts, with the channels'
+/// volumes on every tick.
+#[test]
+fn rows_match_the_patterns() {
+    use audiocore::tracker::{CHANNELS, ROW};
+    let Ok(list) = std::env::var("AUDIOCORE_MODS") else {
+        return;
+    };
+    for path in list.split(':').filter(|p| !p.is_empty()) {
+        let bytes = std::fs::read(path).unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        let mut t = TrackerStream::new(&bytes, RATE).unwrap();
+        let Some(pat) = t.patterns().map(<[u8]>::to_vec) else {
+            eprintln!("{name}: no pattern view (format)");
+            continue;
+        };
+        // the byte form: kind, channels, count, the order list, then rows and cells per
+        // pattern
+        let channels = usize::from(pat[1]);
+        let count = usize::from(u16::from_le_bytes([pat[2], pat[3]]));
+        let orders = usize::from(u16::from_le_bytes([pat[4], pat[5]]));
+        assert!(orders > 0, "{name}: an order list");
+        assert!(
+            pat[6..6 + orders].iter().all(|&o| usize::from(o) < count),
+            "{name}: orders name existing patterns"
+        );
+        let mut rows = Vec::new();
+        let mut at = 6 + orders;
+        for _ in 0..count {
+            let r = usize::from(u16::from_le_bytes([pat[at], pat[at + 1]]));
+            rows.push(r);
+            at += 2 + r * channels * 5;
+        }
+        assert_eq!(at, pat.len(), "{name}: byte form adds up");
+        // the first order: MOD at 952 (31 samples), XM at 80
+        let first = if bytes.starts_with(b"Extended Module: ") {
+            bytes[80]
+        } else {
+            bytes[952]
+        };
+
+        let mut buf = vec![0f32; 2048];
+        let (mut ev, mut seen, mut ticks) = (Vec::new(), 0usize, 0usize);
+        let mut first_row = None;
+        loop {
+            let n = t.read(&mut buf);
+            t.take_events(&mut ev);
+            let mut i = 0;
+            while i < ev.len() {
+                let w = ev[i];
+                match w & 0xF000_0000 {
+                    ROW => {
+                        let (p, r) = (((w >> 10) & 0x3_FFFF) as usize, (w & 0x3FF) as usize);
+                        assert!(
+                            p < count && r < rows[p],
+                            "{name}: row {p}:{r} not in the patterns"
+                        );
+                        first_row.get_or_insert(p);
+                        seen += 1;
+                        i += 1;
+                    }
+                    CHANNELS => {
+                        assert_eq!((w & 0xFFFF) as usize, channels, "{name}: channel count");
+                        ticks += 1;
+                        i += 1 + channels.div_ceil(4);
+                    }
+                    _ => panic!("{name}: unknown event word {w:#x}"),
+                }
+            }
+            ev.clear();
+            if n < buf.len() {
+                break;
+            }
+        }
+        assert_eq!(
+            first_row,
+            Some(usize::from(first)),
+            "{name}: starts at the first order"
+        );
+        assert!(
+            seen > 0 && ticks >= seen,
+            "{name}: rows {seen}, ticks {ticks}"
+        );
+        eprintln!("{name}: {count} patterns, {channels} channels, {seen} rows, {ticks} ticks");
+    }
+}

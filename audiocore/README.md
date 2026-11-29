@@ -1,0 +1,152 @@
+**English** | [Русский](README.ru.md)
+
+# audiocore
+
+The audio engine of the [text player](../web/textplayer/): Rust built to WebAssembly and
+run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
+
+- **MP3**, streaming and **gapless**: decoded as it downloads (lazily: a stream holds
+  compressed bytes, not PCM). The encoder delay and padding from the LAME/Lavc tag are cut
+  off exactly, so the next track can start on the very next sample.
+- **Tracker modules**: MOD, XM, S3M, IT. The whole file is loaded at once (modules are
+  small) and rendered at the output's own rate. One pass of the song, no loops, so the
+  next track can follow it. A module with several subsongs plays the first one.
+- **Data for the tracker views** (the player's pattern and channels modes): the patterns
+  of MOD and XM as their tracker shows them, and the rows and ticks as they play.
+
+No JavaScript glue is generated (no wasm-bindgen): the module exports plain functions,
+and the worklet (`web/textplayer/worklet.js`) calls them directly. The engine has no
+imports at all.
+
+## Building
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown -p audiocore
+```
+
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 750 KB, 290 KB
+gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
+as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
+sets it itself.
+
+Everything except the WebAssembly interface (`src/wasm.rs`, only on wasm32) is plain Rust,
+built and tested on the host as well.
+
+## The WebAssembly interface
+
+Streams are numbered handles (`u32`). Bytes and samples pass through buffers in the
+module's memory: JS asks for a buffer's address right before each use, because the memory
+moves when it grows (and any call can grow it). Output is always interleaved stereo `f32`;
+mono is doubled.
+
+Shared buffers:
+
+| Function | |
+|----------|-|
+| `input_buffer(len) -> *mut u8` | room for `len` bytes: write them there, then call `mp3_push` or `mod_new` |
+| `output_buffer(frames) -> *mut f32` | room for `frames` stereo frames, read by `mp3_read` / `mod_read` |
+
+MP3 (`mp3::Mp3Stream`):
+
+| Function | |
+|----------|-|
+| `mp3_new() -> h` / `mp3_free(h)` | a stream / its end |
+| `mp3_push(h, len)` | the first `len` bytes of the input buffer, as they downloaded |
+| `mp3_finish(h)` | the file is complete (trailing ID3v1/APE tags are cut off now) |
+| `mp3_read(h, frames) -> n` | up to `frames` frames into the output buffer |
+| `mp3_ended(h)` | 1 once everything is decoded and read |
+| `mp3_sample_rate(h)`, `mp3_bitrate(h)` | from the first frame (0 until decoded) |
+| `mp3_total_frames(h) -> f64` | the length after gapless trimming, from the tag; -1 if unknown |
+| `mp3_audio_start(h) -> f64` | file offset of the first audio frame; -1 until found |
+| `mp3_end_padding(h)`, `mp3_trim_end(h, frames)` | after a seek (a new stream from a byte offset): keep the end cut exact |
+| `mp3_pending_bytes(h)` | bytes received and not decoded yet, for download pacing |
+
+Tracker modules (`tracker::TrackerStream`):
+
+| Function | |
+|----------|-|
+| `mod_new(len, rate) -> h` | a module from the first `len` bytes of the input buffer, played at `rate`; `u32::MAX` (-1 in JS) if it isn't one |
+| `mod_free(h)` | |
+| `mod_read(h, frames) -> n` | up to `frames` frames into the output buffer; fewer: the song has ended |
+| `mod_duration(h) -> f64` | the song's length, seconds (row-granular) |
+| `mod_seek(h, seconds) -> f64` | jumps there, snapped down to a row start; returns where it landed |
+| `mod_ended(h)` | 1 once the song has ended |
+| `mod_patterns(h) -> len`, `bytes_buffer()` | the patterns, see below (0: a format without them) |
+| `mod_events(h) -> count`, `words_buffer()` | the rows and ticks rendered since the last call, see below |
+
+### Patterns
+
+xmrs, the module loader, keeps effects only in its own typed form, so for the pattern view
+the patterns of MOD and XM are read from the file once more (`pattern::Patterns`), with
+the effect codes as the tracker shows them (`A0F`, `C20`). Their byte form:
+
+```
+kind u8 (1 MOD, 2 XM), channels u8, patterns u16 LE
+orders u16 LE, then the order list, a pattern number (u8) each
+per pattern: rows u16 LE, then rows × channels cells of 5 bytes:
+  note      0 none, 1..=120 (1 = C-0; ProTracker's C-1 is 13), 255 key-off
+  instr     0 none
+  vol       the XM volume column byte, 0 empty (always 0 in MOD)
+  fx, param the effect number (0..=15 in MOD, up to 35 in XM: G..Z) and its parameter
+```
+
+### Events
+
+An observer on xmrsplayer records what is played, as 32-bit words:
+
+```
+ROW      (1 << 28) | pattern << 10 | row        a row starts (pattern: the file's number)
+CHANNELS (2 << 28) | count                      on every row and tick, followed by
+                                                ceil(count / 4) words: a byte per channel,
+                                                low byte first: the channel's peak since
+                                                the last tick, 0..=127 for -48..0 dBFS,
+                                                +0x80 when the channel (re)starts its sample
+```
+
+The worklet takes them after every `mod_read`, so their time is known to a render
+quantum (128 frames); the page applies them the output latency later, in time with what
+is heard. A seek drops the events not taken yet.
+
+## Tests
+
+```sh
+cargo test -p audiocore
+```
+
+Real files are not in the repository; point the tests to your own:
+
+```sh
+AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
+AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
+```
+
+- `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
+  the sizes of the chunks the bytes arrive in;
+- `tracker`: modules load, play to an end, know their length within a few percent,
+  seek; created and dropped many times; every played row is a row of the parsed
+  patterns, starting at the first order.
+
+## Versions
+
+[Semantic Versioning](https://semver.org/): MAJOR for incompatible changes to the
+exported functions (the worklet depends on them), MINOR for new features, PATCH for fixes.
+The version is the one in `Cargo.toml`; every change goes into [CHANGELOG.md](CHANGELOG.md),
+and CI checks that the changelog starts with it and that a change to the crate raises it.
+
+## Dependencies and license
+
+- [nanomp3](https://github.com/robbie01/nanomp3) (MIT or Apache-2.0): a port of minimp3,
+  bit-exact with it;
+- [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) and
+  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player.
+
+audiocore itself is MIT, as the rest of the repository.
+
+The end of a song is found by the stream itself: a row that starts at no later timeline
+entry than the last one means the song came round again (xmrsplayer's own loop count
+would end a song at a pattern delay, `EEx`, which repeats a row).
+
+Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
+`D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
+no pattern view yet. Next: PT2/PT3 (ZX Spectrum, AY-3-8910).

@@ -11,11 +11,20 @@ file starts with it and that a change to the crate raises it.
 - Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
   whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
   the song (no loops), so the next track can follow it. Seeking snaps to a row start.
-  xmrsplayer would play on past the end after a seek (it ends a song when a row comes
-  round again, and a seek forgets the played rows), so the stream also ends where the
-  timeline goes back. A module with several subsongs plays the first one.
+  The stream finds the end itself: where a row starts at no later timeline entry than
+  the last one (the song came round to its start or loop point), or a little after the
+  song's length at the latest. xmrsplayer's own loop count is off: it ended songs with a
+  pattern delay (EEx) at that row, and played on past the end after a seek. A module
+  with several subsongs plays the first one.
 - WebAssembly functions: `mod_new` (from the input buffer; `u32::MAX` if not a module),
   `mod_read`, `mod_duration`, `mod_seek`, `mod_ended`, `mod_free`.
+- For the player's tracker views: `pattern::Patterns` reads MOD and XM patterns from
+  the file as the tracker shows them (xmrs keeps effects only in its own typed form),
+  with the song's order list;
+  `mod_patterns` / `bytes_buffer` give them in a compact byte form. An observer on the
+  player records every row start (pattern, row) and every tick (each channel's peak
+  since the last tick on a dB scale, from the channels' own sound, and a new-note flag): `mod_events` / `words_buffer`. Checked on 300 MOD and an XM: every
+  played row is a row of the parsed patterns, starting at the first order.
 
 ## 0.1.0
 

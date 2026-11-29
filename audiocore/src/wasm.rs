@@ -18,6 +18,9 @@ struct State {
     input: Vec<u8>,
     output: Vec<f32>,
     scratch: Vec<f32>,
+    // tracker views: a module's patterns, its events (see `mod_patterns`, `mod_events`)
+    bytes: Vec<u8>,
+    words: Vec<u32>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -26,6 +29,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     input: Vec::new(),
     output: Vec::new(),
     scratch: Vec::new(),
+    bytes: Vec::new(),
+    words: Vec::new(),
 });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -252,4 +257,51 @@ pub extern "C" fn mod_seek(h: u32, seconds: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_ended(h: u32) -> u32 {
     tracker(h, 1, |t| u32::from(t.ended()))
+}
+
+/// Module `h`'s patterns as the tracker shows them, in the byte form of
+/// `pattern::Patterns::to_bytes`, put at `bytes_buffer()`; returns the length, 0 for a
+/// format without a pattern view.
+#[unsafe(no_mangle)]
+pub extern "C" fn mod_patterns(h: u32) -> u32 {
+    with(|st| {
+        let State {
+            trackers, bytes, ..
+        } = st;
+        bytes.clear();
+        if let Some(Some(t)) = trackers.get(h as usize)
+            && let Some(p) = t.patterns()
+        {
+            bytes.extend_from_slice(p);
+        }
+        u32::try_from(bytes.len()).unwrap_or(0)
+    })
+}
+
+/// Where `mod_patterns` put the bytes (valid until the next call into the module).
+#[unsafe(no_mangle)]
+pub extern "C" fn bytes_buffer() -> *const u8 {
+    with(|st| st.bytes.as_ptr())
+}
+
+/// The rows and ticks module `h` played since the last call, as event words (see
+/// `tracker::ROW`), put at `words_buffer()`; returns how many words.
+#[unsafe(no_mangle)]
+pub extern "C" fn mod_events(h: u32) -> u32 {
+    with(|st| {
+        let State {
+            trackers, words, ..
+        } = st;
+        words.clear();
+        if let Some(Some(t)) = trackers.get_mut(h as usize) {
+            t.take_events(words);
+        }
+        u32::try_from(words.len()).unwrap_or(0)
+    })
+}
+
+/// Where `mod_events` put the words (valid until the next call into the module).
+#[unsafe(no_mangle)]
+pub extern "C" fn words_buffer() -> *const u32 {
+    with(|st| st.words.as_ptr())
 }

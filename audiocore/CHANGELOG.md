@@ -8,6 +8,37 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.2.0
 
+- Pro Tracker 2 (`pt2`) and Sound Tracker, compiled (`stc`), on the row machinery of
+  `rows` (the pattern streams read into rows, then positions, rows and frames), written
+  from the formats' descriptions; `ay::Tune` plays any of the three on a chip. The
+  file's extension tells their format (`ay::Format`, `ay_format(f)` before `mod_new`):
+  they don't say it themselves. Checked against zxart.ee: 8 PT2 and 8 STC modules as
+  long as there to a hundredth of a second; 2487 PT2 and 1998 of 2003 STC files read.
+- AY music: Pro Tracker 3 modules (`pt3`), TurboSound too (two modules with a `02TS`
+  footer, three with `03TS`, or Vortex Tracker's one-module form), on emulated
+  AY-3-8910 chips (`ay::AyStream`; `psg`: the psg crate, Ayumi in Rust, MIT, taken in
+  and made to sound as ZXTune: its volume tables of the AY and the YM, its stereo — the
+  side channels all on their side, the middle one at 60% on both — and its soft top, a
+  resonant low-pass at 9.65 kHz on the oversampled signal; measured against its renders
+  to a tenth of a dB). The replayer
+  is a port of Volutar's C version of Sergey Bulba's PT3 player (MIT), its note and
+  volume tables for every PT3 version; the sample's envelope offset as in Bulba's
+  original. As on a machine, `ay::Machine`: the Pentagon (48.83 Hz, AY at 1.75 MHz,
+  the default) or the Spectrum 128 (50 Hz, 1.7734 MHz); ABC stereo. Checked against
+  zxart.ee: 12 modules (6 TurboSound) as long as there to a hundredth of a second.
+  The same `mod_*` functions play it (`mod_new` tries PT3 first); `ay_machine(m)` picks
+  the machine for the next ones; `ay_chip(c)` (AY-3-8910 or YM2149, `ay::Chip`) and
+  `ay_stereo(s)` (ABC, ACB, mono; `ay::Stereo`) change at once, also
+  what is playing. Channels events per frame (3 or 6 channels), then `REGS | chips` and
+  the chips' registers 0..13 of the frame (`ay::REGS`; 13 is 0xFF when the shape was not
+  written), for the player's AY views. The pattern view for AY music (`aypattern`):
+  every position's rows as Vortex Tracker shows them, PT3 read from its channel streams
+  as the player reads them (checked: on 2740 library files every position has as many
+  rows as the player plays), PT2 and STC from their rows; the chips side by side, each
+  different combination once; `mod_patterns` gives their bytes (kind 3), and `ROW`
+  carries the view's pattern and the row playing. A channel's level for the views: the
+  volume scaled in 16 bits (in a byte it overflowed: a full volume read as 7 of 127), and
+  a channel with the envelope on sounds even with tone and noise off (the "buzzer").
 - Tracker modules — MOD, XM, S3M, IT — on xmrsplayer (`tracker::TrackerStream`): the
   whole file is loaded at once, rendered as stereo at the output's own rate, one pass of
   the song (no loops), so the next track can follow it. Seeking snaps to a row start.

@@ -11,6 +11,13 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **Tracker modules**: MOD, XM, S3M, IT. The whole file is loaded at once (modules are
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
+- **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
+  AY chips) too, Pro Tracker 2 (PT2) and Sound Tracker (STC), on emulated AY-3-8910s
+  (`ay`, `pt3`, `pt2`, `stc`; the older two on the row machinery of `rows`; their format
+  from the file's name, `ay_format`), ABC stereo, as on a machine: the
+  Pentagon (48.83 Hz, the AY at 1.75 MHz; the default) or the Spectrum 128 (50 Hz,
+  1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
+  second.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -91,9 +98,31 @@ per pattern: rows u16 LE, then rows × channels cells of 5 bytes:
   fx, param the effect number (0..=15 in MOD, up to 35 in XM: G..Z) and its parameter
 ```
 
+AY music has patterns of its own form (`aypattern::Patterns`, as Vortex Tracker shows
+them): every position of each chip's song read into rows (PT3 from its channel streams,
+as the player reads them; PT2 and STC from their rows), the chips side by side, each
+different combination once. The same head with kind 3 and 3 channels a chip; then per
+row and chip:
+
+```
+flags u8  1: an envelope period set on the row, 2: a noise
+env u16 LE, noise u8
+3 cells of 8 bytes:
+  note      0 none, 1..=96 (1 = C-1), 255 a rest
+  sample    the sample's number + 1 (0 none)
+  envelope  1..=15 a shape, 16 the envelope off (0 none)
+  ornament  the ornament's number + 1 (0 none)
+  volume    1..=15 (0 none)
+  effect, delay, parameter   as Vortex Tracker numbers the effects (0 none)
+```
+
+Its `ROW` events carry the view's pattern at the first chip's position and the row
+playing, every frame.
+
 ### Events
 
-An observer on xmrsplayer records what is played, as 32-bit words:
+An observer on xmrsplayer (for AY music the stream itself; its rows are frames) records
+what is played, as 32-bit words:
 
 ```
 ROW      (1 << 28) | pattern << 10 | row        a row starts (pattern: the file's number)
@@ -102,6 +131,10 @@ CHANNELS (2 << 28) | count                      on every row and tick, followed 
                                                 low byte first: the channel's peak since
                                                 the last tick, 0..=127 for -48..0 dBFS,
                                                 +0x80 when the channel (re)starts its sample
+REGS     (3 << 28) | chips                      AY music, every frame after CHANNELS:
+                                                ceil(14 × chips / 4) words, the chips'
+                                                registers 0..13, low byte first (13 is
+                                                0xFF when the shape was not written)
 ```
 
 The worklet takes them after every `mod_read`, so their time is known to a render
@@ -119,13 +152,16 @@ Real files are not in the repository; point the tests to your own:
 ```sh
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
+AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
   the sizes of the chunks the bytes arrive in;
 - `tracker`: modules load, play to an end, know their length within a few percent,
   seek; created and dropped many times; every played row is a row of the parsed
-  patterns, starting at the first order.
+  patterns, starting at the first order;
+- `ay`: PT3 modules load, play one pass, seek; with `=<seconds>@p|s` after a path, its
+  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
 
 ## Versions
 
@@ -139,7 +175,14 @@ and CI checks that the changelog starts with it and that a change to the crate r
 - [nanomp3](https://github.com/robbie01/nanomp3) (MIT or Apache-2.0): a port of minimp3,
   bit-exact with it;
 - [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) and
-  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player.
+  [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player;
+- [psg](https://github.com/thedjinn/psg-rs) (MIT, its notice in `src/psg/mod.rs`): the
+  AY-3-8910 (Ayumi by Peter Sovietov in Rust), taken into `src/psg/` and made to sound as
+  ZXTune does: its volume tables, its stereo (ABC: A and C all on their side, B at 60% on
+  both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
+- the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
+  project's own, from the formats' descriptions.
 
 audiocore itself is MIT, as the rest of the repository.
 
@@ -149,4 +192,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: PT2/PT3 (ZX Spectrum, AY-3-8910).
+no pattern view yet. Next: ASC, STP, SQT and other AY formats.

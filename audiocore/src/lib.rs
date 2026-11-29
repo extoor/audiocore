@@ -5,6 +5,7 @@
 //!   next track can start on the very next sample.
 //! - [`tracker::TrackerStream`]: tracker modules (MOD, XM, S3M, IT) by xmrsplayer.
 //!
+//! - [`flac::FlacStream`]: FLAC, the whole file decoded a frame at a time as it plays.
 //! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 with TurboSound, PT2, STC) on emulated
 //!   AY-3-8910 / YM2149 chips (`psg`).
 //!
@@ -15,6 +16,7 @@
 
 pub mod ay;
 pub mod aypattern;
+pub mod flac;
 pub mod mp3;
 pub mod pattern;
 pub mod psg;

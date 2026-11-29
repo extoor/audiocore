@@ -17,6 +17,8 @@
   файла, `ay_format`), стерео ABC, как на машине: Pentagon
   (48,83 Гц, AY на 1,75 МГц; по умолчанию) или Spectrum 128 (50 Гц, 1,7734 МГц) — выбор через
   `ay_machine`. Длительности совпадают с zxart.ee до сотой секунды.
+- **FLAC**: файл целиком в памяти, декодируется по кадру по ходу игры (декодер кадров
+  claxon), на собственной частоте файла (`mod_rate`), перемотка — до отсчёта.
 - **Данные для трекерных режимов** плеера (паттерн и каналы): паттерны MOD и XM в том
   виде, в каком их показывает трекер, и строки и тики по мере воспроизведения.
 
@@ -76,6 +78,7 @@ MP3 (`mp3::Mp3Stream`):
 | `mod_free(h)` | |
 | `mod_read(h, frames) -> n` | до `frames` кадров в выходной буфер; меньше — песня кончилась |
 | `mod_duration(h) -> f64` | длина песни в секундах (с точностью до строки) |
+| `mod_rate(h, rate) -> u32` | частота, на которой он звучит: `rate`, у FLAC — его собственная |
 | `mod_seek(h, seconds) -> f64` | переход туда, вниз к началу строки; возвращает, куда попали |
 | `mod_ended(h)` | 1, когда песня кончилась |
 | `mod_patterns(h) -> len`, `bytes_buffer()` | паттерны, см. ниже (0 — у формата их нет) |
@@ -151,6 +154,7 @@ cargo test -p audiocore
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
+AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 ```
 
 - `mp3_stream`: потоковый декодер против `nanomp3::decode_all`, побитово, при любых
@@ -175,6 +179,7 @@ AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audioc
   побитово совпадает с ним;
 - [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) и
   [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): загрузчик и плеер модулей;
+- [claxon](https://github.com/ruuda/claxon) (Apache-2.0): декодер кадров FLAC;
 - [psg](https://github.com/thedjinn/psg-rs) (MIT, уведомление — в `src/psg/mod.rs`):
   AY-3-8910 (Ayumi Петра Советова на Rust), взят в `src/psg/` и звучит как ZXTune: его
   громкостные таблицы, его стерео (ABC: A и C целиком на своей стороне, B по 60% на обе)

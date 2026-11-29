@@ -8,7 +8,7 @@
 // Exports need #[unsafe(no_mangle)]; nothing else here is unsafe.
 #![allow(unsafe_code)]
 
-use crate::ay::{AyStream, Chip, Machine, Stereo};
+use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
 
@@ -65,6 +65,8 @@ struct State {
     ay_machine: u32,
     ay_chip: u32,
     ay_stereo: u32,
+    // the format of the next AY piece, by its name (see `ay_format`)
+    ay_format: u32,
     input: Vec<u8>,
     output: Vec<f32>,
     scratch: Vec<f32>,
@@ -79,6 +81,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     ay_machine: 0,
     ay_chip: 0,
     ay_stereo: 0,
+    ay_format: 0,
     input: Vec::new(),
     output: Vec::new(),
     scratch: Vec::new(),
@@ -248,8 +251,9 @@ fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut Piece) -> R) -> R {
 }
 
 /// Loads a module from the first `len` bytes of the input buffer, to play at `rate`:
-/// a tracker module (MOD, XM, S3M, IT) or AY music (PT3, also TurboSound; as on the
-/// machine of `ay_machine`); returns its handle, or u32::MAX if it is neither.
+/// a tracker module (MOD, XM, S3M, IT) or AY music (PT3, also TurboSound; PT2 and STC
+/// when `ay_format` says so; as on the machine of `ay_machine`); returns its handle, or
+/// u32::MAX if it is neither.
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
     with(|st| {
@@ -260,7 +264,8 @@ pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
             Chip::from_index(st.ay_chip),
             Stereo::from_index(st.ay_stereo),
         );
-        let Some(t) = AyStream::new(bytes, rate, machine)
+        let format = Format::from_index(st.ay_format);
+        let Some(t) = AyStream::with_format(bytes, rate, machine, format)
             .map(|mut a| {
                 a.set_chip(chip);
                 a.set_stereo(stereo);
@@ -406,4 +411,11 @@ pub extern "C" fn ay_stereo(s: u32) {
             }
         }
     });
+}
+
+/// The format of the next AY piece loaded, as its file's name says (Pro Tracker 2 and
+/// Sound Tracker don't say so themselves): 0 PT3 (or not AY), 1 PT2, 2 STC.
+#[unsafe(no_mangle)]
+pub extern "C" fn ay_format(f: u32) {
+    with(|st| st.ay_format = f);
 }

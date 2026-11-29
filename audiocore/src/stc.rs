@@ -1,0 +1,336 @@
+//! Sound Tracker (ZX Spectrum, AY-3-8910), compiled modules (`.stc`): the cells of its
+//! pattern streams and the sound of a frame, on the row machinery of `rows`. Written
+//! from the format's description (a 27-byte header, 16 numbered samples of 32 lines and
+//! a loop, numbered ornaments of 32 offsets, numbered patterns, positions with a
+//! transposition) and how players sound it: a sample plays 32 frames, then its loop, or
+//! stops; the envelope is restarted once, on the note that sets it.
+
+use crate::rows::{self, Cell, Command, Player, Position, Song, Synth};
+
+/// Sound Tracker's note table.
+const NOTES: [u16; 96] = [
+    0xEF8, 0xE10, 0xD60, 0xC80, 0xBD8, 0xB28, 0xA88, 0x9F0, 0x960, 0x8E0, 0x858, 0x7E0, //
+    0x77C, 0x708, 0x6B0, 0x640, 0x5EC, 0x594, 0x544, 0x4F8, 0x4B0, 0x470, 0x42C, 0x3F0, //
+    0x3BE, 0x384, 0x358, 0x320, 0x2F6, 0x2CA, 0x2A2, 0x27C, 0x258, 0x238, 0x216, 0x1F8, //
+    0x1DF, 0x1C2, 0x1AC, 0x190, 0x17B, 0x165, 0x151, 0x13E, 0x12C, 0x11C, 0x10B, 0x0FC, //
+    0x0EF, 0x0E1, 0x0D6, 0x0C8, 0x0BD, 0x0B2, 0x0A8, 0x09F, 0x096, 0x08E, 0x085, 0x07E, //
+    0x077, 0x070, 0x06B, 0x064, 0x05E, 0x059, 0x054, 0x04F, 0x04B, 0x047, 0x042, 0x03F, //
+    0x03B, 0x038, 0x035, 0x032, 0x02F, 0x02C, 0x02A, 0x027, 0x025, 0x023, 0x021, 0x01F, //
+    0x01D, 0x01C, 0x01A, 0x019, 0x017, 0x016, 0x015, 0x013, 0x012, 0x011, 0x010, 0x00F,
+];
+
+const HEADER: usize = 27;
+const SAMPLE_SIZE: usize = 99;
+const ORNAMENT_SIZE: usize = 33;
+const PATTERN_ENTRY: usize = 7;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Line {
+    level: u8,
+    noise: u8,
+    noise_off: bool,
+    /// The tone off (the envelope alone sounds).
+    tone_off: bool,
+    effect: i32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Sample {
+    lines: [Line; 32],
+    looping: usize,
+    loop_end: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Channel {
+    note: u8,
+    /// Frames left of the sample's run (-1: silent); the line playing.
+    countdown: i32,
+    position: usize,
+    sample: usize,
+    ornament: usize,
+    /// 0 off, 1 on (the shape is set this frame), 2 on.
+    envelope: u8,
+}
+
+impl Channel {
+    fn next(&mut self, s: &Sample) {
+        if self.countdown < 0 {
+            return;
+        }
+        self.countdown -= 1;
+        self.position = (self.position + 1) & 31;
+        if self.countdown == 0 {
+            if s.looping > 0 {
+                self.position = s.looping & 31;
+                #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)] // < 33
+                {
+                    self.countdown = (s.loop_end - s.looping + 1) as i32;
+                }
+            } else {
+                self.countdown = -1;
+            }
+        }
+    }
+}
+
+/// The sound of Sound Tracker.
+#[derive(Debug, Clone)]
+pub struct StcSynth {
+    /// By their numbers (0..16).
+    samples: Vec<Sample>,
+    ornaments: Vec<[i8; 32]>,
+    channels: [Channel; 3],
+    /// The envelope shape and period to set this frame (0: none).
+    env_shape: u8,
+    env_period: u16,
+}
+
+impl Synth for StcSynth {
+    fn reset(&mut self) {
+        self.channels = [Channel {
+            countdown: -1,
+            ..Channel::default()
+        }; 3];
+        self.env_shape = 0;
+        self.env_period = 0;
+    }
+
+    fn cell(&mut self, c: usize, cell: &Cell, _regs: &mut [u8; 14]) {
+        let ch = &mut self.channels[c];
+        if let Some(on) = cell.enabled {
+            ch.countdown = if on { 32 } else { -1 };
+        }
+        if let Some(n) = cell.note {
+            ch.note = n;
+            ch.position = 0;
+        }
+        if let Some(s) = cell.sample {
+            ch.sample = usize::from(s);
+        }
+        if let Some(o) = cell.ornament {
+            ch.ornament = usize::from(o);
+        }
+        for cmd in &cell.commands {
+            match *cmd {
+                Command::Envelope(shape, period) => {
+                    self.env_shape = shape;
+                    self.env_period = period;
+                    ch.envelope = 1;
+                }
+                Command::EnvelopeOff => ch.envelope = 0,
+                _ => {}
+            }
+        }
+    }
+
+    fn frame(&mut self, transposition: i8, regs: &mut [u8; 14]) {
+        let empty = Sample::default();
+        let mut mixer = 0u8;
+        for c in 0..3 {
+            let ch = self.channels[c];
+            let s = self.samples.get(ch.sample).unwrap_or(&empty);
+            // the line of the frame: one on from the cursor
+            let mut next = ch;
+            next.next(s);
+            if next.countdown < 0 {
+                regs[8 + c] = 0;
+                continue;
+            }
+            let at = (next.position + 31) & 31;
+            let line = s.lines[at];
+            let offset = self.ornaments.get(ch.ornament).map_or(0, |o| o[at]);
+            let note = i32::from(ch.note) + i32::from(offset) + i32::from(transposition);
+            rows::set_tone(regs, c, rows::tone(&NOTES, note, line.effect));
+            regs[8 + c] = line.level | if ch.envelope > 0 { 0x10 } else { 0 };
+            if line.tone_off {
+                mixer |= 1 << c;
+            }
+            if line.noise_off {
+                mixer |= 8 << c;
+            } else {
+                regs[6] = line.noise & 31;
+            }
+        }
+        regs[7] = mixer;
+        if self.env_shape != 0 {
+            regs[13] = self.env_shape;
+            regs[11] = (self.env_period & 0xFF) as u8;
+            regs[12] = (self.env_period >> 8) as u8;
+        }
+        // on: the cursors, and the envelope's shape is set once
+        for c in 0..3 {
+            let s = self
+                .samples
+                .get(self.channels[c].sample)
+                .cloned()
+                .unwrap_or_default();
+            let ch = &mut self.channels[c];
+            ch.next(&s);
+            if ch.countdown >= 0 && ch.envelope == 1 {
+                ch.envelope = 2;
+            }
+        }
+        self.env_shape = 0;
+    }
+}
+
+fn word(b: &[u8], at: usize) -> Option<usize> {
+    Some(usize::from(u16::from_le_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+    ])))
+}
+
+/// One event of a channel stream: the cell, where the next begins, a new skip count.
+fn event(b: &[u8], mut at: usize) -> Option<(Cell, usize, Option<u8>)> {
+    let mut cell = Cell::default();
+    let mut skip = None;
+    for _ in 0..64 {
+        let cmd = *b.get(at)?;
+        at += 1;
+        match cmd {
+            0x00..=0x5F => {
+                cell.enabled = Some(true);
+                cell.note = Some(cmd);
+                return Some((cell, at, skip));
+            }
+            0x60..=0x6F => cell.sample = Some(cmd - 0x60),
+            0x70..=0x7F => {
+                cell.commands.push(Command::EnvelopeOff);
+                cell.ornament = Some(cmd - 0x70);
+            }
+            0x80 => {
+                cell.enabled = Some(false);
+                return Some((cell, at, skip));
+            }
+            0x81 => return Some((cell, at, skip)),
+            0x82 => {
+                cell.ornament = Some(0);
+                cell.commands.push(Command::EnvelopeOff);
+            }
+            0x83..=0x8E => {
+                cell.ornament = Some(0);
+                cell.commands
+                    .push(Command::Envelope(cmd - 0x80, u16::from(*b.get(at)?)));
+                at += 1;
+            }
+            _ => skip = Some(cmd.wrapping_sub(0xA1)),
+        }
+    }
+    None
+}
+
+/// A Sound Tracker (compiled) module, ready to play; `None` if the bytes are not one.
+pub fn parse(b: &[u8]) -> Option<Player<StcSynth>> {
+    if b.len() < HEADER + SAMPLE_SIZE || b.len() > 0x10000 {
+        return None;
+    }
+    let (positions_at, ornaments_at, patterns_at) = (word(b, 1)?, word(b, 3)?, word(b, 5)?);
+    // positions: a count less one, then (pattern number, transposition) pairs
+    let count = usize::from(*b.get(positions_at)?) + 1;
+    let mut positions = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = positions_at + 1 + 2 * i;
+        let number = *b.get(at)?;
+        if !(1..=32).contains(&number) {
+            return None;
+        }
+        positions.push(Position {
+            pattern: usize::from(number - 1),
+            transposition: b.get(at + 1)?.cast_signed(),
+        });
+    }
+    // Patterns, samples, ornaments: numbered entries, the first with a number counts. A
+    // table may be shorter than its room, other data after it: an entry with a number
+    // already seen is not one.
+    let mut patterns: Vec<Vec<rows::Row>> = vec![vec![Default::default(); 64]; 32];
+    let mut seen = [false; 32];
+    let mut found = false;
+    for e in 0..32 {
+        let at = patterns_at + e * PATTERN_ENTRY;
+        let Some(&number) = b.get(at) else { break };
+        if !(1..=32).contains(&number) {
+            break;
+        }
+        if seen[usize::from(number - 1)] {
+            continue;
+        }
+        seen[usize::from(number - 1)] = true;
+        let starts = [word(b, at + 1)?, word(b, at + 3)?, word(b, at + 5)?];
+        let rows = rows::read_pattern(
+            starts,
+            |p| event(b, p),
+            |p| b.get(p).is_none_or(|&x| x == 0xFF),
+        )?;
+        patterns[usize::from(number - 1)] = rows;
+        found = true;
+    }
+    if !found {
+        return None;
+    }
+    // samples, by their numbers, right after the header
+    let mut samples = vec![Sample::default(); 16];
+    let mut seen = [false; 16];
+    for e in 0..16 {
+        let at = HEADER + e * SAMPLE_SIZE;
+        let Some(raw) = b.get(at..at + SAMPLE_SIZE) else {
+            break;
+        };
+        let number = usize::from(raw[0]);
+        if number >= 16 || seen[number] {
+            continue;
+        }
+        seen[number] = true;
+        let mut lines = [Line::default(); 32];
+        for (k, line) in lines.iter_mut().enumerate() {
+            let (a, n, lo) = (raw[1 + 3 * k], raw[2 + 3 * k], raw[3 + 3 * k]);
+            let v = i32::from(a & 0xF0) * 16 + i32::from(lo);
+            *line = Line {
+                level: a & 15,
+                noise: n & 31,
+                noise_off: n & 0x80 != 0,
+                tone_off: n & 0x40 != 0,
+                effect: if n & 0x20 != 0 { v } else { -v },
+            };
+        }
+        let looping = usize::from(raw[97]).min(32);
+        let loop_end = (usize::from(raw[97]) + usize::from(raw[98])).min(32);
+        samples[number] = Sample {
+            lines,
+            looping,
+            loop_end,
+        };
+    }
+    let mut ornaments = vec![[0i8; 32]; 16];
+    let mut seen = [false; 16];
+    for e in 0..16 {
+        let at = ornaments_at + e * ORNAMENT_SIZE;
+        let Some(raw) = b.get(at..at + ORNAMENT_SIZE) else {
+            break;
+        };
+        let number = usize::from(raw[0]);
+        if number >= 16 || seen[number] {
+            continue;
+        }
+        seen[number] = true;
+        for k in 0..32 {
+            ornaments[number][k] = raw[1 + k].cast_signed();
+        }
+    }
+    let song = Song {
+        tempo: b[0],
+        positions,
+        loop_position: 0,
+        patterns,
+    };
+    let mut synth = StcSynth {
+        samples,
+        ornaments,
+        channels: Default::default(),
+        env_shape: 0,
+        env_period: 0,
+    };
+    synth.reset();
+    Some(Player::new(song, synth))
+}

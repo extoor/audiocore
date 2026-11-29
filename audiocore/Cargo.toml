@@ -14,5 +14,3 @@ nanomp3 = { version = "0.2.0", default-features = false, features = ["alloc"] }
 # tracker modules (MOD, XM, S3M, IT): xmrsplayer and its data model, without the CLI
 xmrsplayer = { version = "0.15.0", default-features = false, features = ["std", "import", "synth_opl", "synth_sid"] }
 xmrs = { version = "0.15.2", default-features = false }
-# AY-3-8910 (ZX Spectrum music: PT3, TurboSound): a port of Ayumi, MIT
-psg = "1.0.1"

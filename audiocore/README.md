@@ -12,7 +12,9 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, on emulated AY-3-8910s (`ay`, `pt3`), ABC stereo, as on a machine: the
+  AY chips) too, Pro Tracker 2 (PT2) and Sound Tracker (STC), on emulated AY-3-8910s
+  (`ay`, `pt3`, `pt2`, `stc`; the older two on the row machinery of `rows`; their format
+  from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz; the default) or the Spectrum 128 (50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
@@ -148,10 +150,13 @@ and CI checks that the changelog starts with it and that a change to the crate r
   bit-exact with it;
 - [xmrsplayer](https://codeberg.org/sbechet/xmrsplayer) and
   [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player;
-- [psg](https://github.com/thedjinn/psg-rs) (MIT): the AY-3-8910 (Ayumi by Peter Sovietov
-  in Rust);
+- [psg](https://github.com/thedjinn/psg-rs) (MIT, its notice in `src/psg/mod.rs`): the
+  AY-3-8910 (Ayumi by Peter Sovietov in Rust), taken into `src/psg/` and made to sound as
+  ZXTune does: its volume tables, its stereo (ABC: A and C all on their side, B at 60% on
+  both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
-  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player.
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
+  project's own, from the formats' descriptions.
 
 audiocore itself is MIT, as the rest of the repository.
 
@@ -161,4 +166,5 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet, nor has PT3. Next: PT2, the AY register view.
+no pattern view yet, nor have the AY formats. Next: ASC, STP, SQT and others, the AY
+register view.

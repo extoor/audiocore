@@ -1,4 +1,5 @@
-//! AY music (Pro Tracker 3, with TurboSound): the replayer of `pt3` driving emulated
+//! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2, Sound Tracker): the replayers
+//! of `pt3`, `pt2`, `stc` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -6,8 +7,108 @@
 //! Spectrum players) can change as it plays; with TurboSound every chip the same, summed.
 
 use crate::pt3::Pt3;
+use crate::rows::{Player, Synth};
+
+/// A piece's player for one chip: frame by frame, the AY's registers.
+pub trait Tune: Send {
+    /// Back to the start.
+    fn restart(&mut self);
+    /// One frame.
+    fn tick(&mut self);
+    /// The registers of the last frame (13 = 0xFF: the envelope shape not set).
+    fn regs(&self) -> [u8; 14];
+    /// Whether channel `c` (0..3) started a note on the last frame.
+    fn struck(&self, c: usize) -> bool;
+}
+
+impl Tune for crate::pt3::Song {
+    fn restart(&mut self) {
+        crate::pt3::Song::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::pt3::Song::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::pt3::Song::struck(self, c)
+    }
+}
+
+impl<S: Synth + Send> Tune for Player<S> {
+    fn restart(&mut self) {
+        Player::restart(self);
+    }
+    fn tick(&mut self) {
+        Player::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        self.struck.get(c).copied().unwrap_or(false)
+    }
+}
+
+/// The format of an AY piece: Pro Tracker 3 says so in its first bytes; the others don't,
+/// so the file's name tells (`from_extension`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pt3,
+    Pt2,
+    Stc,
+}
+
+impl Format {
+    /// From a file's extension (any case); `None` if not an AY format.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "pt3" | "ts" => Some(Self::Pt3),
+            "pt2" => Some(Self::Pt2),
+            "stc" => Some(Self::Stc),
+            _ => None,
+        }
+    }
+
+    /// From its number in the WebAssembly interface (1 PT2, 2 STC; else PT3).
+    pub fn from_index(i: u32) -> Self {
+        match i {
+            1 => Self::Pt2,
+            2 => Self::Stc,
+            _ => Self::Pt3,
+        }
+    }
+}
+
+/// The players of a piece (one per chip) and its length in frames; `None` if the bytes
+/// are not a piece of that format.
+pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
+    match format {
+        Format::Pt3 => {
+            let pt3 = Pt3::parse(bytes)?;
+            let frames = pt3.frames();
+            let tunes = pt3
+                .songs
+                .into_iter()
+                .map(|s| Box::new(s) as Box<dyn Tune>)
+                .collect();
+            Some((tunes, frames))
+        }
+        Format::Pt2 => {
+            let mut p = crate::pt2::parse(bytes)?;
+            let frames = p.frames();
+            Some((vec![Box::new(p)], frames))
+        }
+        Format::Stc => {
+            let mut p = crate::stc::parse(bytes)?;
+            let frames = p.frames();
+            Some((vec![Box::new(p)], frames))
+        }
+    }
+}
+use crate::psg::{ChipType, PSG};
 use crate::tracker::{CHANNELS, ROW, STRUCK};
-use psg::{ChipType, PSG};
 
 /// The machine the music plays on: the AY's clock (the pitch) and the frame rate (the
 /// tempo: the player runs once a frame).
@@ -90,22 +191,24 @@ impl Stereo {
             .unwrap_or_default()
     }
 
-    /// Where channels A, B, C sit, 0 (left) .. 1 (right).
-    fn pans(self) -> [f64; 3] {
-        const L: f64 = 0.15;
-        const M: f64 = 0.5;
-        const R: f64 = 0.85;
+    /// The gains of channels A, B, C on the left and the right, as ZXTune's: the side
+    /// channels all on their side, the middle one at 60% on both; mono keeps a side's sum.
+    fn gains(self) -> [(f64, f64); 3] {
+        const L: (f64, f64) = (1.0, 0.0);
+        const M: (f64, f64) = (0.6, 0.6);
+        const R: (f64, f64) = (0.0, 1.0);
+        const MONO: (f64, f64) = (1.6 / 3.0, 1.6 / 3.0);
         match self {
             Self::Abc => [L, M, R],
             Self::Acb => [L, R, M],
-            Self::Mono => [M, M, M],
+            Self::Mono => [MONO; 3],
         }
     }
 }
 
 /// One AY piece and its chips.
 pub struct AyStream {
-    pt3: Pt3,
+    tunes: Vec<Box<dyn Tune>>,
     chips: Vec<PSG>,
     rate: u32,
     machine: Machine,
@@ -126,14 +229,21 @@ impl AyStream {
     /// on the AY with ABC stereo (see `set_chip`, `set_stereo`); `None` if the bytes are
     /// not one.
     pub fn new(bytes: &[u8], rate: u32, machine: Machine) -> Option<Self> {
-        let pt3 = Pt3::parse(bytes)?;
+        Self::with_format(bytes, rate, machine, Format::Pt3)
+    }
+
+    /// The same for a piece of `format` (PT3 is always tried first: it says what it is).
+    pub fn with_format(bytes: &[u8], rate: u32, machine: Machine, format: Format) -> Option<Self> {
+        let (tunes, total) = load(bytes, Format::Pt3).or_else(|| match format {
+            Format::Pt3 => None,
+            f => load(bytes, f),
+        })?;
         let rate = rate.max(8000);
-        let chips = (0..pt3.songs.len())
-            .map(|_| PSG::new(machine.clock(), rate).ok())
+        let chips = (0..tunes.len())
+            .map(|_| PSG::new(machine.clock(), rate))
             .collect::<Option<Vec<_>>>()?;
-        let total = pt3.frames();
         let mut s = Self {
-            pt3,
+            tunes,
             chips,
             rate,
             machine,
@@ -159,9 +269,9 @@ impl AyStream {
     /// The stereo layout, at once.
     pub fn set_stereo(&mut self, stereo: Stereo) {
         for chip in &mut self.chips {
-            for (c, pan) in stereo.pans().iter().enumerate() {
+            for (c, &(l, r)) in stereo.gains().iter().enumerate() {
                 #[allow(clippy::cast_possible_truncation)] // 0..3
-                chip.channel_mut(c as u8).set_panning(*pan, true);
+                chip.channel_mut(c as u8).set_gains(l, r);
             }
         }
     }
@@ -176,15 +286,16 @@ impl AyStream {
     fn next_frame(&mut self) {
         // a row event (pattern 0, the frame number as the row) marks the frames, so the
         // views keep their place; then the channels' levels
-        let channels = 3 * self.pt3.songs.len();
+        let channels = 3 * self.tunes.len();
         #[allow(clippy::cast_possible_truncation)] // masked
         self.events.push(ROW | (self.frame as u32 & 0x3FF));
         self.events
             .push(CHANNELS | u32::try_from(channels).unwrap_or(0));
         let mut levels = Vec::with_capacity(channels);
-        for (song, chip) in self.pt3.songs.iter_mut().zip(&mut self.chips) {
+        for (song, chip) in self.tunes.iter_mut().zip(&mut self.chips) {
             song.tick();
-            for (r, &v) in song.regs.iter().enumerate() {
+            let regs = song.regs();
+            for (r, &v) in regs.iter().enumerate() {
                 // 13 is the envelope's shape: writing it restarts the envelope, so only
                 // when the song set it (0xFF: unchanged)
                 if r != 13 || v != 0xFF {
@@ -193,7 +304,7 @@ impl AyStream {
                 }
             }
             for c in 0..3 {
-                levels.push(level(&song.regs, c) | if song.struck(c) { STRUCK } else { 0 });
+                levels.push(level(&regs, c) | if song.struck(c) { STRUCK } else { 0 });
             }
         }
         for four in levels.chunks(4) {
@@ -228,11 +339,11 @@ impl AyStream {
                 l += a;
                 r += b;
             }
-            // a chip at full blast on all three channels reaches about 2.0 on a side (the
-            // pan factors 0.92 + 0.71 + 0.39), 2.3 with the filter's ringing on the square
-            // waves' edges; two chips twice that
+            // a chip at full blast on all three channels reaches 1.6 on a side (the gains
+            // 1 + 0.6), 1.9 with the filters' ringing on the square waves' edges; two chips
+            // twice that
             #[allow(clippy::cast_precision_loss)] // 1..3
-            let gain = 0.4 / self.chips.len() as f64;
+            let gain = 0.48 / self.chips.len() as f64;
             #[allow(clippy::cast_possible_truncation)] // audio samples
             {
                 dst[n] = (l * gain) as f32;
@@ -257,20 +368,20 @@ impl AyStream {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
         let target = ((seconds.max(0.0) * self.machine.frame_rate()) as u64).min(self.total);
         if target < self.frame {
-            for s in &mut self.pt3.songs {
+            for s in &mut self.tunes {
                 s.restart();
             }
             self.frame = 0;
         }
         while self.frame < target {
-            for s in &mut self.pt3.songs {
+            for s in &mut self.tunes {
                 s.tick();
             }
             self.frame += 1;
         }
         // the chips take the registers of the landing frame at once
-        for (song, chip) in self.pt3.songs.iter().zip(&mut self.chips) {
-            for (r, &v) in song.regs.iter().enumerate().take(13) {
+        for (song, chip) in self.tunes.iter().zip(&mut self.chips) {
+            for (r, &v) in song.regs().iter().enumerate().take(13) {
                 #[allow(clippy::cast_possible_truncation)] // 0..13
                 chip.set_register(r as u8, v);
             }

@@ -1,12 +1,12 @@
-//! AY music through `AyStream`: PT3 modules (and TurboSound ones) load, play one pass to
-//! an end, seek, and their length matches what other players give.
+//! AY music through `AyStream`: PT3 (and TurboSound), PT2 and STC modules load, play one
+//! pass to an end, seek, and their length matches what other players give.
 //!
 //! Real modules are not in the repository: set AUDIOCORE_AY to a list of paths
 //! (separated by ':'), each optionally followed by '=' and the expected length in seconds
 //! and, after '@', the machine it is timed for ("p" Pentagon, "s" Spectrum 128; as
 //! zxart.ee plays it), or the test checks only that garbage is refused.
 
-use audiocore::ay::{AyStream, Machine};
+use audiocore::ay::{AyStream, Format, Machine};
 
 const RATE: u32 = 44_100;
 
@@ -36,9 +36,13 @@ fn pt3_plays() {
             None => (None, Machine::Pentagon),
         };
         let name = path.rsplit('/').next().unwrap();
+        let format = name
+            .rsplit_once('.')
+            .and_then(|(_, e)| Format::from_extension(e))
+            .unwrap_or(Format::Pt3);
         let bytes = std::fs::read(path).unwrap();
-        let mut s =
-            AyStream::new(&bytes, RATE, machine).unwrap_or_else(|| panic!("{name}: not loaded"));
+        let mut s = AyStream::with_format(&bytes, RATE, machine, format)
+            .unwrap_or_else(|| panic!("{name}: not loaded"));
         let duration = s.duration();
         let mut buf = vec![0f32; 8192];
         let (mut frames, mut peak) = (0usize, 0f32);

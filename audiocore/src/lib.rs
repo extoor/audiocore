@@ -5,7 +5,10 @@
 //!   next track can start on the very next sample.
 //! - [`tracker::TrackerStream`]: tracker modules (MOD, XM, S3M, IT) by xmrsplayer.
 //!
-//! PT2/PT3 (ZX Spectrum, AY-3-8910) come next. The WebAssembly interface is in
+//! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 with TurboSound, PT2, STC) on emulated
+//!   AY-3-8910 / YM2149 chips (`psg`).
+//!
+//! The WebAssembly interface is in
 //! `wasm` (only on wasm32); everything else is plain Rust, tested on the host.
 
 #![deny(unsafe_code)]
@@ -13,7 +16,11 @@
 pub mod ay;
 pub mod mp3;
 pub mod pattern;
+pub mod psg;
+pub mod pt2;
 pub mod pt3;
+pub mod rows;
+pub mod stc;
 pub mod tracker;
 
 #[cfg(target_arch = "wasm32")]

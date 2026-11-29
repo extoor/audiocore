@@ -3,13 +3,16 @@
 //!
 //! - [`mp3::Mp3Stream`]: MP3 with the encoder delay and padding cut off (gapless), so the
 //!   next track can start on the very next sample.
+//! - [`tracker::TrackerStream`]: tracker modules (MOD, XM, S3M, IT) by xmrsplayer.
 //!
-//! Tracker formats (MOD, S3M, XM, PT2, PT3) come next. The WebAssembly interface is in
+//! PT2/PT3 (ZX Spectrum, AY-3-8910) come next. The WebAssembly interface is in
 //! `wasm` (only on wasm32); everything else is plain Rust, tested on the host.
 
 #![deny(unsafe_code)]
 
 pub mod mp3;
+pub mod pattern;
+pub mod tracker;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

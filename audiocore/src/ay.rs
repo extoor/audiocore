@@ -137,10 +137,10 @@ pub const REGS: u32 = 3 << 28;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Machine {
     /// The Pentagon, the clone most of the scene's music was written on: interrupts every
-    /// 71680 T-states of 3.5 MHz (48.83 Hz), the AY at 1.75 MHz. The default.
-    #[default]
+    /// 71680 T-states of 3.5 MHz (48.83 Hz), the AY at 1.75 MHz.
     Pentagon,
-    /// The Sinclair ZX Spectrum 128: 50 Hz, the AY at 1.7734 MHz.
+    /// The Sinclair ZX Spectrum 128: 50 Hz, the AY at 1.7734 MHz. The default.
+    #[default]
     Spectrum128,
 }
 

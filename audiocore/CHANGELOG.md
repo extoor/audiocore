@@ -6,6 +6,17 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.6.0
+
+- FLAC as it downloads, the MP3 way (`flac::FlacPush`, `flac_*` as `mp3_*`): bytes
+  pushed as they come, each frame decoded once it is all in (a frame not in yet waits),
+  the head and its seek points (SEEKTABLE) read first. After a seek the stream gets the
+  head and then the bytes from a seek point (`flac_skip`: the samples up to the target
+  dropped) or from anywhere (the next frame is found; `flac_first_sample` says which).
+  FLAC has no encoder delay or padding, so a next file follows on the very next sample.
+  Checked on real files: pushed in 64 KB chunks, every sample the same as the WAV; a
+  seek as the player makes it lands on the target sample.
+
 ## 0.5.0
 
 - `audiocore_version()`: the engine's version (`major << 16 | minor << 8 | patch`), for

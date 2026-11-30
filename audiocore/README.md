@@ -18,8 +18,9 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   Pentagon (48.83 Hz, the AY at 1.75 MHz; the default) or the Spectrum 128 (50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
-- **FLAC**: the whole file in memory, decoded a frame at a time as it plays (claxon's
-  frame decoder), at the file's own rate (`mod_rate`), seeking to the sample.
+- **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as
+  it downloads (claxon's frame decoder); seeks from a seek point after the file's head,
+  to the sample; gapless (FLAC has no delay or padding). At the file's own rate.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -70,6 +71,19 @@ MP3 (`mp3::Mp3Stream`):
 | `mp3_audio_start(h) -> f64` | file offset of the first audio frame; -1 until found |
 | `mp3_end_padding(h)`, `mp3_trim_end(h, frames)` | after a seek (a new stream from a byte offset): keep the end cut exact |
 | `mp3_pending_bytes(h)` | bytes received and not decoded yet, for download pacing |
+
+FLAC (`flac::FlacPush`), as MP3:
+
+| Function | |
+|----------|-|
+| `flac_new() -> h` / `flac_free(h)` | a stream / its end |
+| `flac_push(h, len)`, `flac_finish(h)` | bytes of the input buffer as they downloaded; all in |
+| `flac_read(h, frames) -> n` | up to `frames` frames into the output buffer |
+| `flac_ended(h)`, `flac_pending_bytes(h)` | as for MP3 |
+| `flac_sample_rate(h)`, `flac_bitrate(h)` | from the head; the average of what was decoded |
+| `flac_total_frames(h) -> f64`, `flac_audio_start(h) -> f64` | from the head (-1 until read) |
+| `flac_seek_count(h)`, `flac_seek_sample(h, i)`, `flac_seek_offset(h, i)` | the seek points (SEEKTABLE) |
+| `flac_skip(h, samples)`, `flac_first_sample(h) -> f64` | after a seek: drop up to the target; where it landed |
 
 Tracker modules (`tracker::TrackerStream`):
 

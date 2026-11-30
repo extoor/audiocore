@@ -9,7 +9,7 @@
 #![allow(unsafe_code)]
 
 use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
-use crate::flac::FlacStream;
+use crate::flac::{FlacPush, FlacStream};
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
 
@@ -76,6 +76,7 @@ use std::sync::Mutex;
 
 struct State {
     streams: Vec<Option<Mp3Stream>>,
+    flacs: Vec<Option<FlacPush>>,
     trackers: Vec<Option<Piece>>,
     // the machine AY music is loaded for (see `ay_machine`), its chip and stereo
     ay_machine: u32,
@@ -93,6 +94,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     streams: Vec::new(),
+    flacs: Vec::new(),
     trackers: Vec::new(),
     ay_machine: 0,
     ay_chip: 0,
@@ -458,4 +460,151 @@ pub extern "C" fn ay_stereo(s: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn ay_format(f: u32) {
     with(|st| st.ay_format = f);
+}
+
+// --- FLAC as it downloads (the MP3 way): `flac_*` as `mp3_*` --------------------------
+
+fn flac<R>(h: u32, default: R, f: impl FnOnce(&mut FlacPush) -> R) -> R {
+    with(|st| match st.flacs.get_mut(h as usize) {
+        Some(Some(s)) => f(s),
+        _ => default,
+    })
+}
+
+/// A new FLAC stream: its bytes come with `flac_push`, from the file's start (or, after a
+/// seek, its head and then the bytes from a seek point or anywhere).
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_new() -> u32 {
+    with(|st| {
+        let s = Some(FlacPush::new());
+        match st.flacs.iter().position(Option::is_none) {
+            Some(i) => {
+                st.flacs[i] = s;
+                i as u32
+            }
+            None => {
+                st.flacs.push(s);
+                (st.flacs.len() - 1) as u32
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_free(h: u32) {
+    with(|st| {
+        if let Some(slot) = st.flacs.get_mut(h as usize) {
+            *slot = None;
+        }
+    });
+}
+
+/// The first `len` bytes of the input buffer, as they downloaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_push(h: u32, len: u32) {
+    with(|st| {
+        let State { flacs, input, .. } = st;
+        if let Some(Some(s)) = flacs.get_mut(h as usize) {
+            s.push(&input[..(len as usize).min(input.len())]);
+        }
+    });
+}
+
+/// All the bytes are in.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_finish(h: u32) {
+    flac(h, (), FlacPush::finish);
+}
+
+/// Up to `frames` stereo frames into the output buffer; fewer: waiting for bytes or ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_read(h: u32, frames: u32) -> u32 {
+    with(|st| {
+        let State { flacs, output, .. } = st;
+        let Some(Some(s)) = flacs.get_mut(h as usize) else {
+            return 0;
+        };
+        let frames = (frames as usize).min(output.len() / 2);
+        (s.read(&mut output[..frames * 2]) / 2) as u32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_ended(h: u32) -> u32 {
+    flac(h, 1, |s| u32::from(s.ended()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_pending_bytes(h: u32) -> u32 {
+    flac(h, 0, |s| {
+        u32::try_from(s.pending_bytes()).unwrap_or(u32::MAX)
+    })
+}
+
+/// The stream's rate (0 until its head is read).
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_sample_rate(h: u32) -> u32 {
+    flac(h, 0, |s| s.info().map_or(0, |i| i.rate))
+}
+
+/// The average bitrate of what was decoded, kbit/s (0 before a frame).
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_bitrate(h: u32) -> u32 {
+    flac(h, 0, |s| s.bitrate())
+}
+
+/// The whole file's length in frames; -1 if unknown.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_total_frames(h: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // samples
+    flac(h, -1.0, |s| {
+        s.info()
+            .filter(|i| i.samples > 0)
+            .map_or(-1.0, |i| i.samples as f64)
+    })
+}
+
+/// Where the first frame starts in the file (the head's length); -1 until read.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_audio_start(h: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // bytes
+    flac(h, -1.0, |s| s.audio_start().map_or(-1.0, |a| a as f64))
+}
+
+/// Drops the first `samples` decoded: after a seek, the way from the seek point to the
+/// target.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_skip(h: u32, samples: f64) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples
+    flac(h, (), |s| s.skip(samples.max(0.0) as u64));
+}
+
+/// The first sample of the first frame decoded (after a seek: where it landed); -1 until.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_first_sample(h: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // samples
+    flac(h, -1.0, |s| s.first_sample().map_or(-1.0, |v| v as f64))
+}
+
+/// The seek points from the head (SEEKTABLE): their count, then each one's sample and
+/// offset from the first frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_seek_count(h: u32) -> u32 {
+    flac(h, 0, |s| u32::try_from(s.seek_points().len()).unwrap_or(0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_seek_sample(h: u32, i: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // samples
+    flac(h, -1.0, |s| {
+        s.seek_points().get(i as usize).map_or(-1.0, |p| p.0 as f64)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flac_seek_offset(h: u32, i: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // bytes
+    flac(h, -1.0, |s| {
+        s.seek_points().get(i as usize).map_or(-1.0, |p| p.1 as f64)
+    })
 }

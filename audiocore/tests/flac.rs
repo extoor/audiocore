@@ -4,7 +4,7 @@
 //! Real files are not in the repository: set AUDIOCORE_FLAC to `a.flac=a.wav` pairs
 //! (separated by ':'), the WAV being 16- or 24-bit PCM (e.g. `flac -d` of the file).
 
-use audiocore::flac::FlacStream;
+use audiocore::flac::{FlacPush, FlacStream, HeadRead, head};
 
 /// A WAV file's samples (16 or 24 bits), per channel, as floats like the stream's.
 fn wav(bytes: &[u8]) -> (u32, Vec<Vec<f32>>) {
@@ -78,6 +78,56 @@ fn flac_matches_its_wav() {
             assert!(n >= 2, "{name}: nothing after a seek to {f}");
             assert_eq!(buf[0], left[target], "{name}: after a seek to {f}");
         }
+        streams_as_the_player_does(&std::fs::read(flac).unwrap(), left, right, name);
         eprintln!("{name}: {} samples at {rate} Hz, identical", left.len());
+    }
+}
+
+/// The player's way: the file pushed in 64 KB chunks as it downloads, every sample the
+/// same; a seek as the player makes it (the head, then the bytes from the last seek point
+/// before the target, the samples between skipped) lands on the target sample.
+fn streams_as_the_player_does(file: &[u8], left: &[f32], right: &[f32], name: &str) {
+    let mut s = FlacPush::new();
+    let mut buf = vec![0f32; 2 * 4096];
+    let mut i = 0;
+    let mut take = |s: &mut FlacPush, i: &mut usize| loop {
+        let n = s.read(&mut buf);
+        for k in 0..n / 2 {
+            assert_eq!(buf[2 * k], left[*i], "{name}: streamed left {i}");
+            assert_eq!(buf[2 * k + 1], right[*i], "{name}: streamed right {i}");
+            *i += 1;
+        }
+        if n < buf.len() {
+            break;
+        }
+    };
+    for part in file.chunks(64 << 10) {
+        s.push(part);
+        take(&mut s, &mut i);
+    }
+    s.finish();
+    take(&mut s, &mut i);
+    assert_eq!(i, left.len(), "{name}: streamed samples");
+    assert!(s.ended(), "{name}: streamed, no end");
+    let HeadRead::Done(h) = head(file) else {
+        panic!("{name}: no head")
+    };
+    for f in [0.1, 0.5, 0.9] {
+        let target = (f * left.len() as f64) as u64;
+        let (point, offset) = h
+            .seek
+            .iter()
+            .copied()
+            .rfind(|&(s, _)| s <= target)
+            .unwrap_or((0, 0));
+        let mut s = FlacPush::new();
+        s.push(&file[..h.first]);
+        s.push(&file[h.first + offset as usize..]);
+        s.skip(target - point);
+        s.finish();
+        let mut out = [0f32; 2];
+        assert_eq!(s.read(&mut out), 2, "{name}: after a seek to {f}");
+        assert_eq!(s.first_sample(), Some(point), "{name}: seek point at {f}");
+        assert_eq!(out[0], left[target as usize], "{name}: seek to {f}");
     }
 }

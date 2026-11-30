@@ -247,6 +247,269 @@ impl FlacStream {
     }
 }
 
+/// What a FLAC head (`fLaC` and the metadata blocks) gives: the stream's format, where
+/// the first frame starts, and the seek points (sample, offset from the first frame).
+pub struct Head {
+    pub info: Info,
+    pub first: usize,
+    pub seek: Vec<(u64, u64)>,
+}
+
+/// The head read from the start of some bytes.
+pub enum HeadRead {
+    /// Not all there yet.
+    More,
+    NotFlac,
+    Done(Head),
+}
+
+/// Reads the head from the start of `bytes`.
+pub fn head(bytes: &[u8]) -> HeadRead {
+    if bytes.len() < 4 {
+        return if b"fLaC".starts_with(bytes) {
+            HeadRead::More
+        } else {
+            HeadRead::NotFlac
+        };
+    }
+    if !bytes.starts_with(b"fLaC") {
+        return HeadRead::NotFlac;
+    }
+    let mut at = 4;
+    let mut seek = Vec::new();
+    loop {
+        let Some(h) = bytes.get(at..at + 4) else {
+            return HeadRead::More;
+        };
+        let (last, kind) = (h[0] & 0x80 != 0, h[0] & 0x7F);
+        let len = usize::from(h[1]) << 16 | usize::from(h[2]) << 8 | usize::from(h[3]);
+        let Some(body) = bytes.get(at + 4..at + 4 + len) else {
+            return HeadRead::More;
+        };
+        if kind == 3 {
+            // 18 bytes a point: sample, offset (from the first frame), samples; a
+            // placeholder's sample is all ones
+            for p in body.as_chunks::<18>().0 {
+                let be = |r: &[u8]| r.iter().fold(0u64, |v, &b| v << 8 | u64::from(b));
+                let (sample, offset) = (be(&p[..8]), be(&p[8..16]));
+                if sample != u64::MAX {
+                    seek.push((sample, offset));
+                }
+            }
+        }
+        at += 4 + len;
+        if last {
+            break;
+        }
+    }
+    match parse(&bytes[..at]) {
+        Some((info, first)) => HeadRead::Done(Head { info, first, seek }),
+        None => HeadRead::NotFlac,
+    }
+}
+
+/// One frame decoded from the start of `bytes`.
+enum Frame {
+    /// Its first sample (as the stream counts it), its length in bytes, the block.
+    Ok(u64, usize, claxon::Block),
+    /// Not all there yet.
+    More,
+    /// Not a frame (or a damaged one).
+    Bad,
+}
+
+fn decode(bytes: &[u8], info: &Info, buffer: Vec<i32>) -> (Frame, Option<Vec<i32>>) {
+    let mut cursor = Cursor::new(bytes);
+    match FrameReader::new(&mut cursor).read_next_or_eof(buffer) {
+        Ok(Some(block)) => {
+            let Ok(len) = usize::try_from(cursor.position()) else {
+                return (Frame::Bad, None);
+            };
+            // claxon's time of a fixed-blocksize frame is wrong for the last, shorter
+            // one: the frame number times the stream's block size (see `frame`)
+            let mut time = block.time();
+            if info.block > 0 && bytes.get(1) == Some(&0xF8) && block.duration() > 0 {
+                time = time / u64::from(block.duration()) * u64::from(info.block);
+            }
+            (Frame::Ok(time, len, block), None)
+        }
+        Ok(None) => (Frame::More, None),
+        Err(claxon::Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            (Frame::More, None)
+        }
+        Err(_) => (Frame::Bad, None),
+    }
+}
+
+/// A FLAC file as it downloads (the player's MP3 way): bytes pushed as they come, frames
+/// decoded once they are all in. From the file's start, or (after a seek) its head and
+/// then the bytes from a frame (a seek point) or anywhere (the next frame is found); the
+/// samples before the target dropped (`skip`). FLAC has no encoder delay or padding: the
+/// next file follows on the very next sample.
+#[derive(Default)]
+pub struct FlacPush {
+    /// Compressed bytes, decoded up to `pos`.
+    buf: Vec<u8>,
+    pos: usize,
+    finished: bool,
+    head: Option<Head>,
+    /// Decoded, interleaved stereo, not taken yet (from `taken`).
+    pcm: Vec<f32>,
+    taken: usize,
+    block: Vec<i32>,
+    /// Samples still to drop; the first decoded frame's first sample.
+    skip: u64,
+    first: Option<u64>,
+    /// Bytes of the frames decoded and their samples (the average bitrate).
+    bytes: u64,
+    samples: u64,
+    ended: bool,
+}
+
+impl FlacPush {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The whole file (or the rest after a seek) is in.
+    pub fn finish(&mut self) {
+        self.finished = true;
+    }
+
+    /// Drops the first `samples` decoded (the way from a seek point to the target).
+    pub fn skip(&mut self, samples: u64) {
+        self.skip = samples;
+    }
+
+    pub fn info(&self) -> Option<Info> {
+        self.head.as_ref().map(|h| h.info)
+    }
+
+    /// Where the first frame starts in the file (the head's length).
+    pub fn audio_start(&self) -> Option<usize> {
+        self.head.as_ref().map(|h| h.first)
+    }
+
+    pub fn seek_points(&self) -> &[(u64, u64)] {
+        self.head.as_ref().map_or(&[], |h| h.seek.as_slice())
+    }
+
+    /// The first sample of the first frame decoded (after a seek: where it landed).
+    pub fn first_sample(&self) -> Option<u64> {
+        self.first
+    }
+
+    /// The average bitrate of what was decoded, kbit/s (0 before a frame).
+    pub fn bitrate(&self) -> u32 {
+        let Some(info) = self.info() else { return 0 };
+        if self.samples == 0 {
+            return 0;
+        }
+        let bps = self.bytes * 8 * u64::from(info.rate) / self.samples;
+        u32::try_from(bps / 1000).unwrap_or(u32::MAX)
+    }
+
+    /// Compressed bytes not decoded yet.
+    pub fn pending_bytes(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended && self.taken >= self.pcm.len()
+    }
+
+    /// Decodes the next frame into `pcm`; false when it has to wait for more bytes or
+    /// the stream has ended.
+    fn next_frame(&mut self) -> bool {
+        let Some(info) = self.info() else {
+            match head(&self.buf) {
+                HeadRead::NotFlac => self.ended = true,
+                HeadRead::More => self.ended = self.finished,
+                HeadRead::Done(h) => {
+                    self.pos = h.first;
+                    self.head = Some(h);
+                    return self.next_frame();
+                }
+            }
+            return false;
+        };
+        let mut at = self.pos;
+        loop {
+            if at + 2 > self.buf.len() {
+                self.ended = self.finished;
+                return false;
+            }
+            // a frame starts with a sync code: 0xFFF8 (fixed blocksize) or 0xFFF9
+            let sync = self.buf[at] == 0xFF && self.buf[at + 1] & 0xFE == 0xF8;
+            let (frame, _) = if sync {
+                decode(&self.buf[at..], &info, std::mem::take(&mut self.block))
+            } else {
+                (Frame::Bad, None)
+            };
+            match frame {
+                Frame::Ok(time, len, block) => {
+                    self.pos = at + len;
+                    self.bytes += len as u64;
+                    let frames = block.duration();
+                    self.samples += u64::from(frames);
+                    self.first.get_or_insert(time);
+                    #[allow(clippy::cast_precision_loss)] // the scale of a sample of `bits`
+                    let scale = 1.0 / (1u64 << (info.bits - 1)) as f32;
+                    let two = block.channels() > 1;
+                    let (l, r) = (block.channel(0), block.channel(u32::from(two)));
+                    self.pcm.clear();
+                    for (&a, &b) in l.iter().zip(r) {
+                        #[allow(clippy::cast_precision_loss)] // up to 32 bits into a float
+                        self.pcm
+                            .extend_from_slice(&[a as f32 * scale, b as f32 * scale]);
+                    }
+                    // the samples before a seek's target
+                    let drop = self.skip.min(u64::from(frames));
+                    self.skip -= drop;
+                    #[allow(clippy::cast_possible_truncation)] // within one frame
+                    {
+                        self.taken = 2 * drop as usize;
+                    }
+                    self.block = block.into_buffer();
+                    // let go of what is decoded, now and then
+                    if self.pos > 1 << 20 {
+                        self.buf.drain(..self.pos);
+                        self.pos = 0;
+                    }
+                    return true;
+                }
+                // a frame not all in yet: wait for it (at its end, the stream's end)
+                Frame::More if !self.finished => {
+                    self.pos = at;
+                    return false;
+                }
+                // not a frame (after a seek into the middle, or damage): on to the next
+                Frame::More | Frame::Bad => at += 1,
+            }
+        }
+    }
+
+    /// Moves up to `dst.len()` interleaved stereo samples into `dst`; returns how many.
+    /// Fewer than asked: waiting for bytes, or the end (`ended`).
+    pub fn read(&mut self, dst: &mut [f32]) -> usize {
+        let mut n = 0;
+        while n + 2 <= dst.len() {
+            if self.taken >= self.pcm.len() && !self.next_frame() {
+                break;
+            }
+            let k = (dst.len() - n).min(self.pcm.len() - self.taken) & !1;
+            dst[n..n + k].copy_from_slice(&self.pcm[self.taken..self.taken + k]);
+            n += k;
+            self.taken += k;
+        }
+        n
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -364,6 +627,59 @@ pub(crate) mod tests {
         let mut out = vec![0f32; 64];
         assert_eq!(s.read(&mut out), 2);
         assert!(s.ended());
+    }
+
+    /// Pushed a few bytes at a time, the stream gives the same samples as the file.
+    #[test]
+    fn streams_as_it_downloads() {
+        let (l, r) = signal(7000);
+        let file = encode(44_100, &l, &r);
+        for chunk in [1, 7, 100, 4096] {
+            let mut s = FlacPush::new();
+            let mut out = Vec::new();
+            let mut buf = vec![0f32; 256];
+            for part in file.chunks(chunk) {
+                s.push(part);
+                loop {
+                    let n = s.read(&mut buf);
+                    out.extend_from_slice(&buf[..n]);
+                    if n < buf.len() {
+                        break;
+                    }
+                }
+            }
+            s.finish();
+            loop {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                if n == 0 {
+                    break;
+                }
+            }
+            assert!(s.ended(), "chunk {chunk}");
+            assert_eq!(out.len(), 2 * 7000, "chunk {chunk}");
+            assert_eq!(out[2 * 6999], f32::from(l[6999]) / 32768.0, "chunk {chunk}");
+            assert_eq!(s.info().unwrap().samples, 7000);
+        }
+    }
+
+    /// After a seek: the head, then bytes from the middle of a frame; the next frame is
+    /// found, its first sample known, the skip dropped.
+    #[test]
+    fn starts_anywhere_after_its_head() {
+        let (l, r) = signal(10_000);
+        let file = encode(44_100, &l, &r);
+        let first = parse(&file).unwrap().1;
+        let mut s = FlacPush::new();
+        s.push(&file[..first]);
+        s.push(&file[first + 5000..]);
+        s.skip(10);
+        s.finish();
+        let mut out = vec![0f32; 2];
+        assert_eq!(s.read(&mut out), 2);
+        let at = s.first_sample().unwrap() as usize;
+        assert!(at > 0 && at.is_multiple_of(1152), "landed on frame {at}");
+        assert_eq!(out[0], f32::from(l[at + 10]) / 32768.0);
     }
 
     #[test]

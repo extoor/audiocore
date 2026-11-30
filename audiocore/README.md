@@ -15,7 +15,7 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   AY chips) too, Pro Tracker 2 (PT2) and Sound Tracker (STC), on emulated AY-3-8910s
   (`ay`, `pt3`, `pt2`, `stc`; the older two on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
-  Pentagon (48.83 Hz, the AY at 1.75 MHz; the default) or the Spectrum 128 (50 Hz,
+  Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
 - **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as

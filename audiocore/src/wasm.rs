@@ -96,7 +96,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     streams: Vec::new(),
     flacs: Vec::new(),
     trackers: Vec::new(),
-    ay_machine: 0,
+    ay_machine: 1, // the Spectrum 128, `Machine::default()`
     ay_chip: 0,
     ay_stereo: 0,
     ay_format: 0,
@@ -420,8 +420,8 @@ pub extern "C" fn words_buffer() -> *const u32 {
     with(|st| st.words.as_ptr())
 }
 
-/// The machine AY music loaded from now on plays as: 0 the Pentagon (the default), 1 the
-/// ZX Spectrum 128 (see `ay::Machine`).
+/// The machine AY music loaded from now on plays as: 0 the Pentagon, 1 the ZX Spectrum
+/// 128 (the default; see `ay::Machine`).
 #[unsafe(no_mangle)]
 pub extern "C" fn ay_machine(m: u32) {
     with(|st| st.ay_machine = m);

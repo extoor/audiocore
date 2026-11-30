@@ -6,6 +6,11 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.7.0
+
+- The Spectrum 128 (50 Hz, AY at 1.7734 MHz) is the default machine for AY music
+  (`ay::Machine::default()`, `ay_machine` before it is called), the Pentagon the other.
+
 ## 0.6.0
 
 - FLAC as it downloads, the MP3 way (`flac::FlacPush`, `flac_*` as `mp3_*`): bytes

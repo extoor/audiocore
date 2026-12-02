@@ -12,6 +12,85 @@ use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
 use crate::flac::{FlacPush, FlacStream};
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
+use crate::wav::WavPush;
+
+/// A stream fed as it downloads, besides MP3: FLAC or WAV. The `flac_*` functions serve
+/// both (`flac_new` or `wav_new` makes one).
+enum Push {
+    Flac(FlacPush),
+    Wav(WavPush),
+}
+
+impl Push {
+    fn push(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Flac(s) => s.push(bytes),
+            Self::Wav(s) => s.push(bytes),
+        }
+    }
+    fn finish(&mut self) {
+        match self {
+            Self::Flac(s) => s.finish(),
+            Self::Wav(s) => s.finish(),
+        }
+    }
+    fn read(&mut self, dst: &mut [f32]) -> usize {
+        match self {
+            Self::Flac(s) => s.read(dst),
+            Self::Wav(s) => s.read(dst),
+        }
+    }
+    fn ended(&self) -> bool {
+        match self {
+            Self::Flac(s) => s.ended(),
+            Self::Wav(s) => s.ended(),
+        }
+    }
+    fn pending_bytes(&self) -> usize {
+        match self {
+            Self::Flac(s) => s.pending_bytes(),
+            Self::Wav(s) => s.pending_bytes(),
+        }
+    }
+    fn rate(&self) -> u32 {
+        match self {
+            Self::Flac(s) => s.info().map_or(0, |i| i.rate),
+            Self::Wav(s) => s.info().map_or(0, |i| i.rate),
+        }
+    }
+    fn bitrate(&self) -> u32 {
+        match self {
+            Self::Flac(s) => s.bitrate(),
+            Self::Wav(s) => s.bitrate(),
+        }
+    }
+    /// Frames in the whole file (0: unknown).
+    fn samples(&self) -> u64 {
+        match self {
+            Self::Flac(s) => s.info().map_or(0, |i| i.samples),
+            Self::Wav(s) => s.info().map_or(0, |i| i.samples),
+        }
+    }
+    /// Where the audio starts in the file (the head's length).
+    fn audio_start(&self) -> Option<usize> {
+        match self {
+            Self::Flac(s) => s.audio_start(),
+            Self::Wav(s) => s.info().map(|i| i.start),
+        }
+    }
+    fn first_sample(&self) -> Option<u64> {
+        match self {
+            Self::Flac(s) => s.first_sample(),
+            Self::Wav(s) => s.first_sample(),
+        }
+    }
+    fn seek_points(&self) -> &[(u64, u64)] {
+        match self {
+            Self::Flac(s) => s.seek_points(),
+            Self::Wav(_) => &[],
+        }
+    }
+}
 
 /// A piece the `mod_*` functions play, the whole file loaded: a tracker module, AY music
 /// (PT3, PT2, STC) or FLAC.
@@ -76,7 +155,7 @@ use std::sync::Mutex;
 
 struct State {
     streams: Vec<Option<Mp3Stream>>,
-    flacs: Vec<Option<FlacPush>>,
+    flacs: Vec<Option<Push>>,
     trackers: Vec<Option<Piece>>,
     // the machine AY music is loaded for (see `ay_machine`), its chip and stereo
     ay_machine: u32,
@@ -462,9 +541,9 @@ pub extern "C" fn ay_format(f: u32) {
     with(|st| st.ay_format = f);
 }
 
-// --- FLAC as it downloads (the MP3 way): `flac_*` as `mp3_*` --------------------------
+// --- FLAC and WAV as they download (the MP3 way): `flac_*` as `mp3_*` -----------------
 
-fn flac<R>(h: u32, default: R, f: impl FnOnce(&mut FlacPush) -> R) -> R {
+fn flac<R>(h: u32, default: R, f: impl FnOnce(&mut Push) -> R) -> R {
     with(|st| match st.flacs.get_mut(h as usize) {
         Some(Some(s)) => f(s),
         _ => default,
@@ -475,8 +554,30 @@ fn flac<R>(h: u32, default: R, f: impl FnOnce(&mut FlacPush) -> R) -> R {
 /// seek, its head and then the bytes from a seek point or anywhere).
 #[unsafe(no_mangle)]
 pub extern "C" fn flac_new() -> u32 {
+    new_push(Push::Flac(FlacPush::new()))
+}
+
+/// A new WAV stream, played with the `flac_*` functions: its bytes come with `flac_push`,
+/// from the file's start, or (after a seek) its head and then the bytes from frame
+/// `first` on.
+#[unsafe(no_mangle)]
+pub extern "C" fn wav_new(first: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a frame number
+    new_push(Push::Wav(WavPush::starting_at(first.max(0.0) as u64)))
+}
+
+/// A WAV stream's bytes per frame (0 until its head is read; FLAC: 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn wav_block(h: u32) -> u32 {
+    flac(h, 0, |s| match s {
+        Push::Wav(w) => w.info().map_or(0, |i| i.block),
+        Push::Flac(_) => 0,
+    })
+}
+
+fn new_push(s: Push) -> u32 {
     with(|st| {
-        let s = Some(FlacPush::new());
+        let s = Some(s);
         match st.flacs.iter().position(Option::is_none) {
             Some(i) => {
                 st.flacs[i] = s;
@@ -513,7 +614,7 @@ pub extern "C" fn flac_push(h: u32, len: u32) {
 /// All the bytes are in.
 #[unsafe(no_mangle)]
 pub extern "C" fn flac_finish(h: u32) {
-    flac(h, (), FlacPush::finish);
+    flac(h, (), Push::finish);
 }
 
 /// Up to `frames` stereo frames into the output buffer; fewer: waiting for bytes or ended.
@@ -544,7 +645,7 @@ pub extern "C" fn flac_pending_bytes(h: u32) -> u32 {
 /// The stream's rate (0 until its head is read).
 #[unsafe(no_mangle)]
 pub extern "C" fn flac_sample_rate(h: u32) -> u32 {
-    flac(h, 0, |s| s.info().map_or(0, |i| i.rate))
+    flac(h, 0, |s| s.rate())
 }
 
 /// The average bitrate of what was decoded, kbit/s (0 before a frame).
@@ -558,9 +659,8 @@ pub extern "C" fn flac_bitrate(h: u32) -> u32 {
 pub extern "C" fn flac_total_frames(h: u32) -> f64 {
     #[allow(clippy::cast_precision_loss)] // samples
     flac(h, -1.0, |s| {
-        s.info()
-            .filter(|i| i.samples > 0)
-            .map_or(-1.0, |i| i.samples as f64)
+        let n = s.samples();
+        if n > 0 { n as f64 } else { -1.0 }
     })
 }
 
@@ -576,7 +676,11 @@ pub extern "C" fn flac_audio_start(h: u32) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn flac_skip(h: u32, samples: f64) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples
-    flac(h, (), |s| s.skip(samples.max(0.0) as u64));
+    flac(h, (), |s| {
+        if let Push::Flac(f) = s {
+            f.skip(samples.max(0.0) as u64);
+        }
+    });
 }
 
 /// The first sample of the first frame decoded (after a seek: where it landed); -1 until.

@@ -6,6 +6,7 @@
 //! - [`tracker::TrackerStream`]: tracker modules (MOD, XM, S3M, IT) by xmrsplayer.
 //!
 //! - [`flac::FlacStream`]: FLAC, the whole file decoded a frame at a time as it plays.
+//! - [`wav::WavPush`]: WAV (integer PCM, float), decoded as it downloads.
 //! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 with TurboSound, PT2, STC) on emulated
 //!   AY-3-8910 / YM2149 chips (`psg`).
 //!
@@ -25,6 +26,7 @@ pub mod pt3;
 pub mod rows;
 pub mod stc;
 pub mod tracker;
+pub mod wav;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

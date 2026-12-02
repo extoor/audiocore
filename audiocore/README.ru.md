@@ -20,6 +20,9 @@
 - **FLAC**, потоково, как MP3 (`flac_*`, `flac::FlacPush`): декодируется по кадру по мере
   загрузки (декодер кадров claxon); перемотка — с точки перемотки после заголовка файла,
   до отсчёта; бесшовно (у FLAC нет задержки и добивки). На собственной частоте файла.
+- **WAV**, потоково так же (`wav_new`, дальше `flac_*`; `wav::WavPush`): целочисленный
+  PCM от 8 до 32 бит, float 32 и 64 бита, в том числе в расширенном заголовке; файл
+  целиком в памяти не держится. Перемотке индекс не нужен: заголовок, потом байты с кадра.
 - **Данные для трекерных режимов** плеера (паттерн и каналы): паттерны MOD и XM в том
   виде, в каком их показывает трекер, и строки и тики по мере воспроизведения.
 
@@ -83,6 +86,13 @@ FLAC (`flac::FlacPush`), как MP3:
 | `flac_total_frames(h) -> f64`, `flac_audio_start(h) -> f64` | из заголовка (-1, пока не прочитан) |
 | `flac_seek_count(h)`, `flac_seek_sample(h, i)`, `flac_seek_offset(h, i)` | точки перемотки (SEEKTABLE) |
 | `flac_skip(h, samples)`, `flac_first_sample(h) -> f64` | после перемотки: отбросить до цели; где поток начался |
+
+WAV (`wav::WavPush`) играет через те же функции `flac_*` (без точек перемотки и пропуска):
+
+| Функция | |
+|---------|-|
+| `wav_new(first) -> h` | поток WAV; после перемотки `first` — кадр, с которого идут байты после заголовка |
+| `wav_block(h)` | байт на кадр (0, пока заголовок не прочитан): байт кадра — `flac_audio_start` плюс его номер, умноженный на это |
 
 Трекерные модули (`tracker::TrackerStream`):
 
@@ -170,6 +180,7 @@ AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --te
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
+AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 ```
 
 - `mp3_stream`: потоковый декодер против `nanomp3::decode_all`, побитово, при любых
@@ -180,6 +191,8 @@ AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --
 - `ay`: модули PT3 загружаются, играют один проход, перематываются; с `=<секунды>@p|s`
   после пути их длительность на Pentagon (`p`) или Spectrum 128 (`s`) должна быть такой
   (как на zxart.ee).
+- `wav`: кусками по 64 КБ выходят все кадры данных; перемотка так, как её делает плеер
+  (заголовок, потом байты с кадра), даёт те же сэмплы.
 
 ## Версии
 

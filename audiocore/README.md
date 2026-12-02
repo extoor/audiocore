@@ -21,6 +21,9 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as
   it downloads (claxon's frame decoder); seeks from a seek point after the file's head,
   to the sample; gapless (FLAC has no delay or padding). At the file's own rate.
+- **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
+  PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
+  file in memory. A seek needs no index: the head, then the bytes from the frame.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -84,6 +87,13 @@ FLAC (`flac::FlacPush`), as MP3:
 | `flac_total_frames(h) -> f64`, `flac_audio_start(h) -> f64` | from the head (-1 until read) |
 | `flac_seek_count(h)`, `flac_seek_sample(h, i)`, `flac_seek_offset(h, i)` | the seek points (SEEKTABLE) |
 | `flac_skip(h, samples)`, `flac_first_sample(h) -> f64` | after a seek: drop up to the target; where it landed |
+
+WAV (`wav::WavPush`) plays through the same `flac_*` functions (no seek points, no skip):
+
+| Function | |
+|----------|-|
+| `wav_new(first) -> h` | a WAV stream; after a seek, `first` is the frame the bytes after its head start at |
+| `wav_block(h)` | bytes per frame (0 until the head is read): a frame's byte is `flac_audio_start` plus its number times this |
 
 Tracker modules (`tracker::TrackerStream`):
 
@@ -172,6 +182,7 @@ AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --te
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
+AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
@@ -181,6 +192,8 @@ AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --
   patterns, starting at the first order;
 - `ay`: PT3 modules load, play one pass, seek; with `=<seconds>@p|s` after a path, its
   length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
+- `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
+  way (the head, then the bytes from a frame) gives the same samples.
 
 ## Versions
 

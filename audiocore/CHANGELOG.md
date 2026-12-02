@@ -6,6 +6,18 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.8.0
+
+- WAV (`wav::WavPush`): integer PCM of 8 (unsigned), 16, 24 and 32 bits, IEEE float of
+  32 and 64 bits, also in a WAVE_FORMAT_EXTENSIBLE head; mono doubled, more channels
+  than two give their first two. Decoded as the bytes download, the file never held
+  whole (what is read is let go); chunks after the data (LIST, id3) are not samples.
+- `wav_new(first)` makes a WAV stream that the `flac_*` functions play; after a seek
+  `first` is the frame the bytes after the head start at (a frame's byte is the data's
+  start plus its number times `wav_block(h)`, the bytes per frame).
+- `tests/wav.rs`: real files (`AUDIOCORE_WAV`) pushed in chunks, every frame out, a
+  seek the player's way gives the same samples.
+
 ## 0.7.0
 
 - The Spectrum 128 (50 Hz, AY at 1.7734 MHz) is the default machine for AY music

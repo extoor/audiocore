@@ -24,6 +24,11 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
   PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
   file in memory. A seek needs no index: the head, then the bytes from the frame.
+- **VGM of the OPL chips**, streaming (`vgm_new`, then `flac_*`; `vgm::VgmPush`):
+  YMF262 (OPL3), YM3812 (OPL2), YM3526 (OPL) on `fm`, a port of ymfm, the same samples
+  bit for bit, at the chip's own rate; the commands run as they download and are let go,
+  data blocks skipped. A seek: a new stream from the file's start, `vgm_new(seconds)`,
+  the commands before it run without sound. A `.vgz` is unpacked by the player.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -94,6 +99,13 @@ WAV (`wav::WavPush`) plays through the same `flac_*` functions (no seek points, 
 |----------|-|
 | `wav_new(first) -> h` | a WAV stream; after a seek, `first` is the frame the bytes after its head start at |
 | `wav_block(h)` | bytes per frame (0 until the head is read): a frame's byte is `flac_audio_start` plus its number times this |
+
+VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
+start:
+
+| Function | |
+|----------|-|
+| `vgm_new(seconds) -> h` | a VGM stream that plays from `seconds` (the commands before it run without sound); `flac_first_sample` is where it landed |
 
 Tracker modules (`tracker::TrackerStream`):
 
@@ -183,6 +195,7 @@ AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --te
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
+AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
@@ -194,6 +207,12 @@ AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --te
   length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
 - `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
   way (the head, then the bytes from a frame) gives the same samples.
+- `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
+  same way (`a.raw`: 16-bit stereo at the chip's rate, left then right; one register
+  write a chip sample, a command at the chip's exact time).
+
+How VGM should sound is ZXTune's: its render of the same file has the same level and,
+sample by sample, the same wave (a correlation of about 0.9).
 
 ## Versions
 
@@ -215,9 +234,12 @@ and CI checks that the changelog starts with it and that a change to the crate r
   both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
   (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
-  project's own, from the formats' descriptions.
+  project's own, from the formats' descriptions;
+- [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
+  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`.
 
-audiocore itself is MIT, as the rest of the repository.
+audiocore itself is MIT, as the rest of the repository; `src/fm/` is BSD-3-Clause
+(`license = "MIT AND BSD-3-Clause"`).
 
 The end of a song is found by the stream itself: a row that starts at no later timeline
 entry than the last one means the song came round again (xmrsplayer's own loop count

@@ -23,6 +23,11 @@
 - **WAV**, потоково так же (`wav_new`, дальше `flac_*`; `wav::WavPush`): целочисленный
   PCM от 8 до 32 бит, float 32 и 64 бита, в том числе в расширенном заголовке; файл
   целиком в памяти не держится. Перемотке индекс не нужен: заголовок, потом байты с кадра.
+- **VGM для чипов OPL**, потоково (`vgm_new`, дальше `flac_*`; `vgm::VgmPush`): YMF262
+  (OPL3), YM3812 (OPL2), YM3526 (OPL) на `fm`, порте ymfm, сэмплы совпадают побитово, на
+  частоте чипа; команды выполняются по мере загрузки и сразу отпускаются, блоки данных
+  пропускаются. Перемотка — новый поток с начала файла, `vgm_new(секунды)`, команды до
+  этого момента — без синтеза. `.vgz` распаковывает плеер.
 - **Данные для трекерных режимов** плеера (паттерн и каналы): паттерны MOD и XM в том
   виде, в каком их показывает трекер, и строки и тики по мере воспроизведения.
 
@@ -93,6 +98,12 @@ WAV (`wav::WavPush`) играет через те же функции `flac_*` (
 |---------|-|
 | `wav_new(first) -> h` | поток WAV; после перемотки `first` — кадр, с которого идут байты после заголовка |
 | `wav_block(h)` | байт на кадр (0, пока заголовок не прочитан): байт кадра — `flac_audio_start` плюс его номер, умноженный на это |
+
+VGM (`vgm::VgmPush`) — тоже, на частоте чипа (`flac_sample_rate`), всегда с начала файла:
+
+| Функция | |
+|---------|-|
+| `vgm_new(seconds) -> h` | поток VGM, играющий с `seconds` (команды до этого момента — без синтеза); `flac_first_sample` — где оказался |
 
 Трекерные модули (`tracker::TrackerStream`):
 
@@ -181,6 +192,7 @@ AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --te
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
+AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 ```
 
 - `mp3_stream`: потоковый декодер против `nanomp3::decode_all`, побитово, при любых
@@ -193,6 +205,12 @@ AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --te
   (как на zxart.ee).
 - `wav`: кусками по 64 КБ выходят все кадры данных; перемотка так, как её делает плеер
   (заголовок, потом байты с кадра), даёт те же сэмплы.
+- `matches_ymfm_bit_for_bit`: сэмплы чипа на VGM против C++ ymfm, которым управляют так же
+  (`a.raw`: 16 бит стерео на частоте чипа, левый, потом правый; одна запись в регистр
+  на сэмпл чипа, команда — в точное время чипа).
+
+Как должен звучать VGM, задаёт ZXTune: его рендер того же файла — та же громкость и
+посэмплово та же волна (корреляция около 0,9).
 
 ## Версии
 
@@ -214,9 +232,12 @@ AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --te
   и его мягкий верх (резонансный фильтр низких частот на 9,65 кГц) — по замерам его вывода;
 - плеер PT3 — порт [C-версии Volutar](https://github.com/Volutar/pt3player) (MIT, её
   уведомление — в `src/pt3.rs`) плеера PT3 Сергея Бульбы; PT2 и STC написаны в этом проекте
-  по описаниям форматов.
+  по описаниям форматов;
+- [ymfm](https://github.com/aaronsgiles/ymfm) Аарона Джайлса (BSD-3-Clause, уведомление —
+  в `src/fm/mod.rs`): FM-чипы, перенесены на Rust в `src/fm/` с коммита `81aec25`.
 
-Сам audiocore — MIT, как и весь репозиторий.
+Сам audiocore — MIT, как и весь репозиторий; `src/fm/` — BSD-3-Clause
+(`license = "MIT AND BSD-3-Clause"`).
 
 Конец песни поток находит сам: строка, начавшаяся на записи таймлайна не дальше
 предыдущей, значит, песня пошла по кругу (собственный счётчик повторов xmrsplayer

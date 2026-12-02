@@ -8,6 +8,20 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- VGM of the OPL chips (`vgm::VgmPush`): YMF262 (OPL3, stereo), YM3812 (OPL2),
+  YM3526 (OPL), plain or `.vgz` (the player unpacks the gzip). Played as it downloads:
+  the commands run as their bytes come and are let go after, a data block is skipped,
+  never held. The chip's own rate is the stream's (OPL3: 49716 Hz), a command runs at
+  its VGM time. `vgm_new(seconds)` makes one the `flac_*` functions play; a seek is a
+  new stream from the file's start, the commands before the time run without sound.
+  The GD3 tag (`vgm::header`). Register writes go one a chip sample, as a chip needs
+  them spaced (all at once, a key off and on again in one sample was no new note: the
+  drums fell silent); the time from the chip's exact rate (49715.9 Hz, not 49715: no
+  drift by the end); half scale, unclamped, as loud as ZXTune plays VGM (measured on
+  its render: the same level, the same wave).
+- `fm`: a port of Aaron Giles's [ymfm](https://github.com/aaronsgiles/ymfm) (BSD-3-Clause,
+  its notice in `src/fm/mod.rs`): the FM engine and the OPL family (`fm::opl`), the same
+  samples as ymfm bit for bit (the test `matches_ymfm_bit_for_bit`, `AUDIOCORE_VGM_REF`).
 - WAV (`wav::WavPush`): integer PCM of 8 (unsigned), 16, 24 and 32 bits, IEEE float of
   32 and 64 bits, also in a WAVE_FORMAT_EXTENSIBLE head; mono doubled, more channels
   than two give their first two. Decoded as the bytes download, the file never held

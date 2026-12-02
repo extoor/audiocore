@@ -18,6 +18,7 @@
 pub mod ay;
 pub mod aypattern;
 pub mod flac;
+pub mod fm;
 pub mod mp3;
 pub mod pattern;
 pub mod psg;
@@ -26,6 +27,7 @@ pub mod pt3;
 pub mod rows;
 pub mod stc;
 pub mod tracker;
+pub mod vgm;
 pub mod wav;
 
 #[cfg(target_arch = "wasm32")]

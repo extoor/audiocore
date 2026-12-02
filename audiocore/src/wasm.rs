@@ -12,13 +12,15 @@ use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
 use crate::flac::{FlacPush, FlacStream};
 use crate::mp3::Mp3Stream;
 use crate::tracker::TrackerStream;
+use crate::vgm::VgmPush;
 use crate::wav::WavPush;
 
-/// A stream fed as it downloads, besides MP3: FLAC or WAV. The `flac_*` functions serve
-/// both (`flac_new` or `wav_new` makes one).
+/// A stream fed as it downloads, besides MP3: FLAC, WAV or VGM. The `flac_*` functions
+/// serve all three (`flac_new`, `wav_new` or `vgm_new` makes one).
 enum Push {
     Flac(FlacPush),
     Wav(WavPush),
+    Vgm(Box<VgmPush>),
 }
 
 impl Push {
@@ -26,42 +28,49 @@ impl Push {
         match self {
             Self::Flac(s) => s.push(bytes),
             Self::Wav(s) => s.push(bytes),
+            Self::Vgm(s) => s.push(bytes),
         }
     }
     fn finish(&mut self) {
         match self {
             Self::Flac(s) => s.finish(),
             Self::Wav(s) => s.finish(),
+            Self::Vgm(s) => s.finish(),
         }
     }
     fn read(&mut self, dst: &mut [f32]) -> usize {
         match self {
             Self::Flac(s) => s.read(dst),
             Self::Wav(s) => s.read(dst),
+            Self::Vgm(s) => s.read(dst),
         }
     }
     fn ended(&self) -> bool {
         match self {
             Self::Flac(s) => s.ended(),
             Self::Wav(s) => s.ended(),
+            Self::Vgm(s) => s.ended(),
         }
     }
     fn pending_bytes(&self) -> usize {
         match self {
             Self::Flac(s) => s.pending_bytes(),
             Self::Wav(s) => s.pending_bytes(),
+            Self::Vgm(s) => s.pending_bytes(),
         }
     }
     fn rate(&self) -> u32 {
         match self {
             Self::Flac(s) => s.info().map_or(0, |i| i.rate),
             Self::Wav(s) => s.info().map_or(0, |i| i.rate),
+            Self::Vgm(s) => s.rate(),
         }
     }
     fn bitrate(&self) -> u32 {
         match self {
             Self::Flac(s) => s.bitrate(),
             Self::Wav(s) => s.bitrate(),
+            Self::Vgm(s) => s.bitrate(),
         }
     }
     /// Frames in the whole file (0: unknown).
@@ -69,6 +78,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.info().map_or(0, |i| i.samples),
             Self::Wav(s) => s.info().map_or(0, |i| i.samples),
+            Self::Vgm(s) => s.samples(),
         }
     }
     /// Where the audio starts in the file (the head's length).
@@ -76,18 +86,20 @@ impl Push {
         match self {
             Self::Flac(s) => s.audio_start(),
             Self::Wav(s) => s.info().map(|i| i.start),
+            Self::Vgm(s) => s.audio_start(),
         }
     }
     fn first_sample(&self) -> Option<u64> {
         match self {
             Self::Flac(s) => s.first_sample(),
             Self::Wav(s) => s.first_sample(),
+            Self::Vgm(s) => s.first_sample(),
         }
     }
     fn seek_points(&self) -> &[(u64, u64)] {
         match self {
             Self::Flac(s) => s.seek_points(),
-            Self::Wav(_) => &[],
+            Self::Wav(_) | Self::Vgm(_) => &[],
         }
     }
 }
@@ -567,11 +579,19 @@ pub extern "C" fn wav_new(first: f64) -> u32 {
 }
 
 /// A WAV stream's bytes per frame (0 until its head is read; FLAC: 0).
+/// A VGM stream (OPL chips) the `flac_*` functions play, at the chip's rate; from
+/// `seconds` (a seek: the bytes still come from the file's start, the commands before
+/// the time run without sound; `flac_first_sample` says where it landed).
+#[unsafe(no_mangle)]
+pub extern "C" fn vgm_new(seconds: f64) -> u32 {
+    new_push(Push::Vgm(Box::new(VgmPush::new(seconds))))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wav_block(h: u32) -> u32 {
     flac(h, 0, |s| match s {
         Push::Wav(w) => w.info().map_or(0, |i| i.block),
-        Push::Flac(_) => 0,
+        Push::Flac(_) | Push::Vgm(_) => 0,
     })
 }
 

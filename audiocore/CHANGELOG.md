@@ -8,6 +8,14 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- MIDI (`midi::MidiStream`): Standard MIDI Files 0 and 1 read here (the tracks merged,
+  the tempo map applied, SMPTE time too), played on a SoundFont by rustysynth (our copy,
+  1.3.8); a seek applies the controllers, programs and bends before the time. Loaded by
+  `mod_new` (the file whole); `midi_font`, `midi_need`, `midi_give`: the SoundFont comes
+  in parts the page downloads — the head, the preset tables, the samples the notes'
+  regions use (`sf2`: rustysynth's choice of preset and region repeated), a small
+  SoundFont made of them, the samples not downloaded pointing at silence. The parts are
+  kept for the next pieces.
 - VGM of the OPL chips (`vgm::VgmPush`): YMF262 (OPL3, stereo), YM3812 (OPL2),
   YM3526 (OPL), plain or `.vgz` (the player unpacks the gzip). Played as it downloads:
   the commands run as their bytes come and are let go after, a data block is skipped,

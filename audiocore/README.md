@@ -24,6 +24,14 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
   PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
   file in memory. A seek needs no index: the head, then the bytes from the frame.
+- **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
+  1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
+  by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
+  byte ranges (its head, the preset tables, then the samples the notes' regions use, as
+  rustysynth picks them), the page downloads them, a small SoundFont of those alone is
+  made. Measured on a 95 s piece: 3.2 MB of GeneralUser GS's 32, 10.6 of FluidR3's 148;
+  against FluidSynth with the same SoundFont the loudness follows to 0.98–0.99 and the
+  octaves' balance to about 1 dB.
 - **VGM of the OPL chips**, streaming (`vgm_new`, then `flac_*`; `vgm::VgmPush`):
   YMF262 (OPL3), YM3812 (OPL2), YM3526 (OPL) on `fm`, a port of ymfm, the same samples
   bit for bit, at the chip's own rate; the commands run as they download and are let go,
@@ -106,6 +114,15 @@ start:
 | Function | |
 |----------|-|
 | `vgm_new(seconds) -> h` | a VGM stream that plays from `seconds` (the commands before it run without sound); `flac_first_sample` is where it landed |
+
+MIDI loads through `mod_new` like a module (the file whole) and plays once its SoundFont's
+parts are in:
+
+| Function | |
+|----------|-|
+| `midi_font(n)` | the SoundFont MIDI loaded from now on plays on: the page's number of it (each one's parts are kept apart) |
+| `midi_need(h) -> n` | the byte ranges of its SoundFont piece `h` still needs: `n` (offset, length) pairs in the words buffer; 0: it plays |
+| `midi_give(h, at, len)` | the input buffer's first `len` bytes: its SoundFont from byte `at` (a range asked for) |
 
 Tracker modules (`tracker::TrackerStream`):
 
@@ -196,6 +213,7 @@ AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audioc
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
+AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
@@ -236,7 +254,9 @@ and CI checks that the changelog starts with it and that a change to the crate r
   (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
   project's own, from the formats' descriptions;
 - [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
-  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`.
+  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`;
+- [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
+  SoundFont synthesizer of MIDI.
 
 audiocore itself is MIT, as the rest of the repository; `src/fm/` is BSD-3-Clause
 (`license = "MIT AND BSD-3-Clause"`).

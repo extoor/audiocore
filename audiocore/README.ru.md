@@ -23,6 +23,13 @@
 - **WAV**, потоково так же (`wav_new`, дальше `flac_*`; `wav::WavPush`): целочисленный
   PCM от 8 до 32 бит, float 32 и 64 бита, в том числе в расширенном заголовке; файл
   целиком в памяти не держится. Перемотке индекс не нужен: заголовок, потом байты с кадра.
+- **MIDI** (`mod_*` и `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI File 0 и 1
+  читаются здесь (карта темпа, перемотка применяет контроллеры и программы), звучат на
+  SoundFont через rustysynth. Из SoundFont'а — только нужное нотам: `midi_need` просит
+  диапазоны байтов (заголовок, таблицы пресетов, потом сэмплы регионов нот — так, как их
+  выбирает rustysynth), страница их качает, из них собирается маленький SoundFont. Замер
+  на треке 95 с: 3,2 МБ из 32 у GeneralUser GS, 10,6 из 148 у FluidR3; против FluidSynth
+  с тем же SoundFont огибающая громкости совпадает на 0,98–0,99, баланс октав — около 1 дБ.
 - **VGM для чипов OPL**, потоково (`vgm_new`, дальше `flac_*`; `vgm::VgmPush`): YMF262
   (OPL3), YM3812 (OPL2), YM3526 (OPL) на `fm`, порте ymfm, сэмплы совпадают побитово, на
   частоте чипа; команды выполняются по мере загрузки и сразу отпускаются, блоки данных
@@ -104,6 +111,15 @@ VGM (`vgm::VgmPush`) — тоже, на частоте чипа (`flac_sample_ra
 | Функция | |
 |---------|-|
 | `vgm_new(seconds) -> h` | поток VGM, играющий с `seconds` (команды до этого момента — без синтеза); `flac_first_sample` — где оказался |
+
+MIDI загружается через `mod_new`, как модуль (файл целиком), и играет, когда пришли нужные
+части SoundFont'а:
+
+| Функция | |
+|---------|-|
+| `midi_font(n)` | SoundFont для MIDI, загружаемых дальше: его номер у страницы (части каждого хранятся отдельно) |
+| `midi_need(h) -> n` | какие диапазоны байтов SoundFont'а ещё нужны треку `h`: `n` пар (смещение, длина) в буфере слов; 0 — играет |
+| `midi_give(h, at, len)` | первые `len` байтов входного буфера: SoundFont с байта `at` (запрошенный диапазон) |
 
 Трекерные модули (`tracker::TrackerStream`):
 
@@ -193,6 +209,7 @@ AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audioc
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
+AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
 
 - `mp3_stream`: потоковый декодер против `nanomp3::decode_all`, побитово, при любых
@@ -234,7 +251,9 @@ AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore 
   уведомление — в `src/pt3.rs`) плеера PT3 Сергея Бульбы; PT2 и STC написаны в этом проекте
   по описаниям форматов;
 - [ymfm](https://github.com/aaronsgiles/ymfm) Аарона Джайлса (BSD-3-Clause, уведомление —
-  в `src/fm/mod.rs`): FM-чипы, перенесены на Rust в `src/fm/` с коммита `81aec25`.
+  в `src/fm/mod.rs`): FM-чипы, перенесены на Rust в `src/fm/` с коммита `81aec25`;
+- [rustysynth](https://github.com/sinshu/rustysynth) Нобуаки Танаки (MIT): синтезатор
+  SoundFont для MIDI.
 
 Сам audiocore — MIT, как и весь репозиторий; `src/fm/` — BSD-3-Clause
 (`license = "MIT AND BSD-3-Clause"`).

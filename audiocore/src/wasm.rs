@@ -10,7 +10,9 @@
 
 use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
 use crate::flac::{FlacPush, FlacStream};
+use crate::midi::MidiStream;
 use crate::mp3::Mp3Stream;
+use crate::sf2::{Layout, Pdta};
 use crate::tracker::TrackerStream;
 use crate::vgm::VgmPush;
 use crate::wav::WavPush;
@@ -105,11 +107,13 @@ impl Push {
 }
 
 /// A piece the `mod_*` functions play, the whole file loaded: a tracker module, AY music
-/// (PT3, PT2, STC) or FLAC.
+/// (PT3, PT2, STC), MIDI (on a SoundFont's parts, see `midi_need`) or FLAC.
 enum Piece {
     Mod(Box<TrackerStream>),
     Ay(AyStream),
     Flac(FlacStream),
+    /// A MIDI piece and the SoundFont it plays on (`midi_font`).
+    Midi(Box<MidiStream>, u32),
 }
 
 impl Piece {
@@ -118,6 +122,7 @@ impl Piece {
             Self::Mod(t) => t.read(dst),
             Self::Ay(a) => a.read(dst),
             Self::Flac(f) => f.read(dst),
+            Self::Midi(m, _) => m.read(dst),
         }
     }
     fn duration(&self) -> f64 {
@@ -125,6 +130,7 @@ impl Piece {
             Self::Mod(t) => t.duration(),
             Self::Ay(a) => a.duration(),
             Self::Flac(f) => f.duration(),
+            Self::Midi(m, _) => m.duration(),
         }
     }
     fn seek(&mut self, seconds: f64) -> f64 {
@@ -132,6 +138,7 @@ impl Piece {
             Self::Mod(t) => t.seek(seconds),
             Self::Ay(a) => a.seek(seconds),
             Self::Flac(f) => f.seek(seconds),
+            Self::Midi(m, _) => m.seek(seconds),
         }
     }
     fn ended(&self) -> bool {
@@ -139,20 +146,21 @@ impl Piece {
             Self::Mod(t) => t.ended(),
             Self::Ay(a) => a.ended(),
             Self::Flac(f) => f.ended(),
+            Self::Midi(m, _) => m.ended(),
         }
     }
     fn take_events(&mut self, out: &mut Vec<u32>) {
         match self {
             Self::Mod(t) => t.take_events(out),
             Self::Ay(a) => a.take_events(out),
-            Self::Flac(_) => {}
+            Self::Flac(_) | Self::Midi(..) => {}
         }
     }
     fn patterns(&self) -> Option<&[u8]> {
         match self {
             Self::Mod(t) => t.patterns(),
             Self::Ay(a) => Some(a.patterns()),
-            Self::Flac(_) => None,
+            Self::Flac(_) | Self::Midi(..) => None,
         }
     }
     /// The rate it renders at: the one asked for, FLAC its own.
@@ -163,7 +171,8 @@ impl Piece {
         }
     }
 }
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 struct State {
     streams: Vec<Option<Mp3Stream>>,
@@ -175,6 +184,9 @@ struct State {
     ay_stereo: u32,
     // the format of the next AY piece, by its name (see `ay_format`)
     ay_format: u32,
+    // the SoundFont the next MIDI piece plays on, and the parts of each one in so far
+    midi_font: u32,
+    fonts: Vec<Font>,
     input: Vec<u8>,
     output: Vec<f32>,
     scratch: Vec<f32>,
@@ -191,6 +203,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     ay_chip: 0,
     ay_stereo: 0,
     ay_format: 0,
+    midi_font: 0,
+    fonts: Vec::new(),
     input: Vec::new(),
     output: Vec::new(),
     scratch: Vec::new(),
@@ -373,13 +387,16 @@ pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
             Stereo::from_index(st.ay_stereo),
         );
         let format = Format::from_index(st.ay_format);
-        // FLAC says what it is; then AY music: xmrs takes almost anything for a MOD
+        // FLAC and MIDI say what they are; then AY music: xmrs takes almost anything for a
+        // MOD
         let flac = bytes
             .starts_with(b"fLaC")
             .then(|| FlacStream::new(bytes.to_vec()))
             .flatten()
             .map(Piece::Flac);
+        let font = st.midi_font;
         let Some(t) = flac
+            .or_else(|| MidiStream::new(bytes, rate).map(|m| Piece::Midi(Box::new(m), font)))
             .or_else(|| {
                 AyStream::with_format(bytes, rate, machine, format).map(|mut a| {
                     a.set_chip(chip);
@@ -509,6 +526,144 @@ pub extern "C" fn mod_events(h: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn words_buffer() -> *const u32 {
     with(|st| st.words.as_ptr())
+}
+
+/// A SoundFont's parts in so far: its head (until its layout is known), its preset
+/// tables, the samples (their spans) downloaded; kept for the next MIDI pieces.
+#[derive(Default)]
+struct Font {
+    head: Vec<u8>,
+    layout: Option<Layout>,
+    pdta: Option<Pdta>,
+    samples: HashMap<usize, Vec<i16>>,
+    /// The last SoundFont made, and of which samples.
+    built: Option<(BTreeSet<usize>, Arc<rustysynth::SoundFont>)>,
+}
+
+/// The SoundFont MIDI pieces loaded from now on play on: its number (the page's list).
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_font(n: u32) {
+    with(|st| st.midi_font = n.min(255));
+}
+
+/// What MIDI piece `h` still needs of its SoundFont: the count of byte ranges written to
+/// the words buffer, an (offset, length) pair each; 0: nothing, it plays (or is no
+/// MIDI). The page downloads them, hands each over (`midi_give`) and asks again.
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_need(h: u32) -> u32 {
+    with(|st| {
+        let State {
+            trackers,
+            fonts,
+            words,
+            ..
+        } = st;
+        let Some(Some(Piece::Midi(m, n))) = trackers.get_mut(h as usize) else {
+            return 0;
+        };
+        if m.ready() {
+            return 0;
+        }
+        let n = *n as usize;
+        if fonts.len() <= n {
+            fonts.resize_with(n + 1, Font::default);
+        }
+        let font = &mut fonts[n];
+        let ranges: Vec<(u64, u64)> = match (&font.layout, &font.pdta) {
+            (None, _) => match crate::sf2::layout(&font.head) {
+                Err(0) => return 0, // not a SoundFont: it stays silent
+                Err(len) => vec![(0, (len as u64).max(64 << 10))],
+                Ok(_) => unreachable!("the layout is kept once known"),
+            },
+            (Some(l), None) => vec![l.pdta],
+            (Some(l), Some(p)) => {
+                let need = p.needed(m.song().notes());
+                let missing = need.iter().filter(|s| !font.samples.contains_key(s));
+                let ranges = crate::sf2::ranges(l, missing.map(|&s| p.span(s)));
+                if ranges.is_empty() {
+                    // all in: a SoundFont of them (the last one again if the same)
+                    let sf = match &font.built {
+                        Some((had, sf)) if *had == need => Arc::clone(sf),
+                        _ => {
+                            let data = need
+                                .iter()
+                                .filter_map(|s| font.samples.get(s).map(|d| (*s, d.clone())))
+                                .collect();
+                            let Some(sf) = p.build(&data) else { return 0 };
+                            let sf = Arc::new(sf);
+                            font.built = Some((need, Arc::clone(&sf)));
+                            sf
+                        }
+                    };
+                    m.set_soundfont(&sf);
+                    return 0;
+                }
+                ranges
+            }
+        };
+        words.clear();
+        for (at, len) in &ranges {
+            words.push(u32::try_from(*at).unwrap_or(u32::MAX));
+            words.push(u32::try_from(*len).unwrap_or(u32::MAX));
+        }
+        ranges.len() as u32
+    })
+}
+
+/// The first `len` bytes of the input buffer: the SoundFont of MIDI piece `h` from byte
+/// `at` (a range `midi_need` asked for).
+#[unsafe(no_mangle)]
+pub extern "C" fn midi_give(h: u32, at: f64, len: u32) {
+    with(|st| {
+        let State {
+            trackers,
+            fonts,
+            input,
+            ..
+        } = st;
+        let Some(Some(Piece::Midi(m, n))) = trackers.get(h as usize) else {
+            return;
+        };
+        let Some(font) = fonts.get_mut(*n as usize) else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bytes
+        let at = at.max(0.0) as u64;
+        let bytes = &input[..(len as usize).min(input.len())];
+        let Some(l) = font.layout else {
+            if at == 0 {
+                font.head = bytes.to_vec();
+                if let Ok(l) = crate::sf2::layout(&font.head) {
+                    font.layout = Some(l);
+                    font.head = Vec::new();
+                }
+            }
+            return;
+        };
+        let Some(p) = &font.pdta else {
+            if at == l.pdta.0 {
+                font.pdta = Pdta::new(bytes.to_vec());
+            }
+            return;
+        };
+        // the samples in the range
+        let end = at + bytes.len() as u64;
+        for s in p.needed(m.song().notes()) {
+            let (a, b) = p.span(s);
+            let (from, to) = (l.smpl.0 + 2 * u64::from(a), l.smpl.0 + 2 * u64::from(b));
+            if from >= at && to <= end && !font.samples.contains_key(&s) {
+                #[allow(clippy::cast_possible_truncation)] // within the range
+                let d = &bytes[(from - at) as usize..(to - at) as usize];
+                let v = d
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| i16::from_le_bytes(*c))
+                    .collect();
+                font.samples.insert(s, v);
+            }
+        }
+    });
 }
 
 /// The machine AY music loaded from now on plays as: 0 the Pentagon, 1 the ZX Spectrum

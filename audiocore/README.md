@@ -12,8 +12,8 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), on emulated
-  AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`; the older ones on the row machinery of `rows`; their format
+  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC), on emulated
+  AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
@@ -255,9 +255,10 @@ and CI checks that the changelog starts with it and that a change to the crate r
   volume tables, a stereo of its own (ABC: A and C all on their side, B at 60% on both) and a
   soft top (a resonant low-pass at 9.65 kHz), checked against reference renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
-  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, PT1, STC, ST3 and STP are
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, PT1, STC, ST3, STP and SQT are
   this project's own, from the formats' descriptions (STP: KSA's, with its player; ST3:
-  Sergey Bulba's) or the player's disassembly (PT1);
+  Sergey Bulba's) or how the player works (PT1, SQT); ASC after Sergey Bulba's player in
+  [Ay_Emul](https://bulba.untergrund.net/) (its sources may be used with a reference to the author);
 - [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
   in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the

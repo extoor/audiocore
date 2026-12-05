@@ -8,6 +8,17 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- ASC Sound Master 1.x (`asc`, `ay::Format::Asc`, `ay_format(7)`): written after Sergey
+  Bulba's ASC player in Ay_Emul (its sources may be used with a reference to the author);
+  the library's module matches the reference register dump frame for frame. The name and
+  the author of a KSA "ASM COMPILATION" (`asc::title_author`); the pattern view from the
+  rows as the song reads them.
+- SQ-Tracker (`sqt`, `ay::Format::Sqt`, `ay_format(6)`), TurboSound too (two modules with
+  a `02TS` footer, `ay::turbosound_parts`, shared with PT3): written from how its player
+  works (absolute addresses, patterns read as the song plays: a cell can play the last one
+  again, shift its note or repeat it on the rows it skips; volume commands per position);
+  both TurboSound modules of the library match the reference register dumps frame for
+  frame, chip by chip. The pattern view from the rows as the song reads them.
 - Pro Tracker 1 (`pt1`, `ay::Format::Pt1`, `ay_format(5)`): written from its player's
   disassembly (its own note table, a volume table of 16 × 16 levels, a channel's commands
   taking effect on its next note or rest, samples always looping); all 5 modules of the

@@ -920,30 +920,8 @@ fn is_pt3(bytes: &[u8]) -> bool {
 impl Pt3 {
     /// Reads a PT3 module (with TurboSound if it has it); `None` if it is not one.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        // TurboSound in one file: the modules one after another, their sizes in a footer
-        // ".. type size type size 02TS" (16 bytes; 22 for three with 03TS)
-        let footer = |at: usize| -> Option<usize> {
-            let i = bytes.len().checked_sub(at)?;
-            Some(usize::from(u16::from_le_bytes([
-                *bytes.get(i)?,
-                *bytes.get(i + 1)?,
-            ])))
-        };
-        let parts: Vec<&[u8]> = if bytes.ends_with(b"02TS") {
-            let (s1, s2) = (footer(12)?, footer(6)?);
-            vec![bytes.get(..s1)?, bytes.get(s1..s1 + s2)?]
-        } else if bytes.ends_with(b"03TS") {
-            let (s0, s1, s2) = (footer(18)?, footer(12)?, footer(6)?);
-            vec![
-                bytes.get(..s0)?,
-                bytes.get(s0..s0 + s1)?,
-                bytes.get(s0 + s1..s0 + s1 + s2)?,
-            ]
-        } else {
-            vec![bytes]
-        };
         let mut songs = Vec::new();
-        for part in parts {
+        for part in crate::ay::turbosound_parts(bytes)? {
             if !is_pt3(part) {
                 return None;
             }

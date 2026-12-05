@@ -7,7 +7,7 @@
 //!
 //! - [`flac::FlacStream`]: FLAC, the whole file decoded a frame at a time as it plays.
 //! - [`wav::WavPush`]: WAV (integer PCM, float), decoded as it downloads.
-//! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 with TurboSound, PT2, PT1, STC and ST3, STP) on emulated
+//! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 and SQT with TurboSound, PT2, PT1, STC and ST3, STP, ASC) on emulated
 //!   AY-3-8910 / YM2149 chips (`psg`).
 //!
 //! The WebAssembly interface is in
@@ -15,6 +15,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod asc;
 pub mod ay;
 pub mod aypattern;
 pub mod flac;
@@ -28,6 +29,7 @@ pub mod pt2;
 pub mod pt3;
 pub mod rows;
 pub mod sf2;
+pub mod sqt;
 pub mod stc;
 pub mod stp;
 pub mod tracker;

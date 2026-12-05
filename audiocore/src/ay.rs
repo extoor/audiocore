@@ -1,6 +1,6 @@
 //! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2 and 1, Sound Tracker and its
-//! Sound Tracker 3 compilation, Sound Tracker Pro): the replayers of `pt3`, `pt2`, `pt1`,
-//! `stc`, `stp` driving emulated
+//! Sound Tracker 3 compilation, Sound Tracker Pro, SQ-Tracker): the replayers of `pt3`,
+//! `pt2`, `pt1`, `stc`, `stp`, `sqt` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -47,6 +47,48 @@ impl Tune for crate::pt3::Song {
     }
 }
 
+impl Tune for crate::sqt::Song {
+    fn restart(&mut self) {
+        crate::sqt::Song::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::sqt::Song::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::sqt::Song::struck(self, c)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        self.started
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        crate::sqt::Song::positions(self)
+    }
+}
+
+impl Tune for crate::asc::Song {
+    fn restart(&mut self) {
+        crate::asc::Song::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::asc::Song::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::asc::Song::struck(self, c)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        self.started
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        crate::asc::Song::positions(self)
+    }
+}
+
 impl<S: Synth + Send> Tune for Player<S> {
     fn restart(&mut self) {
         Player::restart(self);
@@ -78,6 +120,8 @@ pub enum Format {
     Stp,
     St3,
     Pt1,
+    Sqt,
+    Asc,
 }
 
 impl Format {
@@ -90,6 +134,8 @@ impl Format {
             "stp" => Some(Self::Stp),
             "st3" => Some(Self::St3),
             "pt1" => Some(Self::Pt1),
+            "sqt" => Some(Self::Sqt),
+            "asc" => Some(Self::Asc),
             _ => None,
         }
     }
@@ -103,6 +149,8 @@ impl Format {
             Self::Stp => "STP",
             Self::St3 => "ST3",
             Self::Pt1 => "PT1",
+            Self::Sqt => "SQT",
+            Self::Asc => "ASC",
         }
     }
 
@@ -115,10 +163,12 @@ impl Format {
             Self::Stp => crate::stp::title(bytes).unwrap_or_default(),
             Self::St3 => crate::stc::st3_title(bytes).unwrap_or_default(),
             Self::Pt1 => crate::pt1::title(bytes).unwrap_or_default(),
+            Self::Sqt => String::new(),
+            Self::Asc => crate::asc::title_author(bytes).0,
         }
     }
 
-    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1; else PT3).
+    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT, 7 ASC; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
@@ -126,9 +176,37 @@ impl Format {
             3 => Self::Stp,
             4 => Self::St3,
             5 => Self::Pt1,
+            6 => Self::Sqt,
+            7 => Self::Asc,
             _ => Self::Pt3,
         }
     }
+}
+
+/// The modules of a file, one per AY chip: TurboSound puts them one after another, their
+/// sizes in a footer ".. type size type size 02TS" (16 bytes; 22 for three with 03TS);
+/// any other file is one module. `None` if the footer's sizes do not fit the file.
+pub fn turbosound_parts(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let footer = |at: usize| -> Option<usize> {
+        let i = bytes.len().checked_sub(at)?;
+        Some(usize::from(u16::from_le_bytes([
+            *bytes.get(i)?,
+            *bytes.get(i + 1)?,
+        ])))
+    };
+    Some(if bytes.ends_with(b"02TS") {
+        let (s1, s2) = (footer(12)?, footer(6)?);
+        vec![bytes.get(..s1)?, bytes.get(s1..s1 + s2)?]
+    } else if bytes.ends_with(b"03TS") {
+        let (s0, s1, s2) = (footer(18)?, footer(12)?, footer(6)?);
+        vec![
+            bytes.get(..s0)?,
+            bytes.get(s0..s0 + s1)?,
+            bytes.get(s0 + s1..s0 + s1 + s2)?,
+        ]
+    } else {
+        vec![bytes]
+    })
 }
 
 /// The players of a piece (one per chip) and its length in frames; `None` if the bytes
@@ -169,6 +247,20 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
             let mut p = crate::pt1::parse(bytes)?;
             let frames = p.frames();
             Some((vec![Box::new(p)], frames))
+        }
+        Format::Sqt => {
+            let songs = crate::sqt::parse(bytes)?;
+            let frames = crate::sqt::frames(&songs);
+            let tunes = songs
+                .into_iter()
+                .map(|s| Box::new(s) as Box<dyn Tune>)
+                .collect();
+            Some((tunes, frames))
+        }
+        Format::Asc => {
+            let s = crate::asc::Song::parse(bytes)?;
+            let frames = s.frames();
+            Some((vec![Box::new(s)], frames))
         }
     }
 }

@@ -2,7 +2,7 @@
 //! port of ymfm by Aaron Giles (`ymfm_fm.h`, `ymfm_fm.ipp`, `ymfm.h`), commit
 //! 81aec25ccbb98f4873a255f7551ac4dadac59b4a of github.com/aaronsgiles/ymfm. What a chip
 //! family differs in (its registers, how they map to channels and operators, its LFO
-//! and noise) is a [`Registers`] type: [`opl`] for the OPL family. Timers, interrupts and
+//! and noise) is a [`Registers`] type: [`opl`] for the OPL family, [`opn`] for the OPN (YM2203). Timers, interrupts and
 //! the status register are left out: a music file says when to write what.
 //!
 //! The tables and the arithmetic are ymfm's, kept bit for bit: they come from the
@@ -47,6 +47,7 @@
 )]
 
 pub mod opl;
+pub mod opn;
 
 /// Bits `start..start + len` of `value`.
 #[inline]

@@ -18,6 +18,10 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
+- **TurboFM music** (TFC, TFM Music Maker's compiled songs; `tfc`): two YM2203 FM chips,
+  six channels, on `fm::opn` (ymfm's OPN, ported); the file whole (it is a few KB, and a
+  song jumps back in it), through `mod_*` like a module, at the chips' own rate
+  (`mod_rate`). A seek plays the song from its start up to the place without sound.
 - **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as
   it downloads (claxon's frame decoder); seeks from a seek point after the file's head,
   to the sample; gapless (FLAC has no delay or padding). At the file's own rate.
@@ -132,7 +136,7 @@ Tracker modules (`tracker::TrackerStream`):
 | `mod_free(h)` | |
 | `mod_read(h, frames) -> n` | up to `frames` frames into the output buffer; fewer: the song has ended |
 | `mod_duration(h) -> f64` | the song's length, seconds (row-granular) |
-| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's own |
+| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's and TFC's own |
 | `audiocore_version() -> u32` | the engine's version: `major << 16 \| minor << 8 \| patch` |
 | `mod_seek(h, seconds) -> f64` | jumps there, snapped down to a row start; returns where it landed |
 | `mod_ended(h)` | 1 once the song has ended |
@@ -234,7 +238,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   write a chip sample, a command at the chip's exact time).
 
 VGM is checked against a reference render of the same file: the same level and, sample by
-sample, the same wave (a correlation of about 0.9).
+sample, the same wave (a correlation of about 0.9). TFC too (`cargo run --release -p audiocore
+--example tfc_render -- a.tfc a.wav` renders ours): the same length to the frame, the level
+to 1%, the loudness over time with a correlation of 0.99, the wave 0.95.
 
 ## Versions
 
@@ -260,7 +266,10 @@ and CI checks that the changelog starts with it and that a change to the crate r
   Sergey Bulba's) or how the player works (PT1, SQT); ASC after Sergey Bulba's player in
   [Ay_Emul](https://bulba.untergrund.net/) (its sources may be used with a reference to the author);
 - [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
-  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`;
+  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`
+  (OPL family; OPN, the YM2203, in `src/fm/opn.rs`);
+- the TFC player is this project's own, from how TFM Music Maker's player (Alone Coder)
+  reads a compiled song;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
   SoundFont synthesizer of MIDI.
 
@@ -273,4 +282,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: SQT, ASC and other AY formats.
+no pattern view yet. Next: SAA1099 music (E-Tracker).

@@ -13,6 +13,7 @@ use crate::flac::{FlacPush, FlacStream};
 use crate::midi::MidiStream;
 use crate::mp3::Mp3Stream;
 use crate::sf2::{Layout, Pdta};
+use crate::tfc::TfcStream;
 use crate::tracker::TrackerStream;
 use crate::vgm::VgmPush;
 use crate::wav::WavPush;
@@ -107,11 +108,14 @@ impl Push {
 }
 
 /// A piece the `mod_*` functions play, the whole file loaded: a tracker module, AY music
-/// (PT3, PT2, PT1, STC, STP, ST3, SQT, ASC), MIDI (on a SoundFont's parts, see `midi_need`) or FLAC.
+/// (PT3, PT2, PT1, STC, STP, ST3, SQT, ASC), TFC (TurboFM), MIDI (on a SoundFont's parts,
+/// see `midi_need`) or FLAC.
 enum Piece {
     Mod(Box<TrackerStream>),
     Ay(AyStream),
     Flac(FlacStream),
+    /// TurboFM music, at the chips' own rate.
+    Tfc(Box<TfcStream>),
     /// A MIDI piece and the SoundFont it plays on (`midi_font`).
     Midi(Box<MidiStream>, u32),
 }
@@ -122,6 +126,7 @@ impl Piece {
             Self::Mod(t) => t.read(dst),
             Self::Ay(a) => a.read(dst),
             Self::Flac(f) => f.read(dst),
+            Self::Tfc(t) => t.read(dst),
             Self::Midi(m, _) => m.read(dst),
         }
     }
@@ -130,6 +135,7 @@ impl Piece {
             Self::Mod(t) => t.duration(),
             Self::Ay(a) => a.duration(),
             Self::Flac(f) => f.duration(),
+            Self::Tfc(t) => t.duration(),
             Self::Midi(m, _) => m.duration(),
         }
     }
@@ -138,6 +144,7 @@ impl Piece {
             Self::Mod(t) => t.seek(seconds),
             Self::Ay(a) => a.seek(seconds),
             Self::Flac(f) => f.seek(seconds),
+            Self::Tfc(t) => t.seek(seconds),
             Self::Midi(m, _) => m.seek(seconds),
         }
     }
@@ -146,6 +153,7 @@ impl Piece {
             Self::Mod(t) => t.ended(),
             Self::Ay(a) => a.ended(),
             Self::Flac(f) => f.ended(),
+            Self::Tfc(t) => t.ended(),
             Self::Midi(m, _) => m.ended(),
         }
     }
@@ -153,20 +161,21 @@ impl Piece {
         match self {
             Self::Mod(t) => t.take_events(out),
             Self::Ay(a) => a.take_events(out),
-            Self::Flac(_) | Self::Midi(..) => {}
+            Self::Flac(_) | Self::Tfc(_) | Self::Midi(..) => {}
         }
     }
     fn patterns(&self) -> Option<&[u8]> {
         match self {
             Self::Mod(t) => t.patterns(),
             Self::Ay(a) => Some(a.patterns()),
-            Self::Flac(_) | Self::Midi(..) => None,
+            Self::Flac(_) | Self::Tfc(_) | Self::Midi(..) => None,
         }
     }
-    /// The rate it renders at: the one asked for, FLAC its own.
+    /// The rate it renders at: the one asked for, FLAC and TFC their own.
     fn rate(&self, asked: u32) -> u32 {
         match self {
             Self::Flac(f) => f.sample_rate(),
+            Self::Tfc(t) => t.sample_rate(),
             _ => asked,
         }
     }
@@ -374,7 +383,7 @@ fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut Piece) -> R) -> R {
 }
 
 /// Loads a module from the first `len` bytes of the input buffer, to play at `rate`:
-/// FLAC (at its own rate: see `mod_rate`), a tracker module (MOD, XM, S3M, IT) or AY music
+/// FLAC or TFC (at its own rate: see `mod_rate`), a tracker module (MOD, XM, S3M, IT) or AY music
 /// (PT3, also TurboSound; PT2, PT1, STC, STP, ST3, SQT (TurboSound too) and ASC when `ay_format` says so; as on the machine of
 /// `ay_machine`); returns its handle, or u32::MAX if it is none of them.
 #[unsafe(no_mangle)]
@@ -387,13 +396,14 @@ pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
             Stereo::from_index(st.ay_stereo),
         );
         let format = Format::from_index(st.ay_format);
-        // FLAC and MIDI say what they are; then AY music: xmrs takes almost anything for a
-        // MOD
+        // FLAC, TFC and MIDI say what they are; then AY music: xmrs takes almost anything
+        // for a MOD
         let flac = bytes
             .starts_with(b"fLaC")
             .then(|| FlacStream::new(bytes.to_vec()))
             .flatten()
-            .map(Piece::Flac);
+            .map(Piece::Flac)
+            .or_else(|| TfcStream::new(bytes).map(|t| Piece::Tfc(Box::new(t))));
         let font = st.midi_font;
         let Some(t) = flac
             .or_else(|| MidiStream::new(bytes, rate).map(|m| Piece::Midi(Box::new(m), font)))

@@ -8,6 +8,14 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- TurboFM music (`tfc`, `tfc::TfcStream`): TFM Music Maker's compiled songs (`TFMcom1.1`)
+  on two YM2203 FM chips, through `mod_*` (told by its signature), at the chips' own rate
+  (`mod_rate`). The OPN of ymfm ported to `fm::opn` (`Ym2203`). The player is written from
+  how the original one reads a song (events of register writes with key off and on,
+  waits, calls, instruments, loops); one register write a chip sample, so a key off and on
+  again is a new note. Against a reference render: the length to the frame, the level to
+  1%, the loudness over time with a correlation of 0.99. The name and the author from its
+  header (`tfc::title_author`).
 - ASC Sound Master 1.x (`asc`, `ay::Format::Asc`, `ay_format(7)`): written after Sergey
   Bulba's ASC player in Ay_Emul (its sources may be used with a reference to the author);
   the library's module matches the reference register dump frame for frame. The name and

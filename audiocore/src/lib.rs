@@ -32,6 +32,7 @@ pub mod sf2;
 pub mod sqt;
 pub mod stc;
 pub mod stp;
+pub mod tfc;
 pub mod tracker;
 pub mod vgm;
 pub mod wav;

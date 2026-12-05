@@ -8,6 +8,16 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- E-Tracker music of the SAM Coupé (`etracker::EtrackerStream`, compiled modules,
+  `.saa`): through `mod_*`, told by the compiler's note in the module or by `ay_format(8)`,
+  at the chip's own rate (31 250 Hz, `mod_rate`). The player is written from how ESI's
+  compiled-module player works (its quirks kept: channel 3's envelope command sets the
+  first envelope generator); the SAA1099 (`saa::Saa1099`) behaves as SAASound measured on
+  real chips (a frequency taking effect at a half wave's end, an envelope's new shape at
+  the end of its waveform, the 18-bit noise, a silent channel playing its envelope), ticking
+  at 250 kHz, the output's constant part taken away by a 5 Hz high-pass. Against a
+  reference render: the length to the frame, the notes' pitches, the level, the loudness
+  over time with a correlation of 0.96.
 - TurboFM music (`tfc`, `tfc::TfcStream`): TFM Music Maker's compiled songs (`TFMcom1.1`)
   on two YM2203 FM chips, through `mod_*` (told by its signature), at the chips' own rate
   (`mod_rate`). The OPN of ymfm ported to `fm::opn` (`Ym2203`). The player is written from

@@ -18,6 +18,7 @@
 pub mod asc;
 pub mod ay;
 pub mod aypattern;
+pub mod etracker;
 pub mod flac;
 pub mod fm;
 pub mod midi;
@@ -28,6 +29,7 @@ pub mod pt1;
 pub mod pt2;
 pub mod pt3;
 pub mod rows;
+pub mod saa;
 pub mod sf2;
 pub mod sqt;
 pub mod stc;

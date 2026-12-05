@@ -22,6 +22,10 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   six channels, on `fm::opn` (ymfm's OPN, ported); the file whole (it is a few KB, and a
   song jumps back in it), through `mod_*` like a module, at the chips' own rate
   (`mod_rate`). A seek plays the song from its start up to the place without sound.
+- **E-Tracker music** of the SAM Coupé (compiled modules, `.saa`; `etracker`): on an
+  emulated SAA1099 (`saa`), six channels, stereo; the same way as TFC (whole, `mod_*`,
+  the chip's own rate, 31 250 Hz). Told by the compiler's note in the module, or by the
+  file's name (`ay_format(8)`).
 - **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as
   it downloads (claxon's frame decoder); seeks from a seek point after the file's head,
   to the sample; gapless (FLAC has no delay or padding). At the file's own rate.
@@ -136,7 +140,7 @@ Tracker modules (`tracker::TrackerStream`):
 | `mod_free(h)` | |
 | `mod_read(h, frames) -> n` | up to `frames` frames into the output buffer; fewer: the song has ended |
 | `mod_duration(h) -> f64` | the song's length, seconds (row-granular) |
-| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's and TFC's own |
+| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's, TFC's and E-Tracker's own |
 | `audiocore_version() -> u32` | the engine's version: `major << 16 \| minor << 8 \| patch` |
 | `mod_seek(h, seconds) -> f64` | jumps there, snapped down to a row start; returns where it landed |
 | `mod_ended(h)` | 1 once the song has ended |
@@ -240,7 +244,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
 VGM is checked against a reference render of the same file: the same level and, sample by
 sample, the same wave (a correlation of about 0.9). TFC too (`cargo run --release -p audiocore
 --example tfc_render -- a.tfc a.wav` renders ours): the same length to the frame, the level
-to 1%, the loudness over time with a correlation of 0.99, the wave 0.95.
+to 1%, the loudness over time with a correlation of 0.99, the wave 0.95. E-Tracker the
+same way (`--example saa_render -- a.saa a.wav`): the length to the frame, the notes'
+pitches, the loudness over time 0.96 (the noise is random).
 
 ## Versions
 
@@ -269,11 +275,15 @@ and CI checks that the changelog starts with it and that a change to the crate r
   in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`
   (OPL family; OPN, the YM2203, in `src/fm/opn.rs`);
 - the TFC player is this project's own, from how TFM Music Maker's player (Alone Coder)
-  reads a compiled song;
+  reads a compiled song; the E-Tracker player too, from how ESI's player works (Stefan
+  Drissen's [disassembly](https://github.com/stefandrissen/e-tracker-player));
+- [SAASound](https://github.com/stripwax/SAASound) by Dave Hooper and Simon Owen
+  (BSD-3-Clause, its notice in `src/saa.rs`): how the SAA1099 behaves, measured on real
+  chips, written anew in `src/saa.rs`;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
   SoundFont synthesizer of MIDI.
 
-audiocore itself is MIT, as the rest of the repository; `src/fm/` is BSD-3-Clause
+audiocore itself is MIT, as the rest of the repository; `src/fm/` and `src/saa.rs` are BSD-3-Clause
 (`license = "MIT AND BSD-3-Clause"`).
 
 The end of a song is found by the stream itself: a row that starts at no later timeline
@@ -282,4 +292,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: SAA1099 music (E-Tracker).
+no pattern view yet. Next: the formats in the roadmap (`.ay`, VGM of the OPN chips, other ZX trackers).

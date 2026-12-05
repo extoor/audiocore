@@ -21,7 +21,7 @@ use crate::fm::opl::{Ym3526, Ym3812, Ymf262};
 /// The VGM timebase: samples a second.
 pub const VGM_RATE: u32 = 44_100;
 
-/// A chip's 16-bit sample to the output's -1..1: half scale, as ZXTune plays VGM.
+/// A chip's 16-bit sample to the output's -1..1: half scale.
 const GAIN: f32 = 0.5 / 32768.0;
 
 /// A VGM file's tags (GD3), English where both are given.
@@ -484,8 +484,8 @@ impl VgmPush {
                 l += a;
                 r += b;
             }
-            // half the chip's 16-bit scale, unclamped: as loud as ZXTune plays it (its
-            // render of an OPL3 VGM, measured), the loudest peaks not clipped
+            // half the chip's 16-bit scale, unclamped (measured against a reference render
+            // of an OPL3 VGM), the loudest peaks not clipped
             dst[n] = l as f32 * GAIN;
             dst[n + 1] = r as f32 * GAIN;
             self.chip_pos += 1;

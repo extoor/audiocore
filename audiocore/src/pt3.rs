@@ -647,7 +647,7 @@ impl Song {
                 } else {
                     ((b0 >> 1) & 0x0F).cast_signed()
                 };
-                // the accumulation in 16 bits, as ZXTune (8 bits wrapped from -128 to 127)
+                // the accumulation in 16 bits (in 8 it would wrap from -128 to 127)
                 let j = i16::from(base).wrapping_add(ch.envelope_sliding);
                 if b1 & 0x20 != 0 {
                     ch.envelope_sliding = j;

@@ -175,8 +175,8 @@ impl Synth for StcSynth {
                 ch.envelope = 2;
             }
         }
-        // the shape is written again every frame until a channel sounds the envelope (as
-        // ZXTune): set on a silent channel, it would otherwise start before it is heard
+        // the shape is written again every frame until a channel sounds the envelope: set
+        // on a silent channel, it would otherwise start before it is heard
         if regs[8..11].iter().any(|&v| v & 0x10 != 0) {
             self.env_shape = 0;
         }

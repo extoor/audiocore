@@ -1,5 +1,5 @@
 //! The AY registers of a piece, frame by frame, for comparing the replayers with other
-//! players (ZXTune's `--convert mode=psg` gives the same): one line a frame, registers
+//! players' register dumps (PSG): one line a frame, registers
 //! 0..=13 in hex, 13 as `--` when the envelope's shape was not written.
 //!
 //! ```sh

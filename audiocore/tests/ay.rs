@@ -174,7 +174,7 @@ const MASK: [u8; 14] = [
     0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0x3F, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F,
 ];
 
-/// A PSG register dump (as `zxtune123 --convert mode=psg` writes it): each frame's
+/// A PSG register dump (as `--convert mode=psg` of zxtune123 writes it): each frame's
 /// registers 0..=13, 13 as 0xFF when the envelope's shape was not written that frame.
 fn psg_frames(b: &[u8]) -> Vec<[u8; 14]> {
     assert_eq!(&b[..3], b"PSG", "not a PSG dump");
@@ -236,8 +236,8 @@ fn heard_differences(a: &[u8; 14], b: &[u8; 14]) -> Vec<usize> {
 /// The replayers' registers, frame by frame, are another player's: set AUDIOCORE_AY_PSG
 /// to a list of `module=dump.psg` or folders (separated by ':'; in a folder, every AY
 /// module with its dump beside it, `a.stp.psg`; AUDIOCORE_AY_PSG_EXT keeps one
-/// extension), the dumps made by ZXTune
-/// (`zxtune123 --convert mode=psg,filename=a.psg a.stp`). Its dump ends a frame short of
+/// extension), the dumps made by
+/// `zxtune123 --convert mode=psg,filename=a.psg a.stp`. A dump ends a frame short of
 /// the song and, on its last frame, may already read the loop's first row: that frame is
 /// not compared.
 #[test]

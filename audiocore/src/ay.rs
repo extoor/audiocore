@@ -1,6 +1,6 @@
-//! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2, Sound Tracker and its
-//! Sound Tracker 3 compilation, Sound Tracker Pro): the replayers of `pt3`, `pt2`, `stc`,
-//! `stp` driving emulated
+//! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2 and 1, Sound Tracker and its
+//! Sound Tracker 3 compilation, Sound Tracker Pro): the replayers of `pt3`, `pt2`, `pt1`,
+//! `stc`, `stp` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -77,6 +77,7 @@ pub enum Format {
     Stc,
     Stp,
     St3,
+    Pt1,
 }
 
 impl Format {
@@ -88,6 +89,7 @@ impl Format {
             "stc" => Some(Self::Stc),
             "stp" => Some(Self::Stp),
             "st3" => Some(Self::St3),
+            "pt1" => Some(Self::Pt1),
             _ => None,
         }
     }
@@ -100,6 +102,7 @@ impl Format {
             Self::Stc => "STC",
             Self::Stp => "STP",
             Self::St3 => "ST3",
+            Self::Pt1 => "PT1",
         }
     }
 
@@ -111,16 +114,18 @@ impl Format {
             Self::Stc => String::new(),
             Self::Stp => crate::stp::title(bytes).unwrap_or_default(),
             Self::St3 => crate::stc::st3_title(bytes).unwrap_or_default(),
+            Self::Pt1 => crate::pt1::title(bytes).unwrap_or_default(),
         }
     }
 
-    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3; else PT3).
+    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
             2 => Self::Stc,
             3 => Self::Stp,
             4 => Self::St3,
+            5 => Self::Pt1,
             _ => Self::Pt3,
         }
     }
@@ -157,6 +162,11 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
         }
         Format::St3 => {
             let mut p = crate::stc::parse_st3(bytes)?;
+            let frames = p.frames();
+            Some((vec![Box::new(p)], frames))
+        }
+        Format::Pt1 => {
+            let mut p = crate::pt1::parse(bytes)?;
             let frames = p.frames();
             Some((vec![Box::new(p)], frames))
         }
@@ -252,7 +262,7 @@ impl Stereo {
             .unwrap_or_default()
     }
 
-    /// The gains of channels A, B, C on the left and the right, as ZXTune's: the side
+    /// The gains of channels A, B, C on the left and the right: the side
     /// channels all on their side, the middle one at 60% on both; mono keeps a side's sum.
     fn gains(self) -> [(f64, f64); 3] {
         const L: (f64, f64) = (1.0, 0.0);

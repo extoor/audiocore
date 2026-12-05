@@ -1,11 +1,11 @@
 //! The AY-3-8910 / YM2149: the [psg](https://github.com/thedjinn/psg-rs) crate by Emil Loer
-//! (Ayumi by Peter Sovietov in Rust), taken in with three changes to sound as ZXTune does
-//! (measured against its renders, see `ay`):
+//! (Ayumi by Peter Sovietov in Rust), taken in with three changes (measured
+//! against reference renders, see `ay`):
 //!
 //! - the volume tables (16 levels of the AY, 32 of the YM's envelope);
-//! - a channel's gain on each side set freely (ZXTune's ABC puts B at 60% on both);
-//! - a resonant low-pass (9.65 kHz, Q 1) on the oversampled signal, before decimation, as
-//!   the soft top of ZXTune's interpolated output.
+//! - a channel's gain on each side set freely (ABC puts B at 60% on both);
+//! - a resonant low-pass (9.65 kHz, Q 1) on the oversampled signal, before decimation:
+//!   a soft top of the spectrum.
 //!
 //! The crate's license:
 //!
@@ -44,15 +44,14 @@ use envelope_generator::EnvelopeGenerator;
 use interpolator::Interpolator;
 use noise_generator::NoiseGenerator;
 
-/// The AY's 16 levels (each twice: the table is indexed by 5-bit levels), as ZXTune plays
-/// them.
+/// The AY's 16 levels (each twice: the table is indexed by 5-bit levels), as measured.
 const AY_DAC_TABLE: [f64; 32] = [
     0.0, 0.0, 0.0115, 0.0115, 0.0174, 0.0174, 0.0267, 0.0267, 0.0396, 0.0396, 0.0585, 0.0585,
     0.0819, 0.0819, 0.1345, 0.1345, 0.1587, 0.1587, 0.2544, 0.2544, 0.3553, 0.3553, 0.4461, 0.4461,
     0.5636, 0.5636, 0.7080, 0.7080, 0.8423, 0.8423, 1.0, 1.0,
 ];
 
-/// The YM's 32 levels of the envelope (a fixed level `v` is `2v + 1`), as ZXTune plays them.
+/// The YM's 32 levels of the envelope (a fixed level `v` is `2v + 1`), as measured.
 const YM_DAC_TABLE: [f64; 32] = [
     0.0, 0.0, 0.0033, 0.0059, 0.0088, 0.0112, 0.0142, 0.0176, 0.0225, 0.0279, 0.0350, 0.0394,
     0.0472, 0.0570, 0.0668, 0.0763, 0.0907, 0.1090, 0.1282, 0.1465, 0.1742, 0.2080, 0.2425, 0.2779,

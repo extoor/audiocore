@@ -8,27 +8,31 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- Pro Tracker 1 (`pt1`, `ay::Format::Pt1`, `ay_format(5)`): written from its player's
+  disassembly (its own note table, a volume table of 16 × 16 levels, a channel's commands
+  taking effect on its next note or rest, samples always looping); all 5 modules of the
+  library match the reference register dumps frame for frame. The name from its header.
 - Sound Tracker 3 (`st3`, `ay::Format::St3`, `ay_format(4)`): KSA's compilation of Sound
   Tracker songs (samples of 32 lines with a 16-bit tone offset and a loop start and end,
   sample numbers from 0), on Sound Tracker's player, after Sergey Bulba's description of
-  the format; all 5 modules of the library as ZXTune frame for frame (a loop runs from its
-  start to its end, the end at most line 31; the noise of the last channel with one, as
-  ZXTune, not the original player's channel order). The name of a "KSA SOFTWARE
+  the format; all 5 modules of the library match the reference register dumps frame for
+  frame (a loop runs from its start to its end, the end at most line 31; the noise of the
+  last channel with one). The name of a "KSA SOFTWARE
   COMPILATION" (`stc::st3_title`).
 - Sound Tracker Pro (`stp`, `ay::Format::Stp`, `ay_format(3)`): compiled modules of KSA's
   tracker, relocated or not, on the rows of `rows`; written from KSA's published format
-  and player, checked against ZXTune's register dumps: all 58 distinct modules of the
-  library frame for frame (as ZXTune, an ornament command starts its ornament again and a
-  sample command its sample). The name of a "KSA SOFTWARE COMPILATION" (`ay::Format::title`).
+  and player, checked against reference register dumps: all 58 distinct modules of the
+  library frame for frame (an ornament command starts its ornament again and a sample
+  command its sample). The name of a "KSA SOFTWARE COMPILATION" (`ay::Format::title`).
 - PT3 of Pro Tracker 3.3 and 3.4: a wrong cell in their volume table (volume 12, level 13
   gave 11, not 10; the table now as the player's own generator makes it) made 141 of the
-  library's 452 distinct PT3 sound otherwise than ZXTune. A sample's envelope offset
-  accumulates in 16 bits (in 8 it wrapped from -128 to +127). PT3: 447 of 452 now as
-  ZXTune frame for frame; the 5 left differ in a few dozen frames each (a portamento to
+  library's 452 distinct PT3 sound otherwise than the reference. A sample's envelope offset
+  accumulates in 16 bits (in 8 it wrapped from -128 to +127). PT3: 447 of 452 now match
+  frame for frame; the 5 left differ in a few dozen frames each (a portamento to
   the note playing, right after a glissando).
 - STC: the envelope's shape is written again every frame until a channel sounds the
-  envelope (as ZXTune; set on a silent channel it used to start before it was heard):
-  145 of 146 as ZXTune (the last one's pattern runs past its end).
+  envelope (set on a silent channel it used to start before it was heard): 145 of 146
+  match (the last one's pattern runs past its end).
 - `ay::Format::label`, `title`: a format's short name and its piece's name, for the catalog.
 - The AY test `matches_psg_dumps` (`AUDIOCORE_AY_PSG`): the replayers' registers frame by
   frame against another player's PSG dump; the example `ay_regs` prints them.
@@ -49,8 +53,8 @@ file starts with it and that a change to the crate raises it.
   The GD3 tag (`vgm::header`). Register writes go one a chip sample, as a chip needs
   them spaced (all at once, a key off and on again in one sample was no new note: the
   drums fell silent); the time from the chip's exact rate (49715.9 Hz, not 49715: no
-  drift by the end); half scale, unclamped, as loud as ZXTune plays VGM (measured on
-  its render: the same level, the same wave).
+  drift by the end); half scale, unclamped (measured on a
+  reference render: the same level, the same wave).
 - `fm`: a port of Aaron Giles's [ymfm](https://github.com/aaronsgiles/ymfm) (BSD-3-Clause,
   its notice in `src/fm/mod.rs`): the FM engine and the OPL family (`fm::opl`), the same
   samples as ymfm bit for bit (the test `matches_ymfm_bit_for_bit`, `AUDIOCORE_VGM_REF`).
@@ -109,10 +113,10 @@ file starts with it and that a change to the crate raises it.
 - AY music: Pro Tracker 3 modules (`pt3`), TurboSound too (two modules with a `02TS`
   footer, three with `03TS`, or Vortex Tracker's one-module form), on emulated
   AY-3-8910 chips (`ay::AyStream`; `psg`: the psg crate, Ayumi in Rust, MIT, taken in
-  and made to sound as ZXTune: its volume tables of the AY and the YM, its stereo — the
-  side channels all on their side, the middle one at 60% on both — and its soft top, a
-  resonant low-pass at 9.65 kHz on the oversampled signal; measured against its renders
-  to a tenth of a dB). The replayer
+  with measured volume tables of the AY and the YM, a stereo — the side channels all on
+  their side, the middle one at 60% on both — and a soft top, a resonant low-pass at
+  9.65 kHz on the oversampled signal; checked against reference renders to a tenth of a
+  dB). The replayer
   is a port of Volutar's C version of Sergey Bulba's PT3 player (MIT), its note and
   volume tables for every PT3 version; the sample's envelope offset as in Bulba's
   original. As on a machine, `ay::Machine`: the Pentagon (48.83 Hz, AY at 1.75 MHz,

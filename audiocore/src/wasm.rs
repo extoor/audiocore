@@ -107,7 +107,7 @@ impl Push {
 }
 
 /// A piece the `mod_*` functions play, the whole file loaded: a tracker module, AY music
-/// (PT3, PT2, STC, STP, ST3), MIDI (on a SoundFont's parts, see `midi_need`) or FLAC.
+/// (PT3, PT2, PT1, STC, STP, ST3), MIDI (on a SoundFont's parts, see `midi_need`) or FLAC.
 enum Piece {
     Mod(Box<TrackerStream>),
     Ay(AyStream),
@@ -375,7 +375,7 @@ fn tracker<R>(h: u32, default: R, f: impl FnOnce(&mut Piece) -> R) -> R {
 
 /// Loads a module from the first `len` bytes of the input buffer, to play at `rate`:
 /// FLAC (at its own rate: see `mod_rate`), a tracker module (MOD, XM, S3M, IT) or AY music
-/// (PT3, also TurboSound; PT2, STC, STP and ST3 when `ay_format` says so; as on the machine of
+/// (PT3, also TurboSound; PT2, PT1, STC, STP and ST3 when `ay_format` says so; as on the machine of
 /// `ay_machine`); returns its handle, or u32::MAX if it is none of them.
 #[unsafe(no_mangle)]
 pub extern "C" fn mod_new(len: u32, rate: u32) -> u32 {
@@ -702,7 +702,7 @@ pub extern "C" fn ay_stereo(s: u32) {
 }
 
 /// The format of the next AY piece loaded, as its file's name says (Pro Tracker 2 and
-/// Sound Tracker (Pro) don't say so themselves): 0 PT3 (or not AY), 1 PT2, 2 STC, 3 STP, 4 ST3.
+/// Sound Tracker (Pro) don't say so themselves): 0 PT3 (or not AY), 1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1.
 #[unsafe(no_mangle)]
 pub extern "C" fn ay_format(f: u32) {
     with(|st| st.ay_format = f);

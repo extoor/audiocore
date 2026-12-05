@@ -12,8 +12,8 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 (PT2) and Sound Tracker (STC), on emulated AY-3-8910s
-  (`ay`, `pt3`, `pt2`, `stc`; the older two on the row machinery of `rows`; their format
+  AY chips) too, Pro Tracker 2 (PT2), Sound Tracker (STC) and Sound Tracker Pro (STP), on emulated
+  AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
@@ -210,6 +210,7 @@ Real files are not in the repository; point the tests to your own:
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
+AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore --test ay matches_psg -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
@@ -222,7 +223,10 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   seek; created and dropped many times; every played row is a row of the parsed
   patterns, starting at the first order;
 - `ay`: PT3 modules load, play one pass, seek; with `=<seconds>@p|s` after a path, its
-  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
+  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's);
+  `matches_psg_dumps`: the registers of every frame are ZXTune's (`AUDIOCORE_AY_PSG`, a
+  list of `module=dump.psg`, the dumps by `zxtune123 --convert mode=psg,filename=a.psg a.stp`;
+  `cargo run --release -p audiocore --example ay_regs -- a.stp` prints ours).
 - `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
   way (the head, then the bytes from a frame) gives the same samples.
 - `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
@@ -251,8 +255,8 @@ and CI checks that the changelog starts with it and that a change to the crate r
   ZXTune does: its volume tables, its stereo (ABC: A and C all on their side, B at 60% on
   both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
-  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
-  project's own, from the formats' descriptions;
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, STC and STP are this
+  project's own, from the formats' descriptions (STP: KSA's, with its player);
 - [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
   in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the

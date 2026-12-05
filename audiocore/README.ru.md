@@ -12,8 +12,8 @@
   звучит на частоте вывода. Один проход песни без повторов, чтобы за ней мог идти
   следующий трек. У модуля с несколькими песнями (subsong) играет первая.
 - **AY-музыка** ZX Spectrum: модули Pro Tracker 3 (PT3), в том числе TurboSound (два-три
-  чипа AY), Pro Tracker 2 (PT2) и Sound Tracker (STC), на эмулированных AY-3-8910 (`ay`,
-  `pt3`, `pt2`, `stc`; два старых — на общей построчной части `rows`; их формат — по имени
+  чипа AY), Pro Tracker 2 (PT2), Sound Tracker (STC) и Sound Tracker Pro (STP), на эмулированных
+  AY-3-8910 (`ay`, `pt3`, `pt2`, `stc`, `stp`; старые — на общей построчной части `rows`; их формат — по имени
   файла, `ay_format`), стерео ABC, как на машине: Pentagon
   (48,83 Гц, AY на 1,75 МГц) или Spectrum 128 (по умолчанию: 50 Гц, 1,7734 МГц) — выбор через
   `ay_machine`. Длительности совпадают с zxart.ee до сотой секунды.
@@ -206,6 +206,7 @@ cargo test -p audiocore
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
+AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore --test ay matches_psg -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
@@ -219,7 +220,10 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   сыгранная строка есть в разобранных паттернах, и начинается всё с первой позиции;
 - `ay`: модули PT3 загружаются, играют один проход, перематываются; с `=<секунды>@p|s`
   после пути их длительность на Pentagon (`p`) или Spectrum 128 (`s`) должна быть такой
-  (как на zxart.ee).
+  (как на zxart.ee); `matches_psg_dumps`: регистры каждого кадра — как у ZXTune
+  (`AUDIOCORE_AY_PSG`, список `модуль=дамп.psg`, дампы — `zxtune123 --convert
+  mode=psg,filename=a.psg a.stp`; наши печатает `cargo run --release -p audiocore --example
+  ay_regs -- a.stp`).
 - `wav`: кусками по 64 КБ выходят все кадры данных; перемотка так, как её делает плеер
   (заголовок, потом байты с кадра), даёт те же сэмплы.
 - `matches_ymfm_bit_for_bit`: сэмплы чипа на VGM против C++ ymfm, которым управляют так же
@@ -248,8 +252,8 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   громкостные таблицы, его стерео (ABC: A и C целиком на своей стороне, B по 60% на обе)
   и его мягкий верх (резонансный фильтр низких частот на 9,65 кГц) — по замерам его вывода;
 - плеер PT3 — порт [C-версии Volutar](https://github.com/Volutar/pt3player) (MIT, её
-  уведомление — в `src/pt3.rs`) плеера PT3 Сергея Бульбы; PT2 и STC написаны в этом проекте
-  по описаниям форматов;
+  уведомление — в `src/pt3.rs`) плеера PT3 Сергея Бульбы; PT2, STC и STP написаны в этом проекте
+  по описаниям форматов (STP — по описанию KSA и его плееру);
 - [ymfm](https://github.com/aaronsgiles/ymfm) Аарона Джайлса (BSD-3-Clause, уведомление —
   в `src/fm/mod.rs`): FM-чипы, перенесены на Rust в `src/fm/` с коммита `81aec25`;
 - [rustysynth](https://github.com/sinshu/rustysynth) Нобуаки Танаки (MIT): синтезатор

@@ -8,6 +8,23 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- Sound Tracker Pro (`stp`, `ay::Format::Stp`, `ay_format(3)`): compiled modules of KSA's
+  tracker, relocated or not, on the rows of `rows`; written from KSA's published format
+  and player, checked against ZXTune's register dumps: all 58 distinct modules of the
+  library frame for frame (as ZXTune, an ornament command starts its ornament again and a
+  sample command its sample). The name of a "KSA SOFTWARE COMPILATION" (`ay::Format::title`).
+- PT3 of Pro Tracker 3.3 and 3.4: a wrong cell in their volume table (volume 12, level 13
+  gave 11, not 10; the table now as the player's own generator makes it) made 141 of the
+  library's 452 distinct PT3 sound otherwise than ZXTune. A sample's envelope offset
+  accumulates in 16 bits (in 8 it wrapped from -128 to +127). PT3: 447 of 452 now as
+  ZXTune frame for frame; the 5 left differ in a few dozen frames each (a portamento to
+  the note playing, right after a glissando).
+- STC: the envelope's shape is written again every frame until a channel sounds the
+  envelope (as ZXTune; set on a silent channel it used to start before it was heard):
+  145 of 146 as ZXTune (the last one's pattern runs past its end).
+- `ay::Format::label`, `title`: a format's short name and its piece's name, for the catalog.
+- The AY test `matches_psg_dumps` (`AUDIOCORE_AY_PSG`): the replayers' registers frame by
+  frame against another player's PSG dump; the example `ay_regs` prints them.
 - MIDI (`midi::MidiStream`): Standard MIDI Files 0 and 1 read here (the tracks merged,
   the tempo map applied, SMPTE time too), played on a SoundFont by rustysynth (our copy,
   1.3.8); a seek applies the controllers, programs and bends before the time. Loaded by

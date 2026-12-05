@@ -49,7 +49,7 @@ const VOLUME_33_34: [[u8; 16]; 16] = [
     [0, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 8, 8, 9],
     [0, 0, 1, 2, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10],
     [0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11],
-    [0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 9, 11, 11, 12],
+    [0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12],
     [0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13],
     [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -647,11 +647,12 @@ impl Song {
                 } else {
                     ((b0 >> 1) & 0x0F).cast_signed()
                 };
-                let j = base.wrapping_add(ch.envelope_sliding as i8);
+                // the accumulation in 16 bits, as ZXTune (8 bits wrapped from -128 to 127)
+                let j = i16::from(base).wrapping_add(ch.envelope_sliding);
                 if b1 & 0x20 != 0 {
-                    ch.envelope_sliding = i16::from(j);
+                    ch.envelope_sliding = j;
                 }
-                *add_to_env = add_to_env.wrapping_add(i16::from(j));
+                *add_to_env = add_to_env.wrapping_add(j);
             } else {
                 self.add_to_noise = (b0 >> 1).wrapping_add(ch.noise_sliding as u8);
                 if b1 & 0x20 != 0 {

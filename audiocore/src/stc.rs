@@ -8,7 +8,7 @@
 use crate::rows::{self, Cell, Command, Player, Position, Song, Synth};
 
 /// Sound Tracker's note table.
-const NOTES: [u16; 96] = [
+pub(crate) const NOTES: [u16; 96] = [
     0xEF8, 0xE10, 0xD60, 0xC80, 0xBD8, 0xB28, 0xA88, 0x9F0, 0x960, 0x8E0, 0x858, 0x7E0, //
     0x77C, 0x708, 0x6B0, 0x640, 0x5EC, 0x594, 0x544, 0x4F8, 0x4B0, 0x470, 0x42C, 0x3F0, //
     0x3BE, 0x384, 0x358, 0x320, 0x2F6, 0x2CA, 0x2A2, 0x27C, 0x258, 0x238, 0x216, 0x1F8, //
@@ -171,7 +171,11 @@ impl Synth for StcSynth {
                 ch.envelope = 2;
             }
         }
-        self.env_shape = 0;
+        // the shape is written again every frame until a channel sounds the envelope (as
+        // ZXTune): set on a silent channel, it would otherwise start before it is heard
+        if regs[8..11].iter().any(|&v| v & 0x10 != 0) {
+            self.env_shape = 0;
+        }
     }
 }
 

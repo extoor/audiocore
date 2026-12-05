@@ -1,5 +1,5 @@
-//! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2, Sound Tracker): the replayers
-//! of `pt3`, `pt2`, `stc` driving emulated
+//! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2, Sound Tracker, Sound Tracker
+//! Pro): the replayers of `pt3`, `pt2`, `stc`, `stp` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -74,6 +74,7 @@ pub enum Format {
     Pt3,
     Pt2,
     Stc,
+    Stp,
 }
 
 impl Format {
@@ -83,15 +84,37 @@ impl Format {
             "pt3" | "ts" => Some(Self::Pt3),
             "pt2" => Some(Self::Pt2),
             "stc" => Some(Self::Stc),
+            "stp" => Some(Self::Stp),
             _ => None,
         }
     }
 
-    /// From its number in the WebAssembly interface (1 PT2, 2 STC; else PT3).
+    /// Its short name, as the catalog shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pt3 => "PT3",
+            Self::Pt2 => "PT2",
+            Self::Stc => "STC",
+            Self::Stp => "STP",
+        }
+    }
+
+    /// The piece's name from its header, where the format has one (else empty).
+    pub fn title(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Pt3 => crate::pt3::Pt3::title_author(bytes).0,
+            Self::Pt2 => crate::pt2::title(bytes),
+            Self::Stc => String::new(),
+            Self::Stp => crate::stp::title(bytes).unwrap_or_default(),
+        }
+    }
+
+    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
             2 => Self::Stc,
+            3 => Self::Stp,
             _ => Self::Pt3,
         }
     }
@@ -118,6 +141,11 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
         }
         Format::Stc => {
             let mut p = crate::stc::parse(bytes)?;
+            let frames = p.frames();
+            Some((vec![Box::new(p)], frames))
+        }
+        Format::Stp => {
+            let mut p = crate::stp::parse(bytes)?;
             let frames = p.frames();
             Some((vec![Box::new(p)], frames))
         }

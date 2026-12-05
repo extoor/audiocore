@@ -1,6 +1,6 @@
 //! The patterns of AY music for the player's pattern view, as Vortex Tracker shows them:
 //! per channel the note, sample, envelope shape, ornament, volume and an effect; per row
-//! the envelope period and the noise. Every format (PT3, PT2, STC) gives them per
+//! the envelope period and the noise. Every format (PT3, PT2, STC, STP) gives them per
 //! position of its song (`ay::Tune::positions`); the stream puts the chips side by side
 //! and sends the page their byte form (`to_bytes`).
 

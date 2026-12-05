@@ -12,7 +12,7 @@
   звучить на частоті виводу. Один прохід пісні без повторів, щоб за нею міг іти
   наступний трек. У модуля з кількома піснями (subsong) грає перша.
 - **AY-музика** ZX Spectrum: модулі Pro Tracker 3 (PT3), зокрема TurboSound (два-три
-  чипи AY), Pro Tracker 2 (PT2), Sound Tracker (STC) і Sound Tracker Pro (STP), на емульованих
+  чипи AY), Pro Tracker 2 (PT2), Sound Tracker (STC, а також ST3 — його компіляція від KSA) і Sound Tracker Pro (STP), на емульованих
   AY-3-8910 (`ay`, `pt3`, `pt2`, `stc`, `stp`; старі — на спільній порядковій частині `rows`; їхній формат — за ім'ям
   файлу, `ay_format`), стерео ABC, як на машині: Pentagon
   (48,83 Гц, AY на 1,75 МГц) або Spectrum 128 (типово: 50 Гц, 1,7734 МГц) — вибір через
@@ -252,8 +252,8 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   таблиці гучності, його стерео (ABC: A і C повністю на своєму боці, B по 60% на обидва)
   і його м'який верх (резонансний фільтр низьких частот на 9,65 кГц) — за вимірами його виводу;
 - плеєр PT3 — порт [C-версії Volutar](https://github.com/Volutar/pt3player) (MIT, її
-  повідомлення — у `src/pt3.rs`) плеєра PT3 Сергія Бульби; PT2, STC і STP написано в цьому проєкті
-  за описами форматів (STP — за описом KSA і його плеєром);
+  повідомлення — у `src/pt3.rs`) плеєра PT3 Сергія Бульби; PT2, STC, ST3 і STP написано в цьому проєкті
+  за описами форматів (STP — за описом KSA і його плеєром, ST3 — за описом Сергія Бульби);
 - [ymfm](https://github.com/aaronsgiles/ymfm) Аарона Джайлса (BSD-3-Clause, повідомлення —
   у `src/fm/mod.rs`): FM-чипи, перенесені на Rust у `src/fm/` з коміту `81aec25`;
 - [rustysynth](https://github.com/sinshu/rustysynth) Нобуакі Танаки (MIT): синтезатор
@@ -268,4 +268,4 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
 
 Відомі обмеження: xmrs обриває пісню, коли рядок стрибає всередині своєї ж позиції
 (`B00` з `D63` в одному рядку — трюк ProTracker); такий модуль грає один рядок. Режиму
-патерну для S3M і IT поки немає. Далі — ASC, STP, SQT та інші AY-формати.
+патерну для S3M і IT поки немає. Далі — PT1, SQT, ASC та інші AY-формати.

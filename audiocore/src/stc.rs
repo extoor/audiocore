@@ -3,7 +3,8 @@
 //! from the format's description (a 27-byte header, 16 numbered samples of 32 lines and
 //! a loop, numbered ornaments of 32 offsets, numbered patterns, positions with a
 //! transposition) and how players sound it: a sample plays 32 frames, then its loop, or
-//! stops; the envelope is restarted once, on the note that sets it.
+//! stops; the envelope is restarted once, on the note that sets it. Sound Tracker 3
+//! (`.st3`, `parse_st3`), KSA's compilation of its songs, plays on the same player.
 
 use crate::rows::{self, Cell, Command, Player, Position, Song, Synth};
 
@@ -37,6 +38,9 @@ struct Line {
 #[derive(Debug, Clone, Default)]
 struct Sample {
     lines: [Line; 32],
+    /// Whether the sample loops, from which line, to which (the loop runs
+    /// `loop_end - looping + 1` lines).
+    loops: bool,
     looping: usize,
     loop_end: usize,
 }
@@ -61,7 +65,7 @@ impl Channel {
         self.countdown -= 1;
         self.position = (self.position + 1) & 31;
         if self.countdown == 0 {
-            if s.looping > 0 {
+            if s.loops {
                 self.position = s.looping & 31;
                 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)] // < 33
                 {
@@ -302,6 +306,7 @@ pub fn parse(b: &[u8]) -> Option<Player<StcSynth>> {
         let loop_end = (usize::from(raw[97]) + usize::from(raw[98])).min(32);
         samples[number] = Sample {
             lines,
+            loops: looping > 0,
             looping,
             loop_end,
         };
@@ -337,4 +342,216 @@ pub fn parse(b: &[u8]) -> Option<Player<StcSynth>> {
     };
     synth.reset();
     Some(Player::new(song, synth))
+}
+
+/// The name KSA's compiler puts at byte 9 of Sound Tracker 3 modules.
+const ST3_ID: &[u8] = b"KSA SOFTWARE COMPILATION OF ";
+const ST3_SAMPLE_SIZE: usize = 130;
+
+/// The piece's name, if the module has KSA's 55-byte name after its header.
+pub fn st3_title(b: &[u8]) -> Option<String> {
+    let name = b.get(9..64).filter(|n| n.starts_with(ST3_ID))?;
+    let s: String = name[ST3_ID.len()..]
+        .iter()
+        .map(|&c| {
+            if (0x20..0x7F).contains(&c) {
+                char::from(c)
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A Sound Tracker 3 module (`.st3`, KSA's compilation of Sound Tracker songs, after
+/// Sergey Bulba's description): a 9-byte header (tempo; offsets of the positions, the
+/// sample and ornament tables, the patterns), samples of 130 bytes (loop start and end,
+/// 32 lines of a 16-bit tone offset, level with the tone and noise masks, noise),
+/// ornaments of 32 offsets, Sound Tracker's pattern streams (samples counted from 0) and
+/// positions of (transposition, 6 × pattern). `None` if the bytes are not one.
+pub fn parse_st3(b: &[u8]) -> Option<Player<StcSynth>> {
+    if b.len() < 9 + ST3_SAMPLE_SIZE || b.len() > 0x10000 {
+        return None;
+    }
+    let [positions_at, samples_at, ornaments_at, patterns_at] =
+        [word(b, 1)?, word(b, 3)?, word(b, 5)?, word(b, 7)?];
+    // the sample and ornament tables may hold addresses: the first sample is right after
+    // the header (and the name, if there is one)
+    let first = if b[9..].starts_with(ST3_ID) { 64 } else { 9 };
+    let base = word(b, samples_at + 1)?.checked_sub(first)?;
+    let count = usize::from(*b.get(positions_at)?);
+    if count == 0 {
+        return None;
+    }
+    let mut positions = Vec::with_capacity(count);
+    let mut patterns: Vec<Vec<rows::Row>> = Vec::new();
+    for i in 0..count {
+        let at = positions_at + 1 + 2 * i;
+        let pattern = usize::from(*b.get(at + 1)?) / 6;
+        while patterns.len() <= pattern {
+            let entry = patterns_at + 6 * patterns.len();
+            let starts = [word(b, entry)?, word(b, entry + 2)?, word(b, entry + 4)?];
+            patterns.push(rows::read_pattern(
+                starts,
+                |p| event(b, p),
+                |p| b.get(p).is_none_or(|&x| x == 0xFF),
+            )?);
+        }
+        positions.push(Position {
+            pattern,
+            transposition: b.get(at)?.cast_signed(),
+        });
+    }
+    let mut samples = vec![Sample::default(); 16];
+    for (e, sample) in samples
+        .iter_mut()
+        .enumerate()
+        .take(usize::from(*b.get(samples_at)?))
+    {
+        let at = word(b, samples_at + 1 + 2 * e)?.checked_sub(base)?;
+        let raw = b.get(at..at + ST3_SAMPLE_SIZE)?;
+        let mut lines = [Line::default(); 32];
+        for (k, line) in lines.iter_mut().enumerate() {
+            let l = &raw[2 + 4 * k..6 + 4 * k];
+            *line = Line {
+                level: l[2] & 15,
+                noise: l[3] & 31,
+                noise_off: l[2] & 0x80 != 0,
+                tone_off: l[2] & 0x10 != 0,
+                effect: i32::from(i16::from_le_bytes([l[0], l[1]])),
+            };
+        }
+        let (start, end) = (usize::from(raw[0]).min(31), usize::from(raw[1]).min(31));
+        // as Sound Tracker's (repeat, length): no loop from line 0
+        *sample = Sample {
+            lines,
+            loops: start != 0,
+            looping: start,
+            loop_end: (end + 1).max(start),
+        };
+    }
+    let mut ornaments = vec![[0i8; 32]; 16];
+    for (e, ornament) in ornaments
+        .iter_mut()
+        .enumerate()
+        .take(usize::from(*b.get(ornaments_at)?))
+    {
+        let at = word(b, ornaments_at + 1 + 2 * e)?.checked_sub(base)?;
+        for (k, o) in b.get(at..at + 32)?.iter().enumerate() {
+            ornament[k] = o.cast_signed();
+        }
+    }
+    let song = Song {
+        tempo: b[0],
+        positions,
+        loop_position: 0,
+        patterns,
+    };
+    let mut synth = StcSynth {
+        samples,
+        ornaments,
+        channels: Default::default(),
+        env_shape: 0,
+        env_period: 0,
+    };
+    synth.reset();
+    Some(Player::new(song, synth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ay::Tune;
+
+    /// A small Sound Tracker 3 module: tempo 3, one position, one pattern whose channels
+    /// play a note each on sample 0 with ornament 0, then end.
+    fn st3() -> Vec<u8> {
+        let put = |b: &mut Vec<u8>, at: usize, v: usize| {
+            b[at] = (v & 0xFF) as u8;
+            b[at + 1] = (v >> 8) as u8;
+        };
+        let mut b = vec![0u8; 9];
+        b[0] = 3;
+        // sample 0: no loop, a line of level 15, then 12, then silence
+        let sample = b.len();
+        b.extend_from_slice(&[0; ST3_SAMPLE_SIZE]);
+        b[sample + 2 + 2] = 0x0F;
+        b[sample + 6 + 2] = 0x0C;
+        let ornament = b.len();
+        b.extend_from_slice(&[0; 32]);
+        // streams: sample 0, ornament 0, skip 1, note; then the end
+        let streams = b.len();
+        for _ in 0..3 {
+            b.extend_from_slice(&[0x60, 0x70, 0xA2, 0x20, 0xFF]);
+        }
+        let patterns = b.len();
+        b.extend_from_slice(&[0; 6]);
+        for c in 0..3 {
+            put(&mut b, patterns + 2 * c, streams + 5 * c);
+        }
+        let positions = b.len();
+        b.extend_from_slice(&[1, 0, 0]);
+        let samples = b.len();
+        b.extend_from_slice(&[1, 0, 0]);
+        put(&mut b, samples + 1, sample);
+        let ornaments = b.len();
+        b.extend_from_slice(&[1, 0, 0]);
+        put(&mut b, ornaments + 1, ornament);
+        put(&mut b, 1, positions);
+        put(&mut b, 3, samples);
+        put(&mut b, 5, ornaments);
+        put(&mut b, 7, patterns);
+        b
+    }
+
+    #[test]
+    fn st3_plays() {
+        let mut p = parse_st3(&st3()).expect("a module");
+        assert_eq!(
+            p.frames(),
+            5 * 3,
+            "a pattern has at least five rows, of three frames"
+        );
+        p.tick();
+        let regs = Tune::regs(&p);
+        assert_eq!(regs[8], 15, "the first line's level");
+        assert_eq!(regs[7] & 7, 0, "tones on");
+        assert_eq!(u16::from(regs[0]) | u16::from(regs[1]) << 8, NOTES[0x20]);
+        p.tick();
+        assert_eq!(Tune::regs(&p)[8], 12);
+    }
+
+    #[test]
+    fn st3_title_is_read() {
+        let mut b = st3();
+        b.splice(9..9, b"KSA SOFTWARE COMPILATION OF SONG  ".iter().copied());
+        assert_eq!(st3_title(&b).as_deref(), Some("SONG"));
+        assert_eq!(st3_title(&st3()), None);
+    }
+
+    /// Hostile bytes: every truncation and single-byte change of a module loads or is
+    /// refused, and plays a while, without a panic.
+    #[test]
+    fn st3_hostile_bytes_do_not_panic() {
+        let good = st3();
+        let mut cases: Vec<Vec<u8>> = (0..good.len()).map(|n| good[..n].to_vec()).collect();
+        for i in 0..good.len() {
+            for v in [0x00, 0x01, 0x1F, 0x20, 0x5F, 0x80, 0x8E, 0xFE, 0xFF] {
+                let mut b = good.clone();
+                b[i] = v;
+                cases.push(b);
+            }
+        }
+        cases.push(vec![0xFF; 300]);
+        cases.push(vec![0x00; 300]);
+        for b in cases {
+            if let Some(mut p) = parse_st3(&b) {
+                let n = p.frames().min(500);
+                for _ in 0..n + 10 {
+                    p.tick();
+                }
+            }
+        }
+    }
 }

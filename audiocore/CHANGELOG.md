@@ -8,6 +8,13 @@ file starts with it and that a change to the crate raises it.
 
 ## 0.8.0
 
+- Sound Tracker 3 (`st3`, `ay::Format::St3`, `ay_format(4)`): KSA's compilation of Sound
+  Tracker songs (samples of 32 lines with a 16-bit tone offset and a loop start and end,
+  sample numbers from 0), on Sound Tracker's player, after Sergey Bulba's description of
+  the format; all 5 modules of the library as ZXTune frame for frame (a loop runs from its
+  start to its end, the end at most line 31; the noise of the last channel with one, as
+  ZXTune, not the original player's channel order). The name of a "KSA SOFTWARE
+  COMPILATION" (`stc::st3_title`).
 - Sound Tracker Pro (`stp`, `ay::Format::Stp`, `ay_format(3)`): compiled modules of KSA's
   tracker, relocated or not, on the rows of `rows`; written from KSA's published format
   and player, checked against ZXTune's register dumps: all 58 distinct modules of the

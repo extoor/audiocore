@@ -12,7 +12,7 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 (PT2), Sound Tracker (STC) and Sound Tracker Pro (STP), on emulated
+  AY chips) too, Pro Tracker 2 (PT2), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), on emulated
   AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
@@ -255,8 +255,9 @@ and CI checks that the changelog starts with it and that a change to the crate r
   ZXTune does: its volume tables, its stereo (ABC: A and C all on their side, B at 60% on
   both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
-  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, STC and STP are this
-  project's own, from the formats' descriptions (STP: KSA's, with its player);
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, STC, ST3 and STP are this
+  project's own, from the formats' descriptions (STP: KSA's, with its player; ST3: Sergey
+  Bulba's);
 - [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
   in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
@@ -271,4 +272,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: ASC, STP, SQT and other AY formats.
+no pattern view yet. Next: PT1, SQT, ASC and other AY formats.

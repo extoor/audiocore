@@ -7,7 +7,7 @@
 //! zxart.ee plays it), or the test checks only that garbage is refused.
 
 use audiocore::ay::{AyStream, Format, Machine, REGS, load};
-use audiocore::tracker::{CHANNELS, ROW};
+use audiocore::events::{CHANNELS, ROW};
 
 const RATE: u32 = 44_100;
 

@@ -1,4 +1,5 @@
-//! The engine's streaming decoders (MP3, FLAC, WAV) against FFmpeg, file by file.
+//! The engine's streaming decoders (MP3, FLAC, WAV, Ogg Vorbis, AAC) against FFmpeg,
+//! file by file.
 //!
 //! Each file is fed in chunks, as the player downloads it, and read as the worklet reads
 //! it: stereo, a mono file doubled, of more channels the first two. FFmpeg decodes the
@@ -11,12 +12,15 @@
 //! stream), against the engine's own whole decode: MP3 — the byte for the time at the
 //! file's average bitrate, the end cut by the tag's padding; FLAC — its head, then the
 //! bytes from the last seek point before the time, the samples up to it dropped; WAV —
-//! its head, then the bytes from the very frame. For MP3 the place a seek lands is only
-//! as exact as the bitrate is constant: the line gives how far it is from the time asked.
+//! its head, then the bytes from the very frame; AAC in MP4 — the stream asks for the
+//! bytes of the sample before the time (`want`), ADTS — the byte for the time. For MP3
+//! and ADTS the place a seek lands is only as exact as the bitrate is constant: the line
+//! gives how far it is from the time asked.
 //!
 //! cargo run --release -p audiocore --example ffmpeg_compare -- <file>...
 //! (needs `ffmpeg` and `ffprobe` in PATH)
 
+use audiocore::aac::AacPush;
 use audiocore::flac::FlacPush;
 use audiocore::mp3::Mp3Stream;
 use audiocore::ogg::OggPush;
@@ -31,6 +35,7 @@ enum Dec {
     Flac(FlacPush),
     Wav(WavPush),
     Ogg(Box<OggPush>),
+    Aac(Box<AacPush>),
 }
 
 impl Dec {
@@ -40,6 +45,7 @@ impl Dec {
             Dec::Flac(s) => s.push(b),
             Dec::Wav(s) => s.push(b),
             Dec::Ogg(s) => s.push(b),
+            Dec::Aac(s) => s.push(b),
         }
     }
     fn finish(&mut self) {
@@ -48,6 +54,7 @@ impl Dec {
             Dec::Flac(s) => s.finish(),
             Dec::Wav(s) => s.finish(),
             Dec::Ogg(s) => s.finish(),
+            Dec::Aac(s) => s.finish(),
         }
     }
     /// Stereo frames into `out`, as `mp3_read`/`flac_read` give them; how many samples.
@@ -74,6 +81,11 @@ impl Dec {
                 out.extend_from_slice(&buf[..n]);
                 n
             }
+            Dec::Aac(s) => {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                n
+            }
         }
     }
 }
@@ -92,11 +104,51 @@ fn run(mut d: Dec, parts: &[&[u8]]) -> (Vec<f32>, Dec) {
     (out, d)
 }
 
+/// An AAC stream fed the page's way: chunks from the file's start, and from wherever
+/// the stream asks (`want`) when it does.
+fn run_aac(mut s: AacPush, data: &[u8]) -> (Vec<f32>, AacPush) {
+    let mut out = Vec::new();
+    let mut buf = [0f32; 4096];
+    let mut drain = |s: &mut AacPush, out: &mut Vec<f32>| loop {
+        let n = s.read(&mut buf);
+        out.extend_from_slice(&buf[..n]);
+        if n == 0 {
+            break;
+        }
+    };
+    let (mut at, mut jumps) = (0usize, 0);
+    loop {
+        if let Some(off) = s.want() {
+            jumps += 1;
+            if jumps > 100 {
+                break;
+            }
+            s.jump(off);
+            at = usize::try_from(off).unwrap_or(usize::MAX).min(data.len());
+        }
+        if at >= data.len() {
+            s.finish();
+            drain(&mut s, &mut out);
+            if s.want().is_some() {
+                continue;
+            }
+            break;
+        }
+        let end = (at + CHUNK).min(data.len());
+        s.push(&data[at..end]);
+        at = end;
+        drain(&mut s, &mut out);
+    }
+    (out, s)
+}
+
 fn kind(path: &str) -> Option<&'static str> {
     let l = path.to_ascii_lowercase();
-    ["mp3", "flac", "wav", "ogg", "oga"]
-        .into_iter()
-        .find(|k| l.ends_with(&format!(".{k}")))
+    [
+        "mp3", "flac", "wav", "ogg", "oga", "aac", "m4a", "mp4", "m4b",
+    ]
+    .into_iter()
+    .find(|k| l.ends_with(&format!(".{k}")))
 }
 
 fn new_dec(kind: &str) -> Dec {
@@ -154,6 +206,23 @@ fn ffmpeg(path: &str, codec: Option<&str>) -> Result<(Vec<f32>, u32), String> {
         st.extend_from_slice(&[fr[0], fr[usize::from(ch > 1)]]);
     }
     Ok((st, rate))
+}
+
+/// An MP4 track's length as its file gives it (ffprobe's `duration_ts`, the edit list
+/// applied), in frames at `rate`.
+fn edit_length(path: &str, rate: u32) -> Option<u64> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries"])
+        .args(["stream=duration_ts,time_base", "-of", "csv=p=0", path])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut f = text.trim().split(',');
+    let tb = f.next()?;
+    let ts: u64 = f.next()?.parse().ok()?;
+    let (num, den) = tb.split_once('/')?;
+    let (num, den): (u64, u64) = (num.parse().ok()?, den.parse().ok()?);
+    Some(ts * num * u64::from(rate) / den)
 }
 
 /// The lag (frames) of `b` against `a` that fits best in a window around the middle.
@@ -325,6 +394,45 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
                 }
             )
         }
+        ("aac", Dec::Aac(w)) => {
+            // the byte for the time at the average bitrate; the first frame dropped
+            let start = w.audio_start().unwrap_or(0) as f64;
+            let frames = (full.len() / 2) as f64;
+            let offset =
+                (start + at / (frames / f64::from(rate)) * (data.len() as f64 - start)) as usize;
+            let (out, _) = run_aac(AacPush::starting_at(target), &data[offset..]);
+            if out.len() < 4096 {
+                return "too short".into();
+            }
+            let guess = target as i64;
+            let l = lag_at(full, &out, guess, (f64::from(rate) * 2.0) as i64);
+            let d = diff(&full[(2 * l) as usize..], &out, 0);
+            let off_ms = (l - guess) as f64 * 1000.0 / f64::from(rate);
+            let end_ok = full.len() - 2 * l as usize == out.len();
+            format!(
+                "{at:.0}s: lands {off_ms:+.0} ms, {}, end {}",
+                db(d.snr),
+                if end_ok { "exact" } else { "differs" }
+            )
+        }
+        ("m4a" | "mp4" | "m4b", Dec::Aac(_)) => {
+            let (out, d) = run_aac(AacPush::starting_at(target), data);
+            let Some(first) = d.first_sample() else {
+                return format!("{at:.0}s: nothing");
+            };
+            let want = &full[(2 * first as usize).min(full.len())..];
+            let dd = diff(want, &out, 0);
+            let ms = (first as f64 - target as f64) * 1000.0 / f64::from(rate);
+            format!(
+                "{at:.0}s: lands {ms:+.0} ms, {}, length {}",
+                db(dd.snr),
+                if out.len() == want.len() {
+                    "exact"
+                } else {
+                    "differs"
+                }
+            )
+        }
         ("ogg" | "oga", Dec::Ogg(w)) => {
             // the page's way: the head, then the bytes from the time at the average
             // bitrate, two seconds early; the stream finds a page and drops to the target
@@ -385,7 +493,7 @@ fn lag_at(full: &[f32], part: &[f32], guess: i64, range: i64) -> i64 {
 fn main() -> ExitCode {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
-        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav|.ogg>...");
+        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav|.ogg|.aac|.m4a>...");
         return ExitCode::FAILURE;
     }
     let mut bad = 0;
@@ -402,7 +510,15 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        let (ours, dec) = run(new_dec(kind), &[&data]);
+        let (ours, dec) = if matches!(kind, "aac" | "m4a" | "mp4" | "m4b") {
+            let (o, s) = run_aac(AacPush::new(), &data);
+            if s.errors > 0 {
+                println!("     {name}: {} frames not decoded", s.errors);
+            }
+            (o, Dec::Aac(Box::new(s)))
+        } else {
+            run(new_dec(kind), &[&data])
+        };
         let (theirs, rate) = match ffmpeg(path, None) {
             Ok(v) => v,
             Err(e) => {
@@ -411,14 +527,22 @@ fn main() -> ExitCode {
                 continue;
             }
         };
+        // MP4: the length the file gives (its edit list), which FFmpeg does not cut to
+        let edit = matches!(kind, "m4a" | "mp4" | "m4b")
+            .then(|| edit_length(path, rate))
+            .flatten();
         let l = lag(&theirs, &ours, 3000);
         let d = diff(&theirs, &ours, l);
         let (lo, lt) = (ours.len() / 2, theirs.len() / 2);
         let lossless = kind == "flac" || kind == "wav";
+        let length_ok = match edit {
+            Some(e) => lo as u64 == e && lt >= lo,
+            None => lo == lt,
+        };
         let ok = if lossless {
-            d.snr.is_infinite() && l == 0 && lo == lt
+            d.snr.is_infinite() && l == 0 && length_ok
         } else {
-            d.snr > 90.0 && l == 0 && lo == lt
+            d.snr > 90.0 && l == 0 && length_ok
         };
         bad += usize::from(!ok);
         let secs = lo as f64 / f64::from(rate);
@@ -427,10 +551,11 @@ fn main() -> ExitCode {
             .map(|f| seek(kind, &data, &ours, &dec, rate, (secs * f).floor()))
             .collect();
         println!(
-            "{} {name} [{kind} {rate} Hz {secs:.1}s] length {lo} vs {lt} ({:+}), lag {l}, \
+            "{} {name} [{kind} {rate} Hz {secs:.1}s] length {lo} vs {lt} ({:+}){}, lag {l}, \
              max {:.2e}, {}, bit-exact {:.2}% ({} frames) | seeks: {}",
             if ok { "ok  " } else { "DIFF" },
             lo as i64 - lt as i64,
+            edit.map_or(String::new(), |e| format!(", the file's {e}")),
             d.max,
             db(d.snr),
             d.exact,

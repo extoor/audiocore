@@ -16,6 +16,7 @@ track to the next on the very next sample.
 | WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
 | DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
 | Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~2 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
+| AAC-LC (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB |
 | VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
 | MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
 | Tracker modules | `.mod`, `.xm`, `.s3m`, `.it` | whole | to a row | lengths, the rows against the patterns |
@@ -28,7 +29,7 @@ AY music and modules are small and their songs jump back, so they load whole.
 
 Besides the formats:
 
-- **Gapless**: the encoders' delay and padding (LAME tag, Ogg granules) are cut off
+- **Gapless**: the encoders' delay and padding (LAME tag, Ogg granules, the MP4 edit list) are cut off
   exactly; a stream ends on its last real sample, and the next track starts on the next.
 - **One sample-rate conversion**: a stream at another rate than the device's is converted
   once, by a windowed-sinc filter (flat to 90% of Nyquist, −120 dB above it), not by
@@ -42,7 +43,7 @@ Besides the formats:
 - **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
   interface and where a module stream lets its module go); a damaged or hostile file ends
   the stream, it does not panic (the tests feed damaged and cut copies).
-- **Small**: about 1.26 MB, 490 KB gzipped, with every format; no imports, no JavaScript
+- **Small**: about 1.32 MB, 508 KB gzipped, with every format; no imports, no JavaScript
   glue: the worklet calls plain exported functions.
 
 ## Formats in detail
@@ -91,6 +92,19 @@ Besides the formats:
   frames up to the target, the samples of the decode from the start, bit for bit. Of
   more channels the front left and right. A chained file plays its first stream; Opus
   in Ogg is not played.
+- **AAC-LC**, streaming the same way (`aac_new`, then `flac_*`; `aac::AacPush`,
+  `mp4`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
+  intensity stereo, PNS, sine and KBD windows, long and eight short blocks, the IMDCT
+  through a quarter-size complex FFT; channels by the configuration or a PCE (the front
+  pair, mono doubled). ADTS (`.aac`, an ID3v2 tag before it skipped) or MP4 (`.m4a`,
+  `.m4b`, `.mp4`): the first AAC track, its sample table and edit list (gapless: the
+  encoder's delay and the tail cut, the length is the edit's). MP4 asks for bytes
+  elsewhere in the file: its `moov` after the samples, the sample a seek starts from
+  (`aac_want`, answered by `aac_jump`); a seek decodes the sample before the time and
+  drops up to it, the samples of the decode from the start, bit for bit (but for PNS
+  noise). ADTS has no index: the bytes at the average bitrate. Not played: SBR and PS
+  (HE-AAC plays its core, at half the rate), Main, SSR, LTP, 960-sample frames,
+  coupling channels.
 - **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
   1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
   by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
@@ -118,10 +132,41 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.26 MB, 490 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.32 MB, 508 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
+
+### Formats in a build
+
+Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
+`ogg`, `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
+`vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
+
+```sh
+cargo build --release --target wasm32-unknown-unknown -p audiocore \
+  --no-default-features --features mp3,flac,aac
+```
+
+The docker image too: `--build-arg AUDIOCORE_FEATURES=mp3,flac,aac` (empty: all). A
+format left out has no exports (`aac_new` and the like) and none of its code or libraries
+in the module; the player sees that (the worklet answers `unsupported`) and plays such a
+file with the browser's `<audio>` instead; a chip format the browser can't play is
+skipped. Sizes (wasm32, release; gzip -9):
+
+| Formats | bytes | gzip |
+|---|---|---|
+| all | 1,315,481 | 508,119 |
+| none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
+| `mp3` | 94,628 | 41,878 |
+| `aac` | 96,870 | 38,232 |
+| `mp3,aac` | 151,624 | 65,090 |
+| `mp3,flac,wav,ogg,aac` | 286,792 | 119,581 |
+| `mp3,flac,wav,dsd,ogg,aac` | 302,870 | 126,333 |
+| `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,932 |
+
+CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
+Tests and examples of a format need it (`required-features`).
 
 Everything except the WebAssembly interface (`src/wasm.rs`, only on wasm32) is plain Rust,
 built and tested on the host as well.
@@ -190,6 +235,14 @@ itself; `flac_total_frames` is -1: the length is the last page's granule, read b
 | Function | |
 |----------|-|
 | `ogg_new(target) -> h` | an Ogg Vorbis stream; after a seek, `target` is the frame it plays from (the bytes after its head start a little before it); `flac_first_sample` is where it landed |
+
+AAC (`aac::AacPush`) too; an MP4 stream may need bytes from elsewhere in the file:
+
+| Function | |
+|----------|-|
+| `aac_new(target) -> h` | an AAC stream, ADTS or MP4 by its first bytes; after a seek, `target` is the frame it plays from (MP4 asks for its sample itself; ADTS takes the bytes it is given) |
+| `aac_want(h) -> f64` | the file offset the stream needs bytes from next, -1 if it reads on (MP4: its `moov` after the samples, the first sample, a seek's sample) |
+| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`) |
 
 VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
 start:
@@ -313,6 +366,7 @@ AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
 AUDIOCORE_OGG=path/to/a.ogg:path/to/b.oga cargo test --release -p audiocore --test ogg -- --nocapture
+AUDIOCORE_AAC=path/to/a.m4a:path/to/b.aac cargo test --release -p audiocore --test aac -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
@@ -335,6 +389,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
 - `ogg`: the length is the last page's granule position; seeks the player's way (the
   head, then the bytes from 2 s before the time) land on the target and give the same
   samples, bit for bit; damaged and cut copies end without a panic.
+- `aac`: the bytes in 64 KB chunks, answering the stream's `want`; an MP4 file's length
+  is its edit's, nine seeks land on the target with the same samples, bit for bit (a
+  file with PNS: another noise); damaged and cut copies end without a panic.
 - `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
   same way (`a.raw`: 16-bit stereo at the chip's rate, left then right; one register
   write a chip sample, a command at the chip's exact time).
@@ -346,11 +403,11 @@ to 1%, the loudness over time with a correlation of 0.99, the wave 0.95. E-Track
 same way (`--example saa_render -- a.saa a.wav`): the length to the frame, the notes'
 pitches, the loudness over time 0.96 (the noise is random).
 
-MP3, FLAC, WAV and Ogg Vorbis are checked against FFmpeg, file by file, the way the player reads them
+MP3, FLAC, WAV, Ogg Vorbis and AAC are checked against FFmpeg, file by file, the way the player reads them
 (chunks, stereo) and seeks (the bytes from an offset into a new stream):
 
 ```sh
-cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav d.ogg
+cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav d.ogg e.m4a
 ```
 
 Each line gives the length against FFmpeg's, the lag, the largest difference, the
@@ -386,6 +443,14 @@ a little: −0.00025 dB at 15 kHz), the same gain; ours against FFmpeg 107–110
 length is the same to the frame. Decoding speed (native, one core): DSD64 36 times real
 time, DSD128 25.
 
+AAC is checked the same way against FFmpeg's own decoder: music by FFmpeg's encoder
+(64–256 kbit/s, 22–48 kHz, mono, 5.1, PNS, intensity and M/S forced, `moov` first and
+last) and the conformance streams of FFmpeg's tests: 136.8–138.0 dB with no lag (the
+largest difference 2–5·10⁻⁷), the length of an MP4 file exactly its edit's (FFmpeg does
+not trim the end: 4–768 frames more), MP4 seeks land on the sample with the same samples.
+The module grew by 55 KB (22 KB gzipped); decoding speed (WebAssembly) 287–403 times real
+time, 5.1 225. Every file and number: [RESULTS.md](RESULTS.md).
+
 ## Versions
 
 [Semantic Versioning](https://semver.org/): MAJOR for incompatible changes to the
@@ -420,11 +485,14 @@ and CI checks that the changelog starts with it and that a change to the crate r
   chips, written anew in `src/saa.rs`;
 - [lewton](https://github.com/RustAudio/lewton) (MIT or Apache-2.0): the Vorbis packet
   decoder (without its Ogg reader: the pages are read here);
+- the AAC Huffman codebooks are rebuilt, as data, from the tables of PacketVideo's AAC
+  decoder (Android, Apache-2.0, the notice in `src/aac_tables.rs`); the decoder itself is
+  this project's own, from the standard;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
   SoundFont synthesizer of MIDI.
 
-audiocore itself is MIT, as the rest of the repository; `src/fm/` and `src/saa.rs` are BSD-3-Clause
-(`license = "MIT AND BSD-3-Clause"`).
+audiocore itself is MIT, as the rest of the repository; `src/fm/` and `src/saa.rs` are BSD-3-Clause,
+`src/aac_tables.rs` Apache-2.0 (`license = "MIT AND BSD-3-Clause AND Apache-2.0"`).
 
 The end of a song is found by the stream itself: a row that starts at no later timeline
 entry than the last one means the song came round again (xmrsplayer's own loop count

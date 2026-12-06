@@ -1,21 +1,99 @@
 [package]
 name = "audiocore"
-version = "0.11.0"
-description = "Audio engine of the text player: streaming gapless MP3, FLAC, WAV, DSD, Ogg Vorbis, tracker modules, ZX Spectrum AY music and VGM (OPL chips, a port of ymfm), built to WebAssembly"
+version = "0.12.0"
+description = "Audio engine of the text player: streaming gapless MP3, FLAC, WAV, DSD, Ogg Vorbis, AAC, tracker modules, ZX Spectrum AY music and VGM (OPL chips, a port of ymfm), built to WebAssembly"
 edition.workspace = true
 # MIT; src/fm is a port of ymfm (BSD-3-Clause)
-license = "MIT AND BSD-3-Clause"
+license = "MIT AND BSD-3-Clause AND Apache-2.0"
 publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Every format by default. A build without some (smaller): --no-default-features and the
+# list, e.g. `--features mp3,flac,aac`. The page asks the module what it has (its exports)
+# and gives a format it lacks to the browser's own <audio>, or skips the track.
+default = ["mp3", "flac", "wav", "dsd", "ogg", "aac", "modules", "ay", "vgm", "tfc", "saa", "midi"]
+mp3 = ["dep:nanomp3"]
+flac = ["dep:claxon"]
+wav = []
+dsd = []
+ogg = ["dep:lewton"]
+aac = []
+# tracker modules: MOD, XM, S3M, IT
+modules = ["dep:xmrs", "dep:xmrsplayer"]
+# ZX Spectrum AY music: PT3, PT2, PT1, STC, ST3, STP, SQT, ASC
+ay = []
+# VGM of the OPL chips; TFC (TurboFM, two YM2203); E-Tracker (SAA1099)
+vgm = []
+tfc = []
+saa = []
+midi = ["dep:rustysynth"]
+
 [dependencies]
-nanomp3 = { version = "0.2.0", default-features = false, features = ["alloc"] }
+nanomp3 = { version = "0.2.0", default-features = false, features = ["alloc"], optional = true }
 # tracker modules (MOD, XM, S3M, IT): xmrsplayer and its data model, without the CLI
-xmrsplayer = { version = "0.15.0", default-features = false, features = ["std", "import", "synth_opl", "synth_sid"] }
-xmrs = { version = "0.15.2", default-features = false }
-claxon = "0.4.3"
+xmrsplayer = { version = "0.15.0", default-features = false, features = ["std", "import", "synth_opl", "synth_sid"], optional = true }
+xmrs = { version = "0.15.2", default-features = false, optional = true }
+claxon = { version = "0.4.3", optional = true }
 # MIDI: the SoundFont synthesizer (the MIDI file is read by our own src/midi.rs)
-rustysynth = "1.3.8"
-lewton = { version = "0.10.2", default-features = false }
+rustysynth = { version = "1.3.8", optional = true }
+lewton = { version = "0.10.2", default-features = false, optional = true }
+
+# tests and examples of a format: only in a build with it
+[[test]]
+name = "aac"
+required-features = ["aac"]
+
+[[test]]
+name = "ay"
+required-features = ["ay"]
+
+[[test]]
+name = "dsd"
+required-features = ["dsd"]
+
+[[test]]
+name = "flac"
+required-features = ["flac"]
+
+[[test]]
+name = "mp3_stream"
+required-features = ["mp3"]
+
+[[test]]
+name = "ogg"
+required-features = ["ogg"]
+
+[[test]]
+name = "tracker"
+required-features = ["modules"]
+
+[[test]]
+name = "wav"
+required-features = ["wav"]
+
+[[example]]
+name = "ay_regs"
+required-features = ["ay"]
+
+[[example]]
+name = "dsd_compare"
+required-features = ["dsd", "wav"]
+
+[[example]]
+name = "dsd_encode"
+required-features = ["dsd"]
+
+[[example]]
+name = "ffmpeg_compare"
+required-features = ["mp3", "flac", "wav", "ogg", "aac"]
+
+[[example]]
+name = "saa_render"
+required-features = ["saa"]
+
+[[example]]
+name = "tfc_render"
+required-features = ["tfc"]

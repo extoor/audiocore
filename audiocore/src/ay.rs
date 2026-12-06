@@ -265,8 +265,8 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
     }
 }
 use crate::aypattern::Patterns;
+use crate::events::{CHANNELS, ROW, STRUCK};
 use crate::psg::{ChipType, PSG};
-use crate::tracker::{CHANNELS, ROW, STRUCK};
 
 /// Event word: `REGS | chips`, then the chips' registers 0..=13 of the frame, 14 bytes a
 /// chip, four to a word, low byte first (13 is 0xFF when the shape was not written: a
@@ -610,7 +610,7 @@ impl AyStream {
         self.ended
     }
 
-    /// Moves the events since the last call to the end of `out` (see `tracker::ROW`).
+    /// Moves the events since the last call to the end of `out` (see `events::ROW`).
     pub fn take_events(&mut self, out: &mut Vec<u32>) {
         out.append(&mut self.events);
     }

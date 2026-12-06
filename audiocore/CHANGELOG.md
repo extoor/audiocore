@@ -6,6 +6,43 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.12.0
+
+- AAC-LC (`aac::AacPush`, exported as `aac_new`, `aac_want`, `aac_jump`, played with the
+  `flac_*` functions): our own decoder, no library. ADTS (`.aac`, an ID3v2 tag before it
+  skipped) and MP4 (`.m4a`, `.m4b`, `.mp4`: `mp4::track`, the first AAC track's
+  AudioSpecificConfig, sample table and edit list). All of AAC-LC: sections, scale
+  factors, pulses, TNS, M/S and intensity stereo, PNS (the same noise generator as
+  FFmpeg's), sine and KBD windows, long and eight short blocks, the IMDCT through a
+  quarter-size complex FFT; channels by the channel configuration or a PCE (the front
+  pair; mono doubled). The Huffman codebooks are rebuilt as data from PacketVideo's
+  tables (Apache-2.0, the notice in `aac_tables.rs`).
+- As the bytes download, never the whole file in memory. An MP4 file with its `moov`
+  after the samples asks for it (`aac_want`: a file offset; the page answers with the
+  bytes from there after `aac_jump`), then for the first sample. Gapless by the edit
+  list: the encoder's delay and the tail are cut, the length is the edit's. A seek in
+  MP4: the stream asks for the sample before the target, decodes it and drops the frames
+  up to the target: the same samples as from the start, bit for bit (but for PNS noise).
+  ADTS: the bytes at the average bitrate, the first frame dropped. `flac_bitrate` of an
+  ADTS stream: from its first 64 frames' headers until that many are decoded (a page
+  estimates the length by it).
+- Not played: SBR and PS (HE-AAC gives its core at half the rate), AAC Main, SSR, LTP,
+  960-sample frames, coupling channels (CCE are skipped when the played channels are
+  already decoded).
+- Against FFmpeg: 136.8–138.0 dB with no lag on 22 files (music by FFmpeg's encoder and
+  conformance streams), lengths exact; the module grew by 55 KB (22 KB gzip); 225–1070
+  times real time. The numbers are in the new `RESULTS.md`, with the earlier results of
+  the other formats.
+- `ffmpeg_compare` takes `.aac`, `.m4a`, `.m4b`, `.mp4`; `tests/aac.rs` (`AUDIOCORE_AAC`).
+- Every format is a Cargo feature, all on by default (`mp3`, `flac`, `wav`, `dsd`, `ogg`,
+  `aac`, `modules`, `ay`, `vgm`, `tfc`, `saa`, `midi`): a build without some has neither
+  their code nor their libraries (the dependencies are optional) nor their exports; from
+  40 KB with none to 1.32 MB with all. The WebAssembly interface's streams are traits
+  (`Push`, `Piece`) instead of enums, so a format is only its constructor's `cfg`; the
+  full module is 2 KB smaller. The views' event words moved to `events` (`tracker`
+  re-exports them). Tests and examples name the features they need.
+- lewton from its copy, `github.com/extoor/lewton` (the tag `0.10.2`).
+
 ## 0.11.0
 
 - Ogg Vorbis (`ogg::OggPush`, exported as `ogg_new`, played with the `flac_*` functions):

@@ -11,7 +11,7 @@
 //!
 //! HE-AAC: SBR (`sbr.rs`) puts the band above the core back, the output at twice the
 //! core's rate (2048 frames a block), signalled in the config or found in the first
-//! block (implicit); parametric stereo (HE-AAC v2, `ps.rs`, the baseline decoder) makes
+//! block (implicit); parametric stereo (HE-AAC v2, `ps.rs`: 20 and 34 bands, phases) makes
 //! a mono channel stereo.
 //!
 //! Not decoded: coupling channel elements (a frame with one is silent), the Main, SSR

@@ -43,7 +43,7 @@ Besides the formats:
 - **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
   interface and where a module stream lets its module go); a damaged or hostile file ends
   the stream, it does not panic (the tests feed damaged and cut copies).
-- **Small**: about 1.39 MB, 541 KB gzipped, with every format; no imports, no JavaScript
+- **Small**: about 1.40 MB, 546 KB gzipped, with every format; no imports, no JavaScript
   glue: the worklet calls plain exported functions.
 
 ## Formats in detail
@@ -107,9 +107,10 @@ Besides the formats:
   through a linear predictor, shaped to the envelopes and noise floors sent, sinusoids
   added, a 64-band synthesis), the output at twice the core's rate; signalled in the
   config or found in the first frame. HE-AAC v2: parametric stereo makes the mono
-  channel stereo, the baseline decoder (all the profile asks for): 20 stereo bands
-  (parameters of 34 mapped onto them), hybrid filters, all-pass decorrelation, the
-  mixing matrix; the phase differences (IPD/OPD) are not applied. SBR needs earlier
+  channel stereo, in full: 20 or 34 stereo bands, as the stream sends them (hybrid
+  filters split the lowest QMF bands into 10 or 32; parameters of another count are
+  mapped), all-pass decorrelation, the mixing matrix, complex where the phase
+  differences (IPD/OPD, smoothed over three frames) come. SBR needs earlier
   frames (its header comes about once a second, envelopes are coded against the last
   frame's): a seek starts 48 frames before the time, an ADTS one asks for those bytes
   too (`aac_want`). Not played: Main, SSR, LTP, 960-sample frames, coupling channels.
@@ -140,7 +141,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.39 MB, 541 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.40 MB, 546 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
@@ -164,13 +165,13 @@ skipped. Sizes (wasm32, release; gzip -9):
 
 | Formats | bytes | gzip |
 |---|---|---|
-| all | 1,386,877 | 540,792 |
+| all | 1,400,525 | 546,257 |
 | none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
 | `mp3` | 94,628 | 41,878 |
-| `aac` | 169,595 | 71,122 |
-| `mp3,aac` | 224,339 | 97,706 |
-| `mp3,flac,wav,ogg,aac` | 359,346 | 152,587 |
-| `mp3,flac,wav,dsd,ogg,aac` | 375,432 | 159,304 |
+| `aac` | 183,580 | 76,973 |
+| `mp3,aac` | 238,324 | 103,597 |
+| `mp3,flac,wav,ogg,aac` | 373,278 | 158,593 |
+| `mp3,flac,wav,dsd,ogg,aac` | 389,236 | 165,247 |
 | `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,932 |
 
 CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
@@ -458,11 +459,10 @@ last) and the conformance streams of FFmpeg's tests: 136.8–138.0 dB with no la
 largest difference 2–5·10⁻⁷), the length of an MP4 file exactly its edit's (FFmpeg does
 not trim the end: 4–768 frames more), MP4 seeks land on the sample with the same samples.
 HE-AAC: 127.9–129.7 dB, the same length; after a seek the same samples but where SBR adds
-noise (its generators run on from the start). HE-AAC v2: where the stream needs no more
-than the baseline, 131–133 dB; FFmpeg decodes the full parametric stereo (the phase
-differences, 34 bands), so the conformance streams that use them differ. AAC adds 127 KB
-to the module (55 KB gzipped), SBR and PS 71 KB of it; decoding speed (WebAssembly):
-AAC-LC 287–403 times real time (5.1 225), HE-AAC 105–115, HE-AAC v2 234–256. Every file
+noise (its generators run on from the start). HE-AAC v2 (phases, 20 and 34 bands, a switch
+between them): 131.6–132.5 dB, the same length. AAC adds 140 KB to the module (61 KB
+gzipped), SBR and PS 85 KB of it; decoding speed (WebAssembly): AAC-LC 287–403 times real
+time (5.1 225), HE-AAC 103–115, HE-AAC v2 128–209. Every file
 and number: [RESULTS.md](RESULTS.md).
 
 ## Versions

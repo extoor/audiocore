@@ -12,7 +12,7 @@
 //! QMF slots are made stereo before the synthesis, by two banks.
 
 use crate::aac::{Bits, Fft};
-use crate::ps::Ps;
+use crate::ps::{Ps, SPLIT};
 use crate::sbr_tables::{
     BAL_15_F, BAL_15_T, BAL_30_F, BAL_30_T, ENV_15_F, ENV_15_T, ENV_30_F, ENV_30_T, NOISE,
     NOISE_BAL_T, NOISE_T, WINDOW,
@@ -1112,9 +1112,15 @@ impl Sbr {
                     ps.syn.copy_from_slice(&ch.syn);
                     ps.running = true;
                 }
-                // the low bands' next slots, for the hybrid filters
-                let tail: [[C; 6]; 3] = std::array::from_fn(|k| {
-                    std::array::from_fn(|j| ch.low[k * LOW + SLOTS + j + ADJ])
+                // the low bands' next slots, for the hybrid filters (none above the core)
+                let tail: [[C; 6]; SPLIT] = std::array::from_fn(|k| {
+                    std::array::from_fn(|j| {
+                        if k < kx {
+                            ch.low[k * LOW + SLOTS + j + ADJ]
+                        } else {
+                            [0.0; 2]
+                        }
+                    })
                 });
                 ps.apply(&mut self.x, &tail, kx + m, &mut self.xr);
                 for l in 0..SLOTS {

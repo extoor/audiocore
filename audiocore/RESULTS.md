@@ -13,6 +13,8 @@ item); until then each format's section is filled by its own tools.
 | Format | Reference | Result | Seeks | Speed (wasm) | Version, date |
 |---|---|---|---|---|---|
 | AAC-LC (ADTS, MP4) | FFmpeg | 136.8–138.0 dB, lag 0; MP4 length = the edit's | MP4: to the sample, bit for bit; ADTS: ±1 s | 225–1070× | 0.12.0, 06.12.2026 |
+| HE-AAC (SBR) | FFmpeg | 127.9–129.7 dB, the same length | MP4: to the sample, bit for bit but for SBR's noise; ADTS: ±0.1 s | 105–115× | 0.12.0, 06.12.2026 |
+| HE-AAC v2 (parametric stereo) | FFmpeg (the full PS) | the baseline: 131–133 dB where the stream needs no more; FFmpeg's phases and 34 bands differ | as HE-AAC | 234–256× | 0.12.0, 06.12.2026 |
 | Ogg Vorbis | FFmpeg, libvorbis | 131 dB (FFmpeg and mpv against libvorbis 136 dB) | to the sample, bit for bit | 112–255× | 0.11.0, 06.12.2026 |
 | DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
 | FLAC | FFmpeg | bit for bit | to the sample | — | — |
@@ -31,15 +33,17 @@ A dash: not measured or not recorded; to be filled by the full run.
 
 ## AAC (0.12.0, 06.12.2026)
 
-The engine's own AAC-LC decoder (`src/aac.rs`, `src/mp4.rs`) against FFmpeg 7's native
-AAC decoder, by `cargo run --release -p audiocore --example ffmpeg_compare -- <file>`:
-the file in 64 KB chunks, stereo (mono doubled, of more channels the front pair), aligned
-by a lag search, then three seeks against the engine's own whole decode.
+The engine's own AAC decoder (`src/aac.rs`, `src/mp4.rs`; SBR `src/sbr.rs`, parametric
+stereo `src/ps.rs`) against FFmpeg 7's native AAC decoder, by `cargo run --release -p
+audiocore --example ffmpeg_compare -- <file>`: the file in 64 KB chunks, stereo (mono
+doubled, of more channels the front pair), aligned by a lag search, then three seeks
+against the engine's own whole decode.
 
 Files: music encoded by FFmpeg's AAC encoder (30 s unless said; `tools` with intensity
 and M/S stereo forced, `s96pns` with noise substitution, `fast` with `moov` before the
 samples, the rest with `moov` after them), and the AAC conformance streams of the FFmpeg
-test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`).
+test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`, `sbr_edit_end`; `cm48.aac` and
+`ps04.aac` are ADTS copies of `al_sbr_cm_48_2` and `al_sbr_ps_04_new`).
 
 | File | Kind | Ours vs FFmpeg | Length (ours / FFmpeg / the file's) | Seeks |
 |---|---|---|---|---|
@@ -69,7 +73,12 @@ test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`).
 | al15_44.mp4 | CCE | 2.8 dB: coupling is not done | 133120 / 133120 / 133120 | +0 ms |
 | al04sf_48.mp4 | 960-sample frames | not played | — | — |
 | am00_88.mp4 | AAC Main | not played | — | — |
-| al_sbr_cm_48_2.mp4 | HE-AAC (SBR) | the core only, at half the rate | 772096 / 1544192 | +0 ms, bit for bit |
+| al_sbr_cm_48_2.mp4 | HE-AAC (SBR), stereo, 48 kHz | 127.9 dB, lag 0 | 1544192 / 1544192 / 1544192 | +0 ms, bit for bit; at 25 s another noise (28.7 dB) |
+| cm48.aac | the same as ADTS | 127.9 dB | 1544192 / 1544192 | +43…64 ms, bit for bit from there; at 25 s another noise |
+| sbr_edit_end.mp4 | HE-AAC, an edit list, 1.1 s | 129.7 dB at lag −128 | 50634 / 51200 / 50634 | +0 ms, bit for bit |
+| al_sbr_ps_04_new.mp4 | HE-AAC v2, 20 bands, IPD/OPD | 11.1 dB: FFmpeg turns the phases | 217088 / 217088 / 217088 | +0 ms, bit for bit |
+| ps04.aac | the same as ADTS | 11.1 dB | 217088 / 217088 | +72…120 ms, bit for bit from there |
+| al_sbr_ps_06_new.mp4 | HE-AAC v2, 10 and 34 bands | 27.6 dB: FFmpeg uses 34 bands | 434176 / 434176 / 434176 | +0 ms, bit for bit |
 
 - 136.8–138.0 dB is the level of float rounding: the largest difference is 2–5·10⁻⁷ of
   full scale, and 21–32% of the samples are equal bit for bit.
@@ -80,7 +89,18 @@ test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`).
   a FIL element), ours plays it; the rest is the same.
 - PNS noise is the same as FFmpeg's in a decode from the start (the same generator and
   seed); after a seek the generator is elsewhere, so the noise bands differ.
-- `cargo test --release -p audiocore --test aac` (`AUDIOCORE_AAC`): the 22 playable files
+- HE-AAC: SBR's noise and sinusoids come from generators that run on from the stream's
+  start; a seek decodes from 48 frames before the time (SBR's headers and time-coded
+  envelopes need them), so the samples are the same as from the start but where SBR adds
+  noise (as PNS). FFmpeg's `sbr_edit_end` is 128 frames off ours and 566 longer (it does
+  not trim the end); ours is the edit's length exactly.
+- HE-AAC v2: ours is the baseline decoder (the HE-AAC v2 profile asks for no more): 20
+  stereo bands, the phase differences (IPD/OPD) not applied. FFmpeg decodes the full PS:
+  `al_sbr_ps_04` sends phases (FFmpeg turns the right side: the frames where they are
+  zero match, 131–133 dB on the side they do not touch), the second half of `al_sbr_ps_06`
+  sends parameters of 34 bands (FFmpeg splits its bands into 34, ours maps them onto 20;
+  its first half, mono, matches at 133 dB).
+- `cargo test --release -p audiocore --test aac` (`AUDIOCORE_AAC`): the 30 playable files
   above, the length, nine seeks each, 200 damaged and cut copies each without a panic.
 
 Size of the WebAssembly module (`cargo build --release --target wasm32-unknown-unknown`,
@@ -91,16 +111,23 @@ the README):
 |---|---|---|
 | 0.11.0 (without AAC) | 1,262,026 | 485,902 |
 | 0.12.0, all but `aac` | 1,260,191 | 485,707 |
-| 0.12.0, all | 1,315,481 | 508,119 |
-| AAC (all against all but `aac`) | +55,290 | +22,412 |
+| 0.12.0, all, AAC-LC only | 1,315,481 | 508,119 |
+| 0.12.0, all, with SBR and PS | 1,386,877 | 540,792 |
+| AAC-LC (all against all but `aac`) | +55,290 | +22,412 |
+| SBR and PS on top | +71,396 | +32,673 |
 
 In the player (headless Chromium): an MP4 file with `moov` at the end plays from the
 first request on, its tags come by one more request for the tail, a seek lands on the
 time, the next track follows gapless; an ADTS file's length is estimated by the bitrate
 of its first 64 frames (30.86 s for 30.02 s), a seek takes the bytes at that bitrate.
 
+In the player too: HE-AAC in MP4 and ADTS plays and seeks; the format line of an
+implicitly signalled stream (ADTS, or MP4 without the extension: the header says AAC LC
+at the core's rate) is put right once the engine finds SBR and PS (`HE-AAC v2  32 kbps
+32 kHz  Stereo`).
+
 Decoding speed (WebAssembly in Node, 128-frame reads, one core): stereo 287–403 times
-real time, 5.1 225–231, mono (al18) about 1070.
+real time, 5.1 225–231, mono (al18) about 1070; HE-AAC stereo 105–115, HE-AAC v2 234–256.
 
 ## Ogg Vorbis (0.11.0, 06.12.2026)
 

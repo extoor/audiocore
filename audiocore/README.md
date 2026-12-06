@@ -16,7 +16,7 @@ track to the next on the very next sample.
 | WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
 | DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
 | Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~2 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
-| AAC-LC (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB |
+| AAC: LC, HE-AAC, HE-AAC v2 (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
 | VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
 | MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
 | Tracker modules | `.mod`, `.xm`, `.s3m`, `.it` | whole | to a row | lengths, the rows against the patterns |
@@ -43,7 +43,7 @@ Besides the formats:
 - **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
   interface and where a module stream lets its module go); a damaged or hostile file ends
   the stream, it does not panic (the tests feed damaged and cut copies).
-- **Small**: about 1.32 MB, 508 KB gzipped, with every format; no imports, no JavaScript
+- **Small**: about 1.39 MB, 541 KB gzipped, with every format; no imports, no JavaScript
   glue: the worklet calls plain exported functions.
 
 ## Formats in detail
@@ -92,8 +92,8 @@ Besides the formats:
   frames up to the target, the samples of the decode from the start, bit for bit. Of
   more channels the front left and right. A chained file plays its first stream; Opus
   in Ogg is not played.
-- **AAC-LC**, streaming the same way (`aac_new`, then `flac_*`; `aac::AacPush`,
-  `mp4`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
+- **AAC**: LC, HE-AAC and HE-AAC v2, streaming the same way (`aac_new`, then `flac_*`;
+  `aac::AacPush`, `mp4`, `sbr`, `ps`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
   intensity stereo, PNS, sine and KBD windows, long and eight short blocks, the IMDCT
   through a quarter-size complex FFT; channels by the configuration or a PCE (the front
   pair, mono doubled). ADTS (`.aac`, an ID3v2 tag before it skipped) or MP4 (`.m4a`,
@@ -102,9 +102,17 @@ Besides the formats:
   elsewhere in the file: its `moov` after the samples, the sample a seek starts from
   (`aac_want`, answered by `aac_jump`); a seek decodes the sample before the time and
   drops up to it, the samples of the decode from the start, bit for bit (but for PNS
-  noise). ADTS has no index: the bytes at the average bitrate. Not played: SBR and PS
-  (HE-AAC plays its core, at half the rate), Main, SSR, LTP, 960-sample frames,
-  coupling channels.
+  noise). ADTS has no index: the bytes at the average bitrate. HE-AAC: SBR puts the band
+  above the core back (a 32-band QMF analysis, the high bands patched from the low ones
+  through a linear predictor, shaped to the envelopes and noise floors sent, sinusoids
+  added, a 64-band synthesis), the output at twice the core's rate; signalled in the
+  config or found in the first frame. HE-AAC v2: parametric stereo makes the mono
+  channel stereo, the baseline decoder (all the profile asks for): 20 stereo bands
+  (parameters of 34 mapped onto them), hybrid filters, all-pass decorrelation, the
+  mixing matrix; the phase differences (IPD/OPD) are not applied. SBR needs earlier
+  frames (its header comes about once a second, envelopes are coded against the last
+  frame's): a seek starts 48 frames before the time, an ADTS one asks for those bytes
+  too (`aac_want`). Not played: Main, SSR, LTP, 960-sample frames, coupling channels.
 - **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
   1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
   by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
@@ -132,7 +140,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.32 MB, 508 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.39 MB, 541 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
@@ -156,13 +164,13 @@ skipped. Sizes (wasm32, release; gzip -9):
 
 | Formats | bytes | gzip |
 |---|---|---|
-| all | 1,315,481 | 508,119 |
+| all | 1,386,877 | 540,792 |
 | none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
 | `mp3` | 94,628 | 41,878 |
-| `aac` | 96,870 | 38,232 |
-| `mp3,aac` | 151,624 | 65,090 |
-| `mp3,flac,wav,ogg,aac` | 286,792 | 119,581 |
-| `mp3,flac,wav,dsd,ogg,aac` | 302,870 | 126,333 |
+| `aac` | 169,595 | 71,122 |
+| `mp3,aac` | 224,339 | 97,706 |
+| `mp3,flac,wav,ogg,aac` | 359,346 | 152,587 |
+| `mp3,flac,wav,dsd,ogg,aac` | 375,432 | 159,304 |
 | `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,932 |
 
 CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
@@ -241,8 +249,9 @@ AAC (`aac::AacPush`) too; an MP4 stream may need bytes from elsewhere in the fil
 | Function | |
 |----------|-|
 | `aac_new(target) -> h` | an AAC stream, ADTS or MP4 by its first bytes; after a seek, `target` is the frame it plays from (MP4 asks for its sample itself; ADTS takes the bytes it is given) |
-| `aac_want(h) -> f64` | the file offset the stream needs bytes from next, -1 if it reads on (MP4: its `moov` after the samples, the first sample, a seek's sample) |
-| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`) |
+| `aac_want(h) -> f64` | the file offset the stream needs bytes from next, -1 if it reads on (MP4: its `moov` after the samples, the first sample, a seek's sample; with SBR the frames before a seek's) |
+| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`; ADTS after a seek: where the bytes it is given start) |
+| `aac_tools(h) -> u32` | the tools of HE-AAC found so far: 1 SBR (the rate is twice the core's), 2 parametric stereo; 0 for AAC-LC |
 
 VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
 start:
@@ -448,8 +457,13 @@ AAC is checked the same way against FFmpeg's own decoder: music by FFmpeg's enco
 last) and the conformance streams of FFmpeg's tests: 136.8–138.0 dB with no lag (the
 largest difference 2–5·10⁻⁷), the length of an MP4 file exactly its edit's (FFmpeg does
 not trim the end: 4–768 frames more), MP4 seeks land on the sample with the same samples.
-The module grew by 55 KB (22 KB gzipped); decoding speed (WebAssembly) 287–403 times real
-time, 5.1 225. Every file and number: [RESULTS.md](RESULTS.md).
+HE-AAC: 127.9–129.7 dB, the same length; after a seek the same samples but where SBR adds
+noise (its generators run on from the start). HE-AAC v2: where the stream needs no more
+than the baseline, 131–133 dB; FFmpeg decodes the full parametric stereo (the phase
+differences, 34 bands), so the conformance streams that use them differ. AAC adds 127 KB
+to the module (55 KB gzipped), SBR and PS 71 KB of it; decoding speed (WebAssembly):
+AAC-LC 287–403 times real time (5.1 225), HE-AAC 105–115, HE-AAC v2 234–256. Every file
+and number: [RESULTS.md](RESULTS.md).
 
 ## Versions
 
@@ -485,14 +499,16 @@ and CI checks that the changelog starts with it and that a change to the crate r
   chips, written anew in `src/saa.rs`;
 - [lewton](https://github.com/RustAudio/lewton) (MIT or Apache-2.0): the Vorbis packet
   decoder (without its Ogg reader: the pages are read here);
-- the AAC Huffman codebooks are rebuilt, as data, from the tables of PacketVideo's AAC
-  decoder (Android, Apache-2.0, the notice in `src/aac_tables.rs`); the decoder itself is
+- the Huffman codebooks of AAC, SBR and parametric stereo and SBR's noise table are
+  rebuilt, as data, from the tables of PacketVideo's AAC decoder (Android, Apache-2.0,
+  the notices in `src/aac_tables.rs` and `src/sbr_tables.rs`); the decoder itself is
   this project's own, from the standard;
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
   SoundFont synthesizer of MIDI.
 
 audiocore itself is MIT, as the rest of the repository; `src/fm/` and `src/saa.rs` are BSD-3-Clause,
-`src/aac_tables.rs` Apache-2.0 (`license = "MIT AND BSD-3-Clause AND Apache-2.0"`).
+`src/aac_tables.rs` and `src/sbr_tables.rs` Apache-2.0 (`license = "MIT AND BSD-3-Clause AND
+Apache-2.0"`).
 
 The end of a song is found by the stream itself: a row that starts at no later timeline
 entry than the last one means the song came round again (xmrsplayer's own loop count

@@ -9,13 +9,18 @@
 //! of 256 (through a complex FFT of a quarter of that), sine or Kaiser-Bessel-derived
 //! windows, long, start, short and stop sequences.
 //!
+//! HE-AAC: SBR (`sbr.rs`) puts the band above the core back, the output at twice the
+//! core's rate (2048 frames a block), signalled in the config or found in the first
+//! block (implicit); parametric stereo (HE-AAC v2, `ps.rs`, the baseline decoder) makes
+//! a mono channel stereo.
+//!
 //! Not decoded: coupling channel elements (a frame with one is silent), the Main, SSR
-//! and LTP profiles, the 960-sample frames of DAB; HE-AAC (SBR, PS) gives its AAC core,
-//! at half the rate, without the band SBR puts back above it.
+//! and LTP profiles, the 960-sample frames of DAB.
 
 use crate::aac_tables::{BOOKS, RATES, SCALEFACTORS, TNS_MAX_BANDS, bands};
 use crate::mp4;
 use crate::resample::bessel_i0;
+use crate::sbr::{Qmf, Sbr};
 use std::f64::consts::PI;
 
 /// The stream's configuration (AudioSpecificConfig, or an ADTS header's fields).
@@ -28,7 +33,8 @@ pub struct Config {
     pub rate: u32,
     /// The channel configuration (0: a program config element says).
     pub channels: u8,
-    /// HE-AAC: the stream carries SBR (signalled explicitly); only the core is decoded.
+    /// HE-AAC: the stream carries SBR (signalled in the config, or found in its first
+    /// frame); the output is at twice `rate`.
     pub sbr: bool,
     /// Which elements are the front left and right.
     pub front: Front,
@@ -98,7 +104,12 @@ impl Config {
             7 => Front::Pair(1),
             _ => Front::First,
         };
-        (!r.over).then_some(Self {
+        let whole = !r.over;
+        // SBR signalled after the core's config (backward compatible)
+        if !sbr && r.left() >= 16 && r.read(11) == 0x2B7 && object(&mut r) == 5 && r.bit() {
+            sbr = rate_of(&mut r).1 > 0 && !r.over;
+        }
+        whole.then_some(Self {
             object: 2,
             rate_index,
             rate,
@@ -110,14 +121,14 @@ impl Config {
 }
 
 /// A bit reader, the highest bit first; past the end it reads zeros and says so (`over`).
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     b: &'a [u8],
-    pos: usize,
-    over: bool,
+    pub(crate) pos: usize,
+    pub(crate) over: bool,
 }
 
 impl<'a> Bits<'a> {
-    fn new(b: &'a [u8]) -> Self {
+    pub(crate) fn new(b: &'a [u8]) -> Self {
         Self {
             b,
             pos: 0,
@@ -126,7 +137,7 @@ impl<'a> Bits<'a> {
     }
 
     /// The next `n` bits (1..=32) without taking them.
-    fn peek(&self, n: u32) -> u32 {
+    pub(crate) fn peek(&self, n: u32) -> u32 {
         let at = self.pos >> 3;
         let w = match self.b.get(at..at + 8) {
             Some(s) => u64::from_be_bytes(s.try_into().unwrap_or([0; 8])),
@@ -137,14 +148,14 @@ impl<'a> Bits<'a> {
         ((w << (self.pos & 7)) >> (64 - n)) as u32
     }
 
-    fn skip(&mut self, n: u32) {
+    pub(crate) fn skip(&mut self, n: u32) {
         self.pos += n as usize;
         if self.pos > self.b.len() * 8 {
             self.over = true;
         }
     }
 
-    fn read(&mut self, n: u32) -> u32 {
+    pub(crate) fn read(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
@@ -153,11 +164,24 @@ impl<'a> Bits<'a> {
         v
     }
 
-    fn bit(&mut self) -> bool {
+    pub(crate) fn bit(&mut self) -> bool {
         self.read(1) == 1
     }
 
-    fn align(&mut self) {
+    /// Goes to bit `pos` (past the end: `over`).
+    pub(crate) fn seek(&mut self, pos: usize) {
+        self.pos = pos;
+        if pos > self.b.len() * 8 {
+            self.over = true;
+        }
+    }
+
+    /// The bits not read yet.
+    pub(crate) fn left(&self) -> usize {
+        (self.b.len() * 8).saturating_sub(self.pos)
+    }
+
+    pub(crate) fn align(&mut self) {
         self.pos = self.pos.div_ceil(8) * 8;
     }
 }
@@ -311,7 +335,7 @@ impl Default for Channel {
 }
 
 /// A complex FFT of a power-of-two size (its twiddles e^{+2πi jk/n}).
-struct Fft {
+pub(crate) struct Fft {
     n: usize,
     twiddle: Vec<(f32, f32)>,
     rev: Vec<u16>,
@@ -319,7 +343,7 @@ struct Fft {
 
 impl Fft {
     #[inline(never)]
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         let bits = n.trailing_zeros();
         Self {
             n,
@@ -335,7 +359,7 @@ impl Fft {
         }
     }
 
-    fn run(&self, re: &mut [f32], im: &mut [f32]) {
+    pub(crate) fn run(&self, re: &mut [f32], im: &mut [f32]) {
         let n = self.n;
         for (i, &j) in self.rev.iter().enumerate().take(n) {
             let j = j as usize;
@@ -469,6 +493,14 @@ pub struct Decoder {
     spare: [Box<Ics>; 2],
     /// Whether the output came from two channels (stereo) in the last block.
     pub stereo: bool,
+    /// SBR: the QMF banks; the SBR of the channel pair and of the two single channels.
+    qmf: Option<Box<Qmf>>,
+    sbr: [Option<Box<Sbr>>; 3],
+    /// Whether the output is SBR's (2048 frames at twice the rate): by the config, or by
+    /// the first block decoded (SBR data in it: signalled implicitly).
+    mode: Option<bool>,
+    /// Each channel's core output, before SBR.
+    core: Box<[[f32; 1024]; 2]>,
 }
 
 /// What reading the channel streams needs.
@@ -535,24 +567,52 @@ impl Decoder {
             mono: [Box::default(), Box::default()],
             spare: [Box::default(), Box::default()],
             stereo: false,
+            qmf: None,
+            sbr: [None, None, None],
+            mode: cfg.sbr.then_some(true),
+            core: Box::new([[0.0; 1024]; 2]),
         }
+    }
+
+    /// Whether the output is SBR's: twice the core's rate, 2048 frames a block.
+    pub fn sbr(&self) -> bool {
+        self.mode == Some(true)
+    }
+
+    /// The tools of HE-AAC in use: 1 SBR, 2 parametric stereo (in the last block).
+    pub fn tools(&self) -> u32 {
+        u32::from(self.sbr()) | u32::from(self.sbr.iter().flatten().any(|s| s.parametric())) << 1
+    }
+
+    /// The frames of a block's output.
+    pub fn frames(&self) -> usize {
+        if self.sbr() { 2048 } else { 1024 }
+    }
+
+    /// The output's rate.
+    pub fn rate(&self) -> u32 {
+        self.tools.cfg.rate * if self.sbr() { 2 } else { 1 }
     }
 
     pub fn config(&self) -> Config {
         self.tools.cfg
     }
 
-    /// Decodes a raw data block into 1024 frames of interleaved stereo (`out`, 2048
-    /// values); returns the bytes it took. An error leaves silence there and the filter
-    /// bank as it was (`None`).
+    /// Decodes a raw data block into `frames()` frames of interleaved stereo (`out`, 4096
+    /// values: room for SBR's 2048 frames); returns the bytes it took. An error leaves
+    /// silence there and the filter bank as it was (`None`).
     pub fn decode(&mut self, frame: &[u8], out: &mut [f32]) -> Option<usize> {
         self.block(frame, out).ok()
     }
 
     fn block(&mut self, frame: &[u8], out: &mut [f32]) -> Result<usize, ()> {
-        out[..2048].fill(0.0);
+        let len = out.len().min(4096);
+        out[..len].fill(0.0);
         let mut r = Bits::new(frame);
         let mut pair = false;
+        // the element an SBR extension that follows is of: its SBR, and whether a pair
+        let mut last: Option<(usize, bool)> = None;
+        let mut sbr_seen = false;
         let mut pairs_seen = 0u8;
         // single channels kept: the first (mono), and a second (with it, a stereo pair)
         let mut singles = 0;
@@ -577,6 +637,7 @@ impl Decoder {
                         _ => &mut self.spare[0],
                     };
                     self.tools.ics_stream(&mut r, ics, None)?;
+                    last = (slot > 0).then_some((slot, false));
                     if slot > 0 {
                         singles += 1;
                     }
@@ -593,10 +654,12 @@ impl Decoder {
                         // another pair: read through
                         let [a, b] = &mut self.spare;
                         self.tools.pair(&mut r, a, b)?;
+                        last = None;
                     } else {
                         let [a, b] = &mut self.pair;
                         self.tools.pair(&mut r, a, b)?;
                         pair = true;
+                        last = Some((0, true));
                     }
                 }
                 // a coupling channel: not decoded; past the channels played, the rest
@@ -617,13 +680,25 @@ impl Decoder {
                     r.skip(8 * count);
                 }
                 5 => self.tools.cfg.front = program_config(&mut r),
-                // fill
+                // fill, or an extension: SBR of the element before it
                 6 => {
-                    let mut count = r.read(4);
+                    let mut count = r.read(4) as usize;
                     if count == 15 {
-                        count += r.read(8) - 1;
+                        count += r.read(8) as usize;
+                        count -= 1;
                     }
-                    r.skip(8 * count);
+                    let end = r.pos + 8 * count;
+                    let kind = r.peek(4);
+                    if let Some((e, two)) = last.filter(|_| count > 0 && self.mode != Some(false))
+                        && (kind == 13 || kind == 14)
+                    {
+                        r.skip(4);
+                        sbr_seen = true;
+                        let rate = self.tools.cfg.rate;
+                        let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(rate)));
+                        s.read(&mut r, end, two, kind == 14);
+                    }
+                    r.seek(end);
                 }
                 _ => break,
             }
@@ -631,16 +706,49 @@ impl Decoder {
                 return Err(());
             }
         }
+        if self.mode.is_none() {
+            self.mode = Some(sbr_seen);
+        }
+        let sbr = self.sbr();
         let rate = self.tools.cfg.rate_index;
+        let core = &mut self.core;
         let two = if pair { Some(&self.pair) } else { None };
+        // each channel played: its element's SBR and its channel there
+        let mut played: [Option<(usize, usize)>; 2] = [None, None];
         if let Some(two) = two.or((singles == 2).then_some(&self.mono)) {
             for (c, ics) in two.iter().enumerate() {
-                self.bank.synth(c, ics, rate, out, Some(c));
+                self.bank.synth(c, ics, rate, &mut core[c]);
+                played[c] = Some(if pair { (0, c) } else { (1 + c, 0) });
             }
             self.stereo = true;
         } else if singles == 1 {
-            self.bank.synth(0, &self.mono[0], rate, out, None);
+            self.bank.synth(0, &self.mono[0], rate, &mut core[0]);
+            played[0] = Some((1, 0));
             self.stereo = false;
+        }
+        for (c, p) in played.iter().enumerate() {
+            let Some((e, ch)) = *p else { continue };
+            let side = self.stereo.then_some(c);
+            if sbr {
+                let qmf = self.qmf.get_or_insert_with(|| Box::new(Qmf::new()));
+                let core_rate = self.tools.cfg.rate;
+                let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(core_rate)));
+                s.process(ch, qmf, &core[c], out, side);
+                self.stereo |= s.parametric();
+            } else {
+                for (i, &v) in core[c].iter().enumerate() {
+                    match side {
+                        Some(s) => out[2 * i + s] = v,
+                        None => {
+                            out[2 * i] = v;
+                            out[2 * i + 1] = v;
+                        }
+                    }
+                }
+            }
+        }
+        for s in self.sbr.iter_mut().flatten() {
+            s.end_frame();
         }
         r.align();
         Ok(r.pos / 8)
@@ -1041,10 +1149,9 @@ impl Tools {
 }
 
 impl Bank {
-    /// TNS (if any), the filter bank and the overlap of channel `c`, into `out`'s
-    /// channel `side` (both channels if `None`).
+    /// TNS (if any), the filter bank and the overlap of channel `c`, into `out` (1024).
     #[inline(never)]
-    fn synth(&mut self, c: usize, ics: &Ics, rate: usize, out: &mut [f32], side: Option<usize>) {
+    fn synth(&mut self, c: usize, ics: &Ics, rate: usize, out: &mut [f32]) {
         let info = ics.info;
         let mut coef = ics.coef;
         let (long, short) = bands(rate);
@@ -1129,14 +1236,7 @@ impl Bank {
             }
         }
         for i in 0..1024 {
-            let v = block[i] + ch.overlap[i];
-            match side {
-                Some(s) => out[2 * i + s] = v,
-                None => {
-                    out[2 * i] = v;
-                    out[2 * i + 1] = v;
-                }
-            }
+            out[i] = block[i] + ch.overlap[i];
         }
         ch.overlap.copy_from_slice(&block[1024..]);
         ch.shape = info.shape;
@@ -1231,6 +1331,10 @@ pub fn adts(b: &[u8]) -> Option<(usize, usize, usize, Config)> {
     ))
 }
 
+/// The frames decoded before a seek's with SBR: its header comes about once a second,
+/// and the envelopes are coded against the last frame's.
+const PREROLL: usize = 48;
+
 /// The bytes skipped while waiting rather than asked for anew (`want`).
 const GAP: u64 = 64 * 1024;
 
@@ -1274,6 +1378,18 @@ pub struct AacPush {
     at: i64,
     /// Where the audio starts in the file (the ADTS frames, or the first sample).
     audio_start: Option<u64>,
+    /// ADTS: the first frame decoded is to be placed (a seek's target is in frames of
+    /// the output, known by then).
+    place: bool,
+    /// ADTS after a seek: the bytes' offset in the file is known (`jump` before them);
+    /// with SBR the frames before the one landed on were asked for, and are decoded up
+    /// to its offset and dropped.
+    located: bool,
+    prerolled: bool,
+    preroll: Option<u64>,
+    /// MP4 of LC at a low rate: the track, waiting for its first sample to tell whether
+    /// it carries SBR (signalled implicitly).
+    probe: Option<(mp4::Track, Config)>,
     /// Decoded, interleaved stereo, read up to `taken`.
     pcm: Vec<f32>,
     taken: usize,
@@ -1300,7 +1416,7 @@ impl AacPush {
     pub fn starting_at(target: u64) -> Self {
         Self {
             target,
-            frame: vec![0.0; 2048],
+            frame: vec![0.0; 4096],
             ..Self::default()
         }
     }
@@ -1311,6 +1427,7 @@ impl AacPush {
 
     /// The bytes pushed from now on start at file offset `offset` (the answer to `want`).
     pub fn jump(&mut self, offset: u64) {
+        self.located = true;
         self.buf.clear();
         self.pos = 0;
         self.base = offset;
@@ -1332,9 +1449,14 @@ impl AacPush {
         self.dec.as_ref().map(|d| d.config())
     }
 
-    /// The output's rate (the core's, for HE-AAC); 0 until known.
+    /// The tools of HE-AAC found: 1 SBR, 2 parametric stereo (0 until decoded).
+    pub fn tools(&self) -> u32 {
+        self.dec.as_ref().map_or(0, |d| d.tools())
+    }
+
+    /// The output's rate (with SBR twice the core's); 0 until known.
     pub fn rate(&self) -> u32 {
-        self.config().map_or(0, |c| c.rate)
+        self.dec.as_ref().map_or(0, |d| d.rate())
     }
 
     /// The frames of the whole file (MP4); 0 if unknown (ADTS).
@@ -1352,7 +1474,7 @@ impl AacPush {
 
     /// The bitrate of what was decoded (ADTS, at the start: of the frames ahead), kbit/s.
     pub fn bitrate(&self) -> u32 {
-        let rate = u64::from(self.rate());
+        let rate = u64::from(self.config().map_or(0, |c| c.rate));
         let (bytes, frames) = if self.frames < self.ahead.1 {
             self.ahead
         } else {
@@ -1412,15 +1534,16 @@ impl AacPush {
     /// The decoded frame (`self.frame`) as output frames `self.at..`, from its frame
     /// `from`; the frames to skip (a seek's) dropped, the edit applied.
     fn keep(&mut self, mut from: usize) {
-        let mut to = 1024usize;
+        let n = self.dec.as_ref().map_or(1024, |d| d.frames());
+        let mut to = n;
         if let Some(total) = self.total {
             let left = total as i64 - self.at;
-            to = to.min(left.clamp(0, 1024) as usize);
+            to = to.min(left.clamp(0, n as i64) as usize);
         }
         if self.at < 0 {
-            from = from.max((-self.at).min(1024) as usize);
+            from = from.max((-self.at).min(n as i64) as usize);
         }
-        let skip = (self.skip.min(1024) as usize).min(to.saturating_sub(from));
+        let skip = (self.skip.min(n as u64) as usize).min(to.saturating_sub(from));
         if self.at + from as i64 >= 0 {
             self.skip -= skip as u64;
             from += skip;
@@ -1431,7 +1554,7 @@ impl AacPush {
             }
             self.pcm.extend_from_slice(&self.frame[2 * from..2 * to]);
         }
-        self.at += 1024;
+        self.at += n as i64;
         if self.total.is_some_and(|t| self.at >= t as i64) {
             self.done = true;
         }
@@ -1485,17 +1608,13 @@ impl AacPush {
                                 None => break,
                             }
                         }
-                        // after a seek, the first frame lacks its overlap: dropped
-                        (self.at, self.skip) = if self.target >= 1024 {
-                            (self.target as i64 - 1024, 1024)
-                        } else {
-                            (0, 0)
-                        };
+                        self.place = true;
                     }
                     if self.dec.as_ref().is_none_or(|d| d.config() != cfg) {
                         self.dec = Some(Box::new(Decoder::new(cfg)));
                     }
                     let frame = self.buf[self.pos + head..self.pos + len].to_vec();
+                    let frame_at = self.base + self.pos as u64;
                     self.pos += len;
                     let mut at = 0;
                     for _ in 0..blocks {
@@ -1506,6 +1625,38 @@ impl AacPush {
                                 self.errors += 1;
                                 at = frame.len();
                             }
+                        }
+                        let (sbr, n) = (dec.sbr(), dec.frames() as u64);
+                        if self.place {
+                            if let Some(until) = self.preroll {
+                                // the frames before the one landed on: decoded, dropped
+                                if frame_at < until {
+                                    self.frames += 1;
+                                    continue;
+                                }
+                                self.preroll = None;
+                            } else if sbr && self.target > 0 && self.located && !self.prerolled {
+                                // SBR: its header and the envelopes come from frames before;
+                                // the bytes of about PREROLL frames before are asked for
+                                self.prerolled = true;
+                                let per = self.ahead.0 / self.ahead.1.max(1);
+                                let from = frame_at.saturating_sub(PREROLL as u64 * per);
+                                if from < frame_at {
+                                    self.preroll = Some(frame_at);
+                                    self.want = Some(from);
+                                    self.dec = None;
+                                    self.audio_start = None;
+                                    (self.frames, self.errors, self.bytes) = (0, 0, 0);
+                                    return false;
+                                }
+                            }
+                            // after a seek, the first frame lacks its overlap: dropped
+                            self.place = false;
+                            (self.at, self.skip) = if self.target >= n {
+                                (self.target as i64 - n as i64, n)
+                            } else {
+                                (0, 0)
+                            };
                         }
                         self.frames += 1;
                         self.keep(0);
@@ -1527,6 +1678,9 @@ impl AacPush {
     }
 
     fn mp4(&mut self) -> bool {
+        if let Some((t, cfg)) = self.probe.take() {
+            return self.sniff(t, cfg);
+        }
         if self.track.is_none() {
             return self.boxes();
         }
@@ -1565,6 +1719,30 @@ impl AacPush {
         true
     }
 
+    /// Decodes the first sample to see whether it carries SBR, then starts the track.
+    fn sniff(&mut self, t: mp4::Track, mut cfg: Config) -> bool {
+        if let Some((offset, size)) = t.sample(0) {
+            if offset < self.base || offset > self.end() + GAP {
+                self.want = Some(offset);
+                self.probe = Some((t, cfg));
+                return false;
+            }
+            let Some(bytes) = self.bytes_at(offset, u64::from(size)) else {
+                if !self.finished {
+                    self.probe = Some((t, cfg));
+                }
+                return self.wait();
+            };
+            let mut dec = Decoder::new(cfg);
+            let mut out = vec![0f32; 4096];
+            if dec.decode(bytes, &mut out).is_some() {
+                cfg.sbr = dec.sbr();
+            }
+        }
+        self.start(t, cfg);
+        true
+    }
+
     /// Reads the top-level boxes up to `moov`; asks for the bytes it needs.
     fn boxes(&mut self) -> bool {
         loop {
@@ -1600,7 +1778,12 @@ impl AacPush {
                     self.done = true;
                     return false;
                 };
-                self.start(t, cfg);
+                // LC at up to 24 kHz may carry SBR without saying so: its first frame tells
+                if cfg.object == 2 && !cfg.sbr && cfg.rate <= 24000 {
+                    self.probe = Some((t, cfg));
+                } else {
+                    self.start(t, cfg);
+                }
                 return true;
             }
             let Some(len) = len else {
@@ -1615,7 +1798,7 @@ impl AacPush {
 
     /// The track is known: where the output starts and ends, the first sample to decode.
     fn start(&mut self, t: mp4::Track, cfg: Config) {
-        let rate = u64::from(cfg.rate);
+        let rate = u64::from(cfg.rate) * if cfg.sbr { 2 } else { 1 };
         let ts = u64::from(t.timescale);
         let (delay, length) = match t.edit {
             Some((time, d)) if d > 0 => (time, d * ts / u64::from(t.movie_timescale)),
@@ -1627,7 +1810,8 @@ impl AacPush {
         let target = self.target.min(self.total.unwrap_or(0));
         let media = delay + target * ts / rate;
         let (n, _) = t.sample_at(media);
-        self.next = n.saturating_sub(1);
+        // one sample before (the overlap); with SBR more, to its next header
+        self.next = n.saturating_sub(if cfg.sbr { 1 + PREROLL } else { 1 });
         let next_start = sample_start(&t, self.next);
         self.at = (next_start * rate / ts) as i64 - (delay * rate / ts) as i64;
         self.skip = (target as i64 - self.at.max(0)).max(0) as u64;

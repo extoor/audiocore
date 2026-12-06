@@ -26,18 +26,38 @@ file starts with it and that a change to the crate raises it.
   ADTS: the bytes at the average bitrate, the first frame dropped. `flac_bitrate` of an
   ADTS stream: from its first 64 frames' headers until that many are decoded (a page
   estimates the length by it).
-- Not played: SBR and PS (HE-AAC gives its core at half the rate), AAC Main, SSR, LTP,
-  960-sample frames, coupling channels (CCE are skipped when the played channels are
-  already decoded).
-- Against FFmpeg: 136.8–138.0 dB with no lag on 22 files (music by FFmpeg's encoder and
-  conformance streams), lengths exact; the module grew by 55 KB (22 KB gzip); 225–1070
-  times real time. The numbers are in the new `RESULTS.md`, with the earlier results of
-  the other formats.
+- HE-AAC: SBR (`sbr.rs`, ISO/IEC 14496-3 4.6.18) puts the band above the core back, the
+  output at twice the core's rate: a 32-band QMF analysis and 64-band synthesis (through
+  the FFT, the standard's window), the band tables of the header, the high bands patched
+  from the low ones through a second-order predictor with chirp, envelopes and noise
+  floors (coupled pairs too), the limiter, smoothing, noise and sinusoids. Signalled in
+  the config (object 5 or 29, or the sync extension) or found in the first frame
+  (implicit; an MP4 file of LC at 24 kHz or less is tried by its first sample). SBR's
+  Huffman trees and noise table are data from PacketVideo's decoder (`sbr_tables.rs`,
+  with its notice).
+- HE-AAC v2: parametric stereo (`ps.rs`, 8.6.4), the baseline decoder: the mono channel
+  made stereo over 20 bands (parameters of 10 and 34 mapped onto them), hybrid filters
+  in the QMF bands 0–2, all-pass decorrelation with transient ducking, the mixing
+  matrices R_A and R_B interpolated over the envelopes, a second synthesis bank; the
+  phase differences (IPD/OPD) are read through. `aac_tools` tells the page which tools
+  a stream uses (implicit signalling: the header says AAC LC at the core's rate).
+- SBR needs frames before the one played: a seek starts 48 frames before the time (an
+  MP4 one from the sample table; an ADTS one is given the offset of its bytes with
+  `aac_jump` and asks, `aac_want`, for those before), and so does the start of an MP4
+  file, whose first sample may carry the only header for a while.
+- Not played: AAC Main, SSR, LTP, 960-sample frames, coupling channels (CCE are skipped
+  when the played channels are already decoded).
+- Against FFmpeg: AAC-LC 136.8–138.0 dB with no lag on 22 files (music by FFmpeg's encoder
+  and conformance streams), lengths exact; HE-AAC 127.9–129.7 dB; HE-AAC v2 131–133 dB
+  where the stream needs no more than the baseline (FFmpeg decodes the full PS: phases,
+  34 bands). The module grew by 127 KB (55 KB gzip), SBR and PS 71 KB of it; AAC-LC
+  225–1070 times real time, HE-AAC 105–115, HE-AAC v2 234–256. The numbers are in the
+  new `RESULTS.md`, with the earlier results of the other formats.
 - `ffmpeg_compare` takes `.aac`, `.m4a`, `.m4b`, `.mp4`; `tests/aac.rs` (`AUDIOCORE_AAC`).
 - Every format is a Cargo feature, all on by default (`mp3`, `flac`, `wav`, `dsd`, `ogg`,
   `aac`, `modules`, `ay`, `vgm`, `tfc`, `saa`, `midi`): a build without some has neither
   their code nor their libraries (the dependencies are optional) nor their exports; from
-  40 KB with none to 1.32 MB with all. The WebAssembly interface's streams are traits
+  40 KB with none to 1.39 MB with all. The WebAssembly interface's streams are traits
   (`Push`, `Piece`) instead of enums, so a format is only its constructor's `cfg`; the
   full module is 2 KB smaller. The views' event words moved to `events` (`tracker`
   re-exports them). Tests and examples name the features they need.

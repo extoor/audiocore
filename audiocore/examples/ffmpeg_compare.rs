@@ -106,7 +106,9 @@ fn run(mut d: Dec, parts: &[&[u8]]) -> (Vec<f32>, Dec) {
 
 /// An AAC stream fed the page's way: chunks from the file's start, and from wherever
 /// the stream asks (`want`) when it does.
-fn run_aac(mut s: AacPush, data: &[u8]) -> (Vec<f32>, AacPush) {
+/// Plays an AAC file from byte `from` (a seek's, the page telling the stream where it
+/// is), the bytes it asks for from where it asks.
+fn run_aac(mut s: AacPush, data: &[u8], from: usize) -> (Vec<f32>, AacPush) {
     let mut out = Vec::new();
     let mut buf = [0f32; 4096];
     let mut drain = |s: &mut AacPush, out: &mut Vec<f32>| loop {
@@ -116,7 +118,10 @@ fn run_aac(mut s: AacPush, data: &[u8]) -> (Vec<f32>, AacPush) {
             break;
         }
     };
-    let (mut at, mut jumps) = (0usize, 0);
+    if from > 0 {
+        s.jump(from as u64);
+    }
+    let (mut at, mut jumps) = (from, 0);
     loop {
         if let Some(off) = s.want() {
             jumps += 1;
@@ -400,7 +405,7 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
             let frames = (full.len() / 2) as f64;
             let offset =
                 (start + at / (frames / f64::from(rate)) * (data.len() as f64 - start)) as usize;
-            let (out, _) = run_aac(AacPush::starting_at(target), &data[offset..]);
+            let (out, _) = run_aac(AacPush::starting_at(target), data, offset);
             if out.len() < 4096 {
                 return "too short".into();
             }
@@ -416,7 +421,7 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
             )
         }
         ("m4a" | "mp4" | "m4b", Dec::Aac(_)) => {
-            let (out, d) = run_aac(AacPush::starting_at(target), data);
+            let (out, d) = run_aac(AacPush::starting_at(target), data, 0);
             let Some(first) = d.first_sample() else {
                 return format!("{at:.0}s: nothing");
             };
@@ -511,7 +516,7 @@ fn main() -> ExitCode {
             }
         };
         let (ours, dec) = if matches!(kind, "aac" | "m4a" | "mp4" | "m4b") {
-            let (o, s) = run_aac(AacPush::new(), &data);
+            let (o, s) = run_aac(AacPush::new(), &data, 0);
             if s.errors > 0 {
                 println!("     {name}: {} frames not decoded", s.errors);
             }

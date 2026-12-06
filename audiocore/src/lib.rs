@@ -52,6 +52,8 @@ pub mod mp4;
 pub mod ogg;
 #[cfg(feature = "modules")]
 pub mod pattern;
+#[cfg(feature = "aac")]
+mod ps;
 #[cfg(feature = "ay")]
 pub mod psg;
 #[cfg(feature = "ay")]
@@ -65,6 +67,10 @@ pub mod resample;
 pub mod rows;
 #[cfg(feature = "saa")]
 pub mod saa;
+#[cfg(feature = "aac")]
+mod sbr;
+#[cfg(feature = "aac")]
+mod sbr_tables;
 #[cfg(feature = "midi")]
 pub mod sf2;
 #[cfg(feature = "ay")]

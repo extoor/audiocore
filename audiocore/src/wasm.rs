@@ -65,6 +65,11 @@ trait Push {
     }
     #[cfg(feature = "aac")]
     fn jump(&mut self, _offset: u64) {}
+    /// AAC: the tools of HE-AAC found (1 SBR, 2 parametric stereo).
+    #[cfg(feature = "aac")]
+    fn tools(&self) -> u32 {
+        0
+    }
     /// DSD: frames in a seek unit, frames a seek drops at least.
     #[cfg(feature = "dsd")]
     fn granule(&self) -> u64 {
@@ -213,6 +218,9 @@ impl Push for AacPush {
     }
     fn jump(&mut self, offset: u64) {
         AacPush::jump(self, offset);
+    }
+    fn tools(&self) -> u32 {
+        AacPush::tools(self)
     }
 }
 
@@ -1084,6 +1092,15 @@ pub extern "C" fn aac_want(h: u32) -> f64 {
 pub extern "C" fn aac_jump(h: u32, offset: f64) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a file offset
     flac(h, (), |s| s.jump(offset.max(0.0) as u64));
+}
+
+/// The tools of HE-AAC an AAC stream uses, once it plays: 1 SBR (the rate is twice the
+/// core's), 2 parametric stereo (a mono core played as stereo); 0 for AAC-LC and the
+/// other streams.
+#[cfg(feature = "aac")]
+#[unsafe(no_mangle)]
+pub extern "C" fn aac_tools(h: u32) -> u32 {
+    flac(h, 0, |s| s.tools())
 }
 
 /// A DSD stream's frames in a seek unit (0 until its head is read, or no seeking; other

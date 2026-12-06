@@ -14,6 +14,7 @@ use crate::etracker::{self, EtrackerStream};
 use crate::flac::{FlacPush, FlacStream};
 use crate::midi::MidiStream;
 use crate::mp3::Mp3Stream;
+use crate::ogg::OggPush;
 use crate::resample::Resampler;
 use crate::sf2::{Layout, Pdta};
 use crate::tfc::TfcStream;
@@ -24,12 +25,14 @@ use crate::tracker::TrackerStream;
 use crate::vgm::VgmPush;
 use crate::wav::WavPush;
 
-/// A stream fed as it downloads, besides MP3: FLAC, WAV, DSD or VGM. The `flac_*`
-/// functions serve them all (`flac_new`, `wav_new`, `dsd_new` or `vgm_new` makes one).
+/// A stream fed as it downloads, besides MP3: FLAC, WAV, DSD, Ogg Vorbis or VGM. The
+/// `flac_*` functions serve them all (`flac_new`, `wav_new`, `dsd_new`, `ogg_new` or
+/// `vgm_new` makes one).
 enum Push {
     Flac(FlacPush),
     Wav(WavPush),
     Dsd(Box<DsdPush>),
+    Ogg(Box<OggPush>),
     Vgm(Box<VgmPush>),
 }
 
@@ -39,6 +42,7 @@ impl Push {
             Self::Flac(s) => s.push(bytes),
             Self::Wav(s) => s.push(bytes),
             Self::Dsd(s) => s.push(bytes),
+            Self::Ogg(s) => s.push(bytes),
             Self::Vgm(s) => s.push(bytes),
         }
     }
@@ -47,6 +51,7 @@ impl Push {
             Self::Flac(s) => s.finish(),
             Self::Wav(s) => s.finish(),
             Self::Dsd(s) => s.finish(),
+            Self::Ogg(s) => s.finish(),
             Self::Vgm(s) => s.finish(),
         }
     }
@@ -55,6 +60,7 @@ impl Push {
             Self::Flac(s) => s.read(dst),
             Self::Wav(s) => s.read(dst),
             Self::Dsd(s) => s.read(dst),
+            Self::Ogg(s) => s.read(dst),
             Self::Vgm(s) => s.read(dst),
         }
     }
@@ -63,6 +69,7 @@ impl Push {
             Self::Flac(s) => s.ended(),
             Self::Wav(s) => s.ended(),
             Self::Dsd(s) => s.ended(),
+            Self::Ogg(s) => s.ended(),
             Self::Vgm(s) => s.ended(),
         }
     }
@@ -71,6 +78,7 @@ impl Push {
             Self::Flac(s) => s.pending_bytes(),
             Self::Wav(s) => s.pending_bytes(),
             Self::Dsd(s) => s.pending_bytes(),
+            Self::Ogg(s) => s.pending_bytes(),
             Self::Vgm(s) => s.pending_bytes(),
         }
     }
@@ -79,6 +87,7 @@ impl Push {
             Self::Flac(s) => s.info().map_or(0, |i| i.rate),
             Self::Wav(s) => s.info().map_or(0, |i| i.rate),
             Self::Dsd(s) => s.info().map_or(0, |i| i.rate()),
+            Self::Ogg(s) => s.info().map_or(0, |i| i.rate),
             Self::Vgm(s) => s.rate(),
         }
     }
@@ -87,6 +96,7 @@ impl Push {
             Self::Flac(s) => s.bitrate(),
             Self::Wav(s) => s.bitrate(),
             Self::Dsd(s) => s.info().map_or(0, |i| i.bitrate()),
+            Self::Ogg(s) => s.bitrate(),
             Self::Vgm(s) => s.bitrate(),
         }
     }
@@ -96,6 +106,8 @@ impl Push {
             Self::Flac(s) => s.info().map_or(0, |i| i.samples),
             Self::Wav(s) => s.info().map_or(0, |i| i.samples),
             Self::Dsd(s) => s.info().map_or(0, |i| i.frames()),
+            // Ogg: the last page says it (the page reads it from the file's tail)
+            Self::Ogg(_) => 0,
             Self::Vgm(s) => s.samples(),
         }
     }
@@ -105,6 +117,7 @@ impl Push {
             Self::Flac(s) => s.audio_start(),
             Self::Wav(s) => s.info().map(|i| i.start),
             Self::Dsd(s) => s.info().map(|i| i.start),
+            Self::Ogg(s) => s.audio_start(),
             Self::Vgm(s) => s.audio_start(),
         }
     }
@@ -113,13 +126,14 @@ impl Push {
             Self::Flac(s) => s.first_sample(),
             Self::Wav(s) => s.first_sample(),
             Self::Dsd(s) => s.first_sample(),
+            Self::Ogg(s) => s.first_sample(),
             Self::Vgm(s) => s.first_sample(),
         }
     }
     fn seek_points(&self) -> &[(u64, u64)] {
         match self {
             Self::Flac(s) => s.seek_points(),
-            Self::Wav(_) | Self::Dsd(_) | Self::Vgm(_) => &[],
+            Self::Wav(_) | Self::Dsd(_) | Self::Ogg(_) | Self::Vgm(_) => &[],
         }
     }
 }
@@ -859,6 +873,19 @@ pub extern "C" fn dsd_new(first: f64, skip: f64) -> u32 {
     ))))
 }
 
+/// An Ogg Vorbis stream, played with the `flac_*` functions: its bytes come with
+/// `flac_push`, from the file's start, or (after a seek) its head (up to
+/// `flac_audio_start`) and then bytes from anywhere before frame `target`: the stream
+/// finds a page, learns where it is from its granule position and drops the frames up to
+/// the target (`flac_first_sample` says where it landed).
+#[unsafe(no_mangle)]
+pub extern "C" fn ogg_new(target: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a frame number
+    new_push(Push::Ogg(Box::new(OggPush::starting_at(
+        target.max(0.0) as u64
+    ))))
+}
+
 /// A DSD stream's frames in a seek unit (0 until its head is read, or no seeking; other
 /// streams: 0); `wav_block` gives its bytes.
 #[unsafe(no_mangle)]
@@ -897,7 +924,7 @@ pub extern "C" fn wav_block(h: u32) -> u32 {
         Push::Dsd(d) => d
             .info()
             .map_or(0, |i| u32::try_from(i.granule_bytes()).unwrap_or(0)),
-        Push::Flac(_) | Push::Vgm(_) => 0,
+        Push::Flac(_) | Push::Ogg(_) | Push::Vgm(_) => 0,
     })
 }
 

@@ -19,6 +19,7 @@
 
 use audiocore::flac::FlacPush;
 use audiocore::mp3::Mp3Stream;
+use audiocore::ogg::OggPush;
 use audiocore::wav::WavPush;
 use std::process::{Command, ExitCode};
 
@@ -29,6 +30,7 @@ enum Dec {
     Mp3(Box<Mp3Stream>),
     Flac(FlacPush),
     Wav(WavPush),
+    Ogg(Box<OggPush>),
 }
 
 impl Dec {
@@ -37,6 +39,7 @@ impl Dec {
             Dec::Mp3(s) => s.push(b),
             Dec::Flac(s) => s.push(b),
             Dec::Wav(s) => s.push(b),
+            Dec::Ogg(s) => s.push(b),
         }
     }
     fn finish(&mut self) {
@@ -44,6 +47,7 @@ impl Dec {
             Dec::Mp3(s) => s.finish(),
             Dec::Flac(s) => s.finish(),
             Dec::Wav(s) => s.finish(),
+            Dec::Ogg(s) => s.finish(),
         }
     }
     /// Stereo frames into `out`, as `mp3_read`/`flac_read` give them; how many samples.
@@ -61,6 +65,11 @@ impl Dec {
                 n
             }
             Dec::Wav(s) => {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                n
+            }
+            Dec::Ogg(s) => {
                 let n = s.read(&mut buf);
                 out.extend_from_slice(&buf[..n]);
                 n
@@ -85,7 +94,7 @@ fn run(mut d: Dec, parts: &[&[u8]]) -> (Vec<f32>, Dec) {
 
 fn kind(path: &str) -> Option<&'static str> {
     let l = path.to_ascii_lowercase();
-    ["mp3", "flac", "wav"]
+    ["mp3", "flac", "wav", "ogg", "oga"]
         .into_iter()
         .find(|k| l.ends_with(&format!(".{k}")))
 }
@@ -94,12 +103,14 @@ fn new_dec(kind: &str) -> Dec {
     match kind {
         "mp3" => Dec::Mp3(Box::new(Mp3Stream::new())),
         "flac" => Dec::Flac(FlacPush::new()),
+        "ogg" | "oga" => Dec::Ogg(Box::new(OggPush::new())),
         _ => Dec::Wav(WavPush::new()),
     }
 }
 
-/// FFmpeg's decode as the engine's stereo, and the sample rate.
-fn ffmpeg(path: &str) -> Result<(Vec<f32>, u32), String> {
+/// FFmpeg's decode as the engine's stereo, and the sample rate; `codec`: a decoder of
+/// FFmpeg's other than its own (`libvorbis`: Xiph's reference library).
+fn ffmpeg(path: &str, codec: Option<&str>) -> Result<(Vec<f32>, u32), String> {
     let probe = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries"])
         .args(["stream=channels,sample_rate", "-of", "csv=p=0", path])
@@ -115,8 +126,13 @@ fn ffmpeg(path: &str) -> Result<(Vec<f32>, u32), String> {
         .next()
         .and_then(|v| v.parse().ok())
         .ok_or("ffprobe: channels")?;
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i", path, "-map", "0:a:0", "-f", "f32le"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error"]);
+    if let Some(c) = codec {
+        cmd.args(["-c:a", c]);
+    }
+    let out = cmd
+        .args(["-i", path, "-map", "0:a:0", "-f", "f32le"])
         .args(["-acodec", "pcm_f32le", "-"])
         .output()
         .map_err(|e| format!("ffmpeg: {e}"))?;
@@ -309,6 +325,36 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
                 }
             )
         }
+        ("ogg" | "oga", Dec::Ogg(w)) => {
+            // the page's way: the head, then the bytes from the time at the average
+            // bitrate, two seconds early; the stream finds a page and drops to the target
+            let Some(start) = w.audio_start() else {
+                return "no head".into();
+            };
+            let frames = full.len() as f64 / 2.0;
+            let guess = (at - 2.0).max(0.0) / (frames / f64::from(rate));
+            let off = start + (guess * (data.len() - start) as f64) as usize;
+            let (out, d) = run(
+                Dec::Ogg(Box::new(OggPush::starting_at(target))),
+                &[&data[..start], &data[off..]],
+            );
+            let Dec::Ogg(d) = d else { unreachable!() };
+            let Some(first) = d.first_sample() else {
+                return format!("{at:.0}s: no page found");
+            };
+            let want = &full[2 * first as usize..];
+            let dd = diff(want, &out, 0);
+            let ms = (first as f64 - target as f64) * 1000.0 / f64::from(rate);
+            format!(
+                "{at:.0}s: lands {ms:+.0} ms, {}, length {}",
+                db(dd.snr),
+                if out.len() == want.len() {
+                    "exact"
+                } else {
+                    "differs"
+                }
+            )
+        }
         _ => String::new(),
     }
 }
@@ -339,7 +385,7 @@ fn lag_at(full: &[f32], part: &[f32], guess: i64, range: i64) -> i64 {
 fn main() -> ExitCode {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
-        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav>...");
+        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav|.ogg>...");
         return ExitCode::FAILURE;
     }
     let mut bad = 0;
@@ -357,7 +403,7 @@ fn main() -> ExitCode {
             }
         };
         let (ours, dec) = run(new_dec(kind), &[&data]);
-        let (theirs, rate) = match ffmpeg(path) {
+        let (theirs, rate) = match ffmpeg(path, None) {
             Ok(v) => v,
             Err(e) => {
                 println!("{name}: {e}");
@@ -368,7 +414,7 @@ fn main() -> ExitCode {
         let l = lag(&theirs, &ours, 3000);
         let d = diff(&theirs, &ours, l);
         let (lo, lt) = (ours.len() / 2, theirs.len() / 2);
-        let lossless = kind != "mp3";
+        let lossless = kind == "flac" || kind == "wav";
         let ok = if lossless {
             d.snr.is_infinite() && l == 0 && lo == lt
         } else {
@@ -391,6 +437,44 @@ fn main() -> ExitCode {
             d.frames,
             seeks.join("; ")
         );
+        // Vorbis: Xiph's reference decoder too: a program of `$VORBIS_REF` (libvorbisfile's
+        // ov_read_float, interleaved stereo f32 on stdout, as the engine gives it), else
+        // FFmpeg's wrapper of libvorbis (16-bit, its 5.1 channels not in our order)
+        if kind == "ogg" || kind == "oga" {
+            let reference = match std::env::var("VORBIS_REF") {
+                Ok(prog) => Command::new(prog)
+                    .arg(path)
+                    .output()
+                    .map_err(|e| e.to_string())
+                    .map(|o| {
+                        let v: Vec<f32> = o
+                            .stdout
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| f32::from_le_bytes(*b))
+                            .collect();
+                        (v, rate)
+                    }),
+                Err(_) => ffmpeg(path, Some("libvorbis")),
+            };
+            match reference {
+                Ok((reference, _)) => {
+                    for (who, x) in [("ours", &ours), ("FFmpeg's own", &theirs)] {
+                        let l = lag(&reference, x, 3000);
+                        let d = diff(&reference, x, l);
+                        let n = reference.len() / 2;
+                        println!(
+                            "     {name}: {who} against libvorbis: length {} vs {n}, lag {l}, max {:.2e}, {}",
+                            x.len() / 2,
+                            d.max,
+                            db(d.snr)
+                        );
+                    }
+                }
+                Err(e) => println!("     {name}: libvorbis: {e}"),
+            }
+        }
     }
     println!("{} files, {bad} differ", files.len());
     if bad == 0 {

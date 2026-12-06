@@ -3,7 +3,49 @@
 # audiocore
 
 The audio engine of the [text player](../web/textplayer/): Rust built to WebAssembly and
-run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
+run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples: the player
+starts a track before it has downloaded, seeks without the whole file, and goes from one
+track to the next on the very next sample.
+
+## What it can do
+
+| Music | Files | Read | A seek | Checked against |
+|-------|-------|------|--------|-----------------|
+| MP3 (MPEG-1, -2, -2.5, CBR, VBR) | `.mp3` | as it downloads | the bytes from an offset, exact by the LAME tag | `nanomp3::decode_all` bit for bit; FFmpeg above 120 dB |
+| FLAC | `.flac` | as it downloads | from a seek point, to the sample | FFmpeg bit for bit |
+| WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
+| DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
+| Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~2 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
+| VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
+| MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
+| Tracker modules | `.mod`, `.xm`, `.s3m`, `.it` | whole | to a row | lengths, the rows against the patterns |
+| ZX Spectrum AY music | `.pt3`, `.ts`, `.pt2`, `.pt1`, `.stc`, `.st3`, `.stp`, `.sqt`, `.asc` | whole | to a frame | the registers of every frame against reference dumps; lengths of zxart.ee |
+| TurboFM (two YM2203) | `.tfc` | whole | silent from the start | a reference render |
+| E-Tracker (SAM Coupé, SAA1099) | `.saa` | whole | silent from the start | a reference render |
+
+"As it downloads": the file is never in memory whole, only what is downloaded ahead.
+AY music and modules are small and their songs jump back, so they load whole.
+
+Besides the formats:
+
+- **Gapless**: the encoders' delay and padding (LAME tag, Ogg granules) are cut off
+  exactly; a stream ends on its last real sample, and the next track starts on the next.
+- **One sample-rate conversion**: a stream at another rate than the device's is converted
+  once, by a windowed-sinc filter (flat to 90% of Nyquist, −120 dB above it), not by
+  linear interpolation and the browser again.
+- **Emulated chips**: AY-3-8910 / YM2149 (Spectrum 128 or Pentagon; ABC, ACB or mono, the
+  chip and the stereo changed while playing), YMF262/YM3812/YM3526 and YM2203 (a port of
+  ymfm), SAA1099.
+- **Data for the player's views**: the patterns of MOD, XM and AY music as their trackers
+  show them, the rows and ticks as they play, each channel's level, the AY registers of
+  every frame.
+- **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
+  interface and where a module stream lets its module go); a damaged or hostile file ends
+  the stream, it does not panic (the tests feed damaged and cut copies).
+- **Small**: about 1.26 MB, 490 KB gzipped, with every format; no imports, no JavaScript
+  glue: the worklet calls plain exported functions.
+
+## Formats in detail
 
 - **MP3**, streaming and **gapless**: decoded as it downloads (lazily: a stream holds
   compressed bytes, not PCM). The encoder delay and padding from the LAME/Lavc tag are cut
@@ -40,6 +82,15 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   that band; full-scale DSD is 1.0. The worklet then converts to the device's rate. A
   seek: the head, then the bytes from a seek unit a little before the time; the filters'
   warm-up is dropped, the samples are those of the decode from the start, bit for bit.
+- **Ogg Vorbis**, streaming the same way (`ogg_new`, then `flac_*`; `ogg::OggPush`): our
+  own reader of Ogg pages (CRC checked, packets across pages, found again after a seek
+  or damage) and lewton's packet decoder. The granule positions give the length (the
+  last page's) and gapless play: the encoder's lead-in and the last page's tail are cut
+  off exactly. A seek: the head (up to the first audio page), then the bytes from about
+  2 s before the time; the stream places itself by the next page's granule and drops the
+  frames up to the target, the samples of the decode from the start, bit for bit. Of
+  more channels the front left and right. A chained file plays its first stream; Opus
+  in Ogg is not played.
 - **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
   1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
   by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
@@ -67,7 +118,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 750 KB, 290 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.26 MB, 490 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
@@ -132,6 +183,13 @@ the stream drops the frames itself):
 | `dsd_new(first, skip) -> h` | a DSD stream; after a seek, `first` is the frame of the seek unit the bytes after its head start at, `skip` the frames dropped from there (at least `dsd_warmup`) |
 | `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them |
 | `dsd_warmup(h) -> f64` | the frames a seek drops at least (the filters' reach) |
+
+Ogg Vorbis (`ogg::OggPush`) too (no seek points, no skip: the stream finds its place
+itself; `flac_total_frames` is -1: the length is the last page's granule, read by the page):
+
+| Function | |
+|----------|-|
+| `ogg_new(target) -> h` | an Ogg Vorbis stream; after a seek, `target` is the frame it plays from (the bytes after its head start a little before it); `flac_first_sample` is where it landed |
 
 VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
 start:
@@ -254,6 +312,7 @@ AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore -
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
+AUDIOCORE_OGG=path/to/a.ogg:path/to/b.oga cargo test --release -p audiocore --test ogg -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
@@ -273,6 +332,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
 - `dsd`: every frame comes out, the length is the one the head gives; seeks the player's
   way (the head, then the bytes from a seek unit, the warm-up dropped) give the same
   samples, bit for bit.
+- `ogg`: the length is the last page's granule position; seeks the player's way (the
+  head, then the bytes from 2 s before the time) land on the target and give the same
+  samples, bit for bit; damaged and cut copies end without a panic.
 - `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
   same way (`a.raw`: 16-bit stereo at the chip's rate, left then right; one register
   write a chip sample, a command at the chip's exact time).
@@ -284,11 +346,11 @@ to 1%, the loudness over time with a correlation of 0.99, the wave 0.95. E-Track
 same way (`--example saa_render -- a.saa a.wav`): the length to the frame, the notes'
 pitches, the loudness over time 0.96 (the noise is random).
 
-MP3, FLAC and WAV are checked against FFmpeg, file by file, the way the player reads them
+MP3, FLAC, WAV and Ogg Vorbis are checked against FFmpeg, file by file, the way the player reads them
 (chunks, stereo) and seeks (the bytes from an offset into a new stream):
 
 ```sh
-cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav
+cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav d.ogg
 ```
 
 Each line gives the length against FFmpeg's, the lag, the largest difference, the
@@ -296,6 +358,15 @@ signal-to-noise ratio and the share of samples equal bit for bit, then three see
 the whole decode: where each lands and whether the samples and the end are the same. FLAC
 and WAV (8 to 32 bits, float, mono, 5.1) are the same bit for bit, MP3 (MPEG-1, -2, -2.5,
 CBR and VBR) the same length with a difference at the level of rounding (above 120 dB).
+
+Ogg Vorbis is checked the same way (`ffmpeg_compare -- a.ogg`), against FFmpeg's own
+Vorbis decoder and against libvorbis (`$VORBIS_REF`: a program that writes the file's
+first stream as stereo f32, for example on `ov_read_float`; else FFmpeg's `libvorbis`,
+16-bit). Measured (30 s at quality 0, 5 and 10, 5.1 at 48 kHz, mono at 22 kHz, 0.3 s):
+the same length to the frame and no lag, 131 dB against FFmpeg and against libvorbis
+(the largest difference 4·10⁻⁷; FFmpeg and mpv against libvorbis 136 dB), seeks at 25,
+50 and 80% land on the frame with the same samples. Decoding speed (WebAssembly): 210–255
+times real time, 5.1 112.
 
 DSD is checked against an exact reference and against FFmpeg (the decoder of VLC, mpv,
 Kodi) and the mpv player. Test files are made from any music by our own fifth-order
@@ -347,6 +418,8 @@ and CI checks that the changelog starts with it and that a change to the crate r
 - [SAASound](https://github.com/stripwax/SAASound) by Dave Hooper and Simon Owen
   (BSD-3-Clause, its notice in `src/saa.rs`): how the SAA1099 behaves, measured on real
   chips, written anew in `src/saa.rs`;
+- [lewton](https://github.com/RustAudio/lewton) (MIT or Apache-2.0): the Vorbis packet
+  decoder (without its Ogg reader: the pages are read here);
 - [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
   SoundFont synthesizer of MIDI.
 

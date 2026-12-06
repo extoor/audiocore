@@ -6,6 +6,23 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.11.0
+
+- Ogg Vorbis (`ogg::OggPush`, exported as `ogg_new`, played with the `flac_*` functions):
+  decoded as the bytes download, never the whole file in memory. Our own Ogg page reader
+  (CRC checked, packets across pages, resync after a seek or damage) and lewton's packet
+  decoder (no `ogg` crate). Gapless by the granule positions: the encoder's lead-in and
+  the last page's tail are cut exactly; the length is the last granule. A seek: the head
+  (up to the first audio page), then the bytes from about 2 s before the time; the stream
+  places itself by the next page's granule and drops frames up to the target, the same
+  samples as the decode from the start, bit for bit. lewton gives a long block before a
+  short one up to the short window's start, not its centre: the modes' block flags are
+  read from the setup header (backwards from its end) and that lead is counted, so the
+  position is exact. Front left and right of more channels (Vorbis order), mono doubled.
+  Only the first logical stream of a chained file plays; Opus in Ogg is not played.
+- `ffmpeg_compare` takes `.ogg`/`.oga` (against FFmpeg's native decoder, and against
+  libvorbis: `$VORBIS_REF` or FFmpeg's `libvorbis`) and seeks them the player's way.
+
 ## 0.10.0
 
 - DSD (`dsd::DsdPush`, exported as `dsd_new`, `dsd_granule`, `dsd_warmup`, played with the

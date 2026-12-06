@@ -8,6 +8,7 @@
 //! - [`flac::FlacStream`]: FLAC, the whole file decoded a frame at a time as it plays.
 //! - [`wav::WavPush`]: WAV (integer PCM, float), decoded as it downloads.
 //! - [`dsd::DsdPush`]: DSD (DSF, DSDIFF), turned into PCM at 88.2 or 96 kHz as it downloads.
+//! - [`ogg::OggPush`]: Ogg Vorbis (lewton), gapless by the granule positions, as it downloads.
 //! - [`ay::AyStream`]: ZX Spectrum AY music (PT3 and SQT with TurboSound, PT2, PT1, STC and ST3, STP, ASC) on emulated
 //!   AY-3-8910 / YM2149 chips (`psg`).
 //!
@@ -25,6 +26,7 @@ pub mod flac;
 pub mod fm;
 pub mod midi;
 pub mod mp3;
+pub mod ogg;
 pub mod pattern;
 pub mod psg;
 pub mod pt1;

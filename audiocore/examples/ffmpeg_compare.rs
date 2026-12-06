@@ -1,0 +1,401 @@
+//! The engine's streaming decoders (MP3, FLAC, WAV) against FFmpeg, file by file.
+//!
+//! Each file is fed in chunks, as the player downloads it, and read as the worklet reads
+//! it: stereo, a mono file doubled, of more channels the first two. FFmpeg decodes the
+//! same file (`-f f32le`, the same channels taken); the two are aligned (a lag search
+//! around the middle of the file) and compared: length, lag, largest difference, the
+//! signal-to-noise ratio and how many samples are equal bit for bit. Lossless formats
+//! should match exactly; MP3 decoders round differently, so there it is the noise level.
+//!
+//! Then the seeks, done the way the page does them (the bytes from an offset into a new
+//! stream), against the engine's own whole decode: MP3 — the byte for the time at the
+//! file's average bitrate, the end cut by the tag's padding; FLAC — its head, then the
+//! bytes from the last seek point before the time, the samples up to it dropped; WAV —
+//! its head, then the bytes from the very frame. For MP3 the place a seek lands is only
+//! as exact as the bitrate is constant: the line gives how far it is from the time asked.
+//!
+//! cargo run --release -p audiocore --example ffmpeg_compare -- <file>...
+//! (needs `ffmpeg` and `ffprobe` in PATH)
+
+use audiocore::flac::FlacPush;
+use audiocore::mp3::Mp3Stream;
+use audiocore::wav::WavPush;
+use std::process::{Command, ExitCode};
+
+/// The chunk the bytes arrive in (the page downloads in pieces of about this size).
+const CHUNK: usize = 64 * 1024;
+
+enum Dec {
+    Mp3(Box<Mp3Stream>),
+    Flac(FlacPush),
+    Wav(WavPush),
+}
+
+impl Dec {
+    fn push(&mut self, b: &[u8]) {
+        match self {
+            Dec::Mp3(s) => s.push(b),
+            Dec::Flac(s) => s.push(b),
+            Dec::Wav(s) => s.push(b),
+        }
+    }
+    fn finish(&mut self) {
+        match self {
+            Dec::Mp3(s) => s.finish(),
+            Dec::Flac(s) => s.finish(),
+            Dec::Wav(s) => s.finish(),
+        }
+    }
+    /// Stereo frames into `out`, as `mp3_read`/`flac_read` give them; how many samples.
+    fn read(&mut self, out: &mut Vec<f32>) -> usize {
+        let mut buf = [0f32; 4096];
+        match self {
+            Dec::Mp3(s) => {
+                let n = 2 * s.read_stereo(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                n
+            }
+            Dec::Flac(s) => {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                n
+            }
+            Dec::Wav(s) => {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                n
+            }
+        }
+    }
+}
+
+/// Feeds `parts` (byte ranges of the file, in order) in chunks, reading in between.
+fn run(mut d: Dec, parts: &[&[u8]]) -> (Vec<f32>, Dec) {
+    let mut out = Vec::new();
+    for part in parts {
+        for c in part.chunks(CHUNK) {
+            d.push(c);
+            while d.read(&mut out) > 0 {}
+        }
+    }
+    d.finish();
+    while d.read(&mut out) > 0 {}
+    (out, d)
+}
+
+fn kind(path: &str) -> Option<&'static str> {
+    let l = path.to_ascii_lowercase();
+    ["mp3", "flac", "wav"]
+        .into_iter()
+        .find(|k| l.ends_with(&format!(".{k}")))
+}
+
+fn new_dec(kind: &str) -> Dec {
+    match kind {
+        "mp3" => Dec::Mp3(Box::new(Mp3Stream::new())),
+        "flac" => Dec::Flac(FlacPush::new()),
+        _ => Dec::Wav(WavPush::new()),
+    }
+}
+
+/// FFmpeg's decode as the engine's stereo, and the sample rate.
+fn ffmpeg(path: &str) -> Result<(Vec<f32>, u32), String> {
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries"])
+        .args(["stream=channels,sample_rate", "-of", "csv=p=0", path])
+        .output()
+        .map_err(|e| format!("ffprobe: {e}"))?;
+    let text = String::from_utf8_lossy(&probe.stdout);
+    let mut f = text.trim().split(',');
+    let rate: u32 = f
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or("ffprobe: rate")?;
+    let ch: usize = f
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or("ffprobe: channels")?;
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i", path, "-map", "0:a:0", "-f", "f32le"])
+        .args(["-acodec", "pcm_f32le", "-"])
+        .output()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let raw: Vec<f32> = out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let mut st = Vec::with_capacity(raw.len() / ch * 2);
+    for fr in raw.chunks_exact(ch) {
+        st.extend_from_slice(&[fr[0], fr[usize::from(ch > 1)]]);
+    }
+    Ok((st, rate))
+}
+
+/// The lag (frames) of `b` against `a` that fits best in a window around the middle.
+fn lag(a: &[f32], b: &[f32], max: i64) -> i64 {
+    let frames = (a.len().min(b.len()) / 2) as i64;
+    let win = 8192.min(frames / 4);
+    let mid = frames / 2;
+    let mut best = (f64::MAX, 0);
+    for l in -max..=max {
+        let mut e = 0f64;
+        for i in mid..mid + win {
+            let j = i + l;
+            if j < 0 || j >= (b.len() / 2) as i64 {
+                e = f64::MAX;
+                break;
+            }
+            for c in 0..2 {
+                let d = f64::from(a[(2 * i) as usize + c]) - f64::from(b[(2 * j) as usize + c]);
+                e += d * d;
+            }
+        }
+        if e < best.0 {
+            best = (e, l);
+        }
+    }
+    best.1
+}
+
+struct Diff {
+    frames: usize,
+    max: f32,
+    snr: f64,
+    exact: f64,
+}
+
+/// `b` from frame `lag` against `a`, over what both have.
+fn diff(a: &[f32], b: &[f32], lag: i64) -> Diff {
+    let (a, b) = if lag >= 0 {
+        (a, &b[(2 * lag) as usize..])
+    } else {
+        (&a[(-2 * lag) as usize..], b)
+    };
+    let n = a.len().min(b.len());
+    let (mut sig, mut err, mut max, mut same) = (0f64, 0f64, 0f32, 0usize);
+    for (x, y) in a[..n].iter().zip(&b[..n]) {
+        let d = x - y;
+        sig += f64::from(*x) * f64::from(*x);
+        err += f64::from(d) * f64::from(d);
+        max = max.max(d.abs());
+        same += usize::from(x.to_bits() == y.to_bits());
+    }
+    Diff {
+        frames: n / 2,
+        max,
+        snr: if err == 0.0 {
+            f64::INFINITY
+        } else {
+            10.0 * (sig / err).log10()
+        },
+        exact: if n == 0 {
+            0.0
+        } else {
+            same as f64 / n as f64 * 100.0
+        },
+    }
+}
+
+fn db(v: f64) -> String {
+    if v.is_infinite() {
+        "exact".into()
+    } else {
+        format!("{v:.1} dB")
+    }
+}
+
+/// One seek, done as the page does it; the result against the whole decode `full`.
+fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) -> String {
+    let target = (at * f64::from(rate)) as u64;
+    match (kind, whole) {
+        ("mp3", Dec::Mp3(w)) => {
+            let start = w.audio_start().unwrap_or(0) as f64;
+            let frames = w.total_frames().unwrap_or((full.len() / 2) as u64);
+            let size = data.len() as f64;
+            let offset = (start + at / (frames as f64 / f64::from(rate)) * (size - start)) as usize;
+            let mut s = Mp3Stream::new();
+            s.trim_end(w.end_padding());
+            let (out, _) = run(Dec::Mp3(Box::new(s)), &[&data[offset..]]);
+            // the first frames after a cut lack their bit reservoir: compare after them
+            let skip = 4 * 1152 * 2;
+            if out.len() <= skip {
+                return "too short".into();
+            }
+            let tail = &out[skip..];
+            // where it really is: around the time asked
+            let guess = target as i64 + 4 * 1152;
+            let l = lag_at(full, tail, guess, (f64::from(rate) * 2.0) as i64);
+            let d = diff(&full[(2 * l) as usize..], tail, 0);
+            let off_ms = (l - guess) as f64 * 1000.0 / f64::from(rate);
+            let end_ok = full.len() - 2 * l as usize == tail.len();
+            format!(
+                "{at:.0}s: lands {off_ms:+.0} ms, {} , end {}",
+                db(d.snr),
+                if end_ok { "exact" } else { "differs" }
+            )
+        }
+        ("flac", Dec::Flac(w)) => {
+            let start = w.audio_start().unwrap_or(0);
+            let p = w.seek_points().iter().rfind(|(s, _)| *s <= target).copied();
+            let Some((ps, po)) = p else {
+                // no SEEKTABLE: the byte for the time at the average bitrate; the stream
+                // finds the next frame and says where it is
+                let frames = full.len() as f64 / 2.0;
+                let off = start
+                    + (at / (frames / f64::from(rate)) * (data.len() - start) as f64) as usize;
+                let (out, d) = run(Dec::Flac(FlacPush::new()), &[&data[..start], &data[off..]]);
+                let Dec::Flac(d) = d else { unreachable!() };
+                let Some(first) = d.first_sample() else {
+                    return format!("{at:.0}s: no frame found");
+                };
+                let want = &full[2 * first as usize..];
+                let dd = diff(want, &out, 0);
+                let ms = (first as f64 - target as f64) * 1000.0 / f64::from(rate);
+                return format!(
+                    "{at:.0}s (no seek table): lands {ms:+.0} ms, {}, length {}",
+                    db(dd.snr),
+                    if out.len() == want.len() {
+                        "exact"
+                    } else {
+                        "differs"
+                    }
+                );
+            };
+            let mut s = FlacPush::new();
+            s.skip(target - ps);
+            let (out, _) = run(
+                Dec::Flac(s),
+                &[&data[..start], &data[start + po as usize..]],
+            );
+            let want = &full[2 * target as usize..];
+            let d = diff(want, &out, 0);
+            format!(
+                "{at:.0}s: {}, length {}",
+                db(d.snr),
+                if out.len() == want.len() {
+                    "exact"
+                } else {
+                    "differs"
+                }
+            )
+        }
+        ("wav", Dec::Wav(w)) => {
+            let Some(info) = w.info() else {
+                return "no head".into();
+            };
+            let off = info.start + target as usize * info.block as usize;
+            let (out, _) = run(
+                Dec::Wav(WavPush::starting_at(target)),
+                &[&data[..info.start], &data[off..]],
+            );
+            let want = &full[2 * target as usize..];
+            let d = diff(want, &out, 0);
+            format!(
+                "{at:.0}s: {}, length {}",
+                db(d.snr),
+                if out.len() == want.len() {
+                    "exact"
+                } else {
+                    "differs"
+                }
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// The frame of `full` where `part` starts, searched within `range` frames of `guess`.
+fn lag_at(full: &[f32], part: &[f32], guess: i64, range: i64) -> i64 {
+    let win = 4096usize.min(part.len() / 2);
+    let mut best = (f64::MAX, guess);
+    let frames = (full.len() / 2) as i64;
+    for f in (guess - range).max(0)..=(guess + range).min(frames - win as i64) {
+        let mut e = 0f64;
+        for i in 0..win {
+            for c in 0..2 {
+                let d = f64::from(full[2 * (f as usize + i) + c]) - f64::from(part[2 * i + c]);
+                e += d * d;
+            }
+            if e >= best.0 {
+                break;
+            }
+        }
+        if e < best.0 {
+            best = (e, f);
+        }
+    }
+    best.1
+}
+
+fn main() -> ExitCode {
+    let files: Vec<String> = std::env::args().skip(1).collect();
+    if files.is_empty() {
+        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav>...");
+        return ExitCode::FAILURE;
+    }
+    let mut bad = 0;
+    for path in &files {
+        let Some(kind) = kind(path) else { continue };
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(e) => {
+                println!("{name}: {e}");
+                bad += 1;
+                continue;
+            }
+        };
+        let (ours, dec) = run(new_dec(kind), &[&data]);
+        let (theirs, rate) = match ffmpeg(path) {
+            Ok(v) => v,
+            Err(e) => {
+                println!("{name}: {e}");
+                bad += 1;
+                continue;
+            }
+        };
+        let l = lag(&theirs, &ours, 3000);
+        let d = diff(&theirs, &ours, l);
+        let (lo, lt) = (ours.len() / 2, theirs.len() / 2);
+        let lossless = kind != "mp3";
+        let ok = if lossless {
+            d.snr.is_infinite() && l == 0 && lo == lt
+        } else {
+            d.snr > 90.0 && l == 0 && lo == lt
+        };
+        bad += usize::from(!ok);
+        let secs = lo as f64 / f64::from(rate);
+        let seeks: Vec<String> = [0.25, 0.5, 0.8]
+            .iter()
+            .map(|f| seek(kind, &data, &ours, &dec, rate, (secs * f).floor()))
+            .collect();
+        println!(
+            "{} {name} [{kind} {rate} Hz {secs:.1}s] length {lo} vs {lt} ({:+}), lag {l}, \
+             max {:.2e}, {}, bit-exact {:.2}% ({} frames) | seeks: {}",
+            if ok { "ok  " } else { "DIFF" },
+            lo as i64 - lt as i64,
+            d.max,
+            db(d.snr),
+            d.exact,
+            d.frames,
+            seeks.join("; ")
+        );
+    }
+    println!("{} files, {bad} differ", files.len());
+    if bad == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

@@ -28,6 +28,7 @@ pub mod psg;
 pub mod pt1;
 pub mod pt2;
 pub mod pt3;
+pub mod resample;
 pub mod rows;
 pub mod saa;
 pub mod sf2;

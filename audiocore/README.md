@@ -206,6 +206,21 @@ The worklet takes them after every `mod_read`, so their time is known to a rende
 quantum (128 frames); the page applies them the output latency later, in time with what
 is heard. A seek drops the events not taken yet.
 
+A stream at another rate than the output (`resample::Resampler`) is converted once, by a
+windowed-sinc filter (Kaiser, polyphase): flat to 90% of the lower Nyquist frequency
+(19.8 kHz at 44.1 kHz), everything from the Nyquist frequency on down by about 120 dB.
+Output frame `n` is the input at `n * in_rate / out_rate`, and `N` input frames give
+`ceil(N * out_rate / in_rate)`: a track keeps its length and its place.
+
+| Function | |
+|----------|-|
+| `rs_new(in_rate, out_rate) -> r` | a converter (stereo) |
+| `rs_need(r, frames) -> n` | input frames still to push before `frames` output frames can be read |
+| `rs_push(r, frames)` | pushes the first `frames` frames of the output buffer (what a stream's read just gave) |
+| `rs_finish(r)` | the stream has no more frames |
+| `rs_read(r, frames) -> n` | up to `frames` converted frames into the output buffer |
+| `rs_ended(r)`, `rs_free(r)` | everything read; let go of it |
+
 ## Tests
 
 ```sh
@@ -247,6 +262,19 @@ sample, the same wave (a correlation of about 0.9). TFC too (`cargo run --releas
 to 1%, the loudness over time with a correlation of 0.99, the wave 0.95. E-Tracker the
 same way (`--example saa_render -- a.saa a.wav`): the length to the frame, the notes'
 pitches, the loudness over time 0.96 (the noise is random).
+
+MP3, FLAC and WAV are checked against FFmpeg, file by file, the way the player reads them
+(chunks, stereo) and seeks (the bytes from an offset into a new stream):
+
+```sh
+cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav
+```
+
+Each line gives the length against FFmpeg's, the lag, the largest difference, the
+signal-to-noise ratio and the share of samples equal bit for bit, then three seeks against
+the whole decode: where each lands and whether the samples and the end are the same. FLAC
+and WAV (8 to 32 bits, float, mono, 5.1) are the same bit for bit, MP3 (MPEG-1, -2, -2.5,
+CBR and VBR) the same length with a difference at the level of rounding (above 120 dB).
 
 ## Versions
 

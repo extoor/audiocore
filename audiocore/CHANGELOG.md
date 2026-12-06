@@ -6,6 +6,24 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.9.0
+
+- Sample-rate conversion (`resample::Resampler`, exported as `rs_new`, `rs_need`,
+  `rs_push`, `rs_finish`, `rs_read`, `rs_ended`, `rs_free`): a windowed-sinc filter
+  (Kaiser, polyphase, 512 phases interpolated), flat to 90% of the lower Nyquist
+  frequency, about 120 dB down from it on; a track keeps its length to the frame. Measured:
+  tones up to 19 kHz come out with an error 110–134 dB below them, a 30 kHz tone from
+  96 kHz to 44.1 kHz at −148 dBFS.
+- A mono MP3 is no longer read as stereo pairs on its first read: before any frame was
+  decoded the format was not known, so `mp3_read` took the first quantum (about 6 ms) as
+  interleaved stereo — a click at the start of every mono track and a shift of 128
+  samples. `Mp3Stream::read_stereo` finds the format first (`probe`) and always gives
+  stereo; `mp3_read` reads through it.
+- Checked against FFmpeg (`examples/ffmpeg_compare.rs`): WAV (8, 16, 24, 32 bits, float 32
+  and 64, mono, 5.1, 96 kHz) and FLAC (16 and 24 bits, mono, 48 kHz) the same bit for bit,
+  seeks in WAV exact to the sample; MP3 (MPEG-1, -2 and -2.5, CBR and VBR, mono) the same
+  length to the sample, the difference at the level of rounding (SNR above 120 dB).
+
 ## 0.8.0
 
 - E-Tracker music of the SAM Coupé (`etracker::EtrackerStream`, compiled modules,

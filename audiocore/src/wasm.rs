@@ -13,6 +13,7 @@ use crate::etracker::{self, EtrackerStream};
 use crate::flac::{FlacPush, FlacStream};
 use crate::midi::MidiStream;
 use crate::mp3::Mp3Stream;
+use crate::resample::Resampler;
 use crate::sf2::{Layout, Pdta};
 use crate::tfc::TfcStream;
 
@@ -209,7 +210,8 @@ struct State {
     fonts: Vec<Font>,
     input: Vec<u8>,
     output: Vec<f32>,
-    scratch: Vec<f32>,
+    // sample-rate converters of the streams not at the output's rate (see `rs_new`)
+    resamplers: Vec<Option<Resampler>>,
     // tracker views: a module's patterns, its events (see `mod_patterns`, `mod_events`)
     bytes: Vec<u8>,
     words: Vec<u32>,
@@ -227,7 +229,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     fonts: Vec::new(),
     input: Vec::new(),
     output: Vec::new(),
-    scratch: Vec::new(),
+    resamplers: Vec::new(),
     bytes: Vec::new(),
     words: Vec::new(),
 });
@@ -305,33 +307,103 @@ pub extern "C" fn output_buffer(frames: u32) -> *mut f32 {
     })
 }
 
+/// A sample-rate converter from `in_rate` to `out_rate` (stereo); returns its handle.
+/// A stream at another rate than the output plays through one: push what the stream
+/// gives, read what the output takes.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_new(in_rate: u32, out_rate: u32) -> u32 {
+    with(|st| {
+        let r = Some(Resampler::new(in_rate, out_rate));
+        match st.resamplers.iter().position(Option::is_none) {
+            Some(i) => {
+                st.resamplers[i] = r;
+                i as u32
+            }
+            None => {
+                st.resamplers.push(r);
+                (st.resamplers.len() - 1) as u32
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_free(h: u32) {
+    with(|st| {
+        if let Some(slot) = st.resamplers.get_mut(h as usize) {
+            *slot = None;
+        }
+    });
+}
+
+fn resampler<R>(h: u32, default: R, f: impl FnOnce(&mut Resampler) -> R) -> R {
+    with(|st| match st.resamplers.get_mut(h as usize) {
+        Some(Some(r)) => f(r),
+        _ => default,
+    })
+}
+
+/// Input frames converter `h` still needs before it can give `frames` more.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_need(h: u32, frames: u32) -> u32 {
+    resampler(h, 0, |r| r.need(frames as usize) as u32)
+}
+
+/// Pushes the first `frames` stereo frames of the output buffer (what a stream's read
+/// just gave) into converter `h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_push(h: u32, frames: u32) {
+    with(|st| {
+        let State {
+            resamplers, output, ..
+        } = st;
+        if let Some(Some(r)) = resamplers.get_mut(h as usize) {
+            r.push(&output[..(frames as usize * 2).min(output.len())]);
+        }
+    });
+}
+
+/// The stream has no more frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_finish(h: u32) {
+    resampler(h, (), Resampler::finish);
+}
+
+/// Reads up to `frames` converted stereo frames into the output buffer (sized by
+/// `output_buffer` first); returns how many.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_read(h: u32, frames: u32) -> u32 {
+    with(|st| {
+        let State {
+            resamplers, output, ..
+        } = st;
+        let Some(Some(r)) = resamplers.get_mut(h as usize) else {
+            return 0;
+        };
+        let frames = (frames as usize).min(output.len() / 2);
+        r.read(&mut output[..frames * 2]) as u32
+    })
+}
+
+/// 1 once converter `h` is finished and everything has been read.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_ended(h: u32) -> u32 {
+    resampler(h, 1, |r| u32::from(r.ended()))
+}
+
 /// Reads up to `frames` stereo frames of stream `h` into the output buffer (sized by
 /// `output_buffer` first); returns how many were written.
 #[unsafe(no_mangle)]
 pub extern "C" fn mp3_read(h: u32, frames: u32) -> u32 {
     with(|st| {
         let State {
-            streams,
-            output,
-            scratch,
-            ..
+            streams, output, ..
         } = st;
         let Some(Some(s)) = streams.get_mut(h as usize) else {
             return 0;
         };
         let frames = (frames as usize).min(output.len() / 2);
-        match s.format() {
-            Some((1, _)) => {
-                scratch.resize(frames, 0.0);
-                let n = s.read(scratch);
-                for (i, &v) in scratch[..n].iter().enumerate() {
-                    output[2 * i] = v;
-                    output[2 * i + 1] = v;
-                }
-                n as u32
-            }
-            _ => (s.read(&mut output[..frames * 2]) / 2) as u32,
-        }
+        s.read_stereo(&mut output[..frames * 2]) as u32
     })
 }
 

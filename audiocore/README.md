@@ -32,6 +32,14 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
 - **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
   PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
   file in memory. A seek needs no index: the head, then the bytes from the frame.
+- **DSD** (DSF and DSDIFF, `.dsf`, `.dff`; DST-compressed DSDIFF is not played), streaming
+  the same way (`dsd_new`, then `flac_*`; `dsd::DsdPush`), any DSD rate (DSD64 to DSD512,
+  the 48 kHz family too). The bits become PCM at 88.2 kHz (96 kHz) by our own linear-phase
+  filters: eight bits to a sample by tables (a byte and eight taps give one sum, looked
+  up), then halvings by half-band filters, 120 dB each; flat to 40 kHz, nothing folds into
+  that band; full-scale DSD is 1.0. The worklet then converts to the device's rate. A
+  seek: the head, then the bytes from a seek unit a little before the time; the filters'
+  warm-up is dropped, the samples are those of the decode from the start, bit for bit.
 - **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
   1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
   by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
@@ -115,6 +123,15 @@ WAV (`wav::WavPush`) plays through the same `flac_*` functions (no seek points, 
 |----------|-|
 | `wav_new(first) -> h` | a WAV stream; after a seek, `first` is the frame the bytes after its head start at |
 | `wav_block(h)` | bytes per frame (0 until the head is read): a frame's byte is `flac_audio_start` plus its number times this |
+
+DSD (`dsd::DsdPush`) plays through the same `flac_*` functions too (no seek points, no skip:
+the stream drops the frames itself):
+
+| Function | |
+|----------|-|
+| `dsd_new(first, skip) -> h` | a DSD stream; after a seek, `first` is the frame of the seek unit the bytes after its head start at, `skip` the frames dropped from there (at least `dsd_warmup`) |
+| `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them |
+| `dsd_warmup(h) -> f64` | the frames a seek drops at least (the filters' reach) |
 
 VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
 start:
@@ -236,6 +253,7 @@ AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audioc
 AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore --test ay matches_psg -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
+AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
@@ -252,6 +270,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   `cargo run --release -p audiocore --example ay_regs -- a.stp` prints ours).
 - `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
   way (the head, then the bytes from a frame) gives the same samples.
+- `dsd`: every frame comes out, the length is the one the head gives; seeks the player's
+  way (the head, then the bytes from a seek unit, the warm-up dropped) give the same
+  samples, bit for bit.
 - `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
   same way (`a.raw`: 16-bit stereo at the chip's rate, left then right; one register
   write a chip sample, a command at the chip's exact time).
@@ -275,6 +296,24 @@ signal-to-noise ratio and the share of samples equal bit for bit, then three see
 the whole decode: where each lands and whether the samples and the end are the same. FLAC
 and WAV (8 to 32 bits, float, mono, 5.1) are the same bit for bit, MP3 (MPEG-1, -2, -2.5,
 CBR and VBR) the same length with a difference at the level of rounding (above 120 dB).
+
+DSD is checked against an exact reference and against FFmpeg (the decoder of VLC, mpv,
+Kodi) and the mpv player. Test files are made from any music by our own fifth-order
+sigma-delta modulator (`examples/dsd_encode.rs`; PCM at the DSD rate from FFmpeg):
+
+```sh
+ffmpeg -i music.flac -t 20 -af aresample=2822400:resampler=soxr,volume=-6dB -f f32le -ac 2 - \
+  | cargo run --release -p audiocore --example dsd_encode -- 2822400 a.dsf
+cargo run --release -p audiocore --example dsd_compare -- a.dsf b.dff
+```
+
+The reference filters the bits themselves in f64 (140 dB) straight to 44.1 kHz; each
+decoder is brought there by the engine's converter, so only the decoders' own work in
+the audio band differs. Measured (music, 20 s): ours against the reference 122 dB
+(DSD64), 123 dB (DSD128), 124 dB (DSD256, DSD512), 122 dB (DSD64 of the 48 kHz family); FFmpeg and mpv 107–110 dB (their 96-tap filter droops
+a little: −0.00025 dB at 15 kHz), the same gain; ours against FFmpeg 107–110 dB. The
+length is the same to the frame. Decoding speed (native, one core): DSD64 36 times real
+time, DSD128 25.
 
 ## Versions
 

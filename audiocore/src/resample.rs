@@ -20,7 +20,7 @@ const PASS: f64 = 0.90;
 const STOP: f64 = 1.0;
 
 /// Zeroth-order modified Bessel function of the first kind (its series).
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let (mut sum, mut term, q) = (1.0, 1.0, x * x / 4.0);
     for k in 1..64 {
         term *= q / (k * k) as f64;

@@ -31,6 +31,15 @@
 - **WAV**, потоково так же (`wav_new`, дальше `flac_*`; `wav::WavPush`): целочисленный
   PCM от 8 до 32 бит, float 32 и 64 бита, в том числе в расширенном заголовке; файл
   целиком в памяти не держится. Перемотке индекс не нужен: заголовок, потом байты с кадра.
+- **DSD** (DSF и DSDIFF, `.dsf`, `.dff`; DSDIFF, сжатый DST, не играет), потоково так же
+  (`dsd_new`, дальше `flac_*`; `dsd::DsdPush`), любая частота DSD (от DSD64 до DSD512,
+  семейство 48 кГц тоже). Биты становятся PCM на 88,2 кГц (96 кГц) нашими линейно-фазовыми
+  фильтрами: восемь бит в сэмпл по таблицам (байт и восемь отводов дают одну сумму, она
+  берётся из таблицы), дальше деление пополам полуполосными фильтрами, по 120 дБ; ровно
+  до 40 кГц, в эту полосу ничего не заворачивается; DSD на полную шкалу — 1,0. Дальше
+  worklet переводит на частоту устройства. Перемотка: заголовок, потом байты с единицы
+  перемотки чуть раньше времени; разгон фильтров отбрасывается, сэмплы — те же, что при
+  декодировании с начала, бит в бит.
 - **MIDI** (`mod_*` и `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI File 0 и 1
   читаются здесь (карта темпа, перемотка применяет контроллеры и программы), звучат на
   SoundFont через rustysynth. Из SoundFont'а — только нужное нотам: `midi_need` просит
@@ -113,6 +122,15 @@ WAV (`wav::WavPush`) играет через те же функции `flac_*` (
 |---------|-|
 | `wav_new(first) -> h` | поток WAV; после перемотки `first` — кадр, с которого идут байты после заголовка |
 | `wav_block(h)` | байт на кадр (0, пока заголовок не прочитан): байт кадра — `flac_audio_start` плюс его номер, умноженный на это |
+
+DSD (`dsd::DsdPush`) тоже играет через функции `flac_*` (без точек перемотки и пропуска:
+поток отбрасывает кадры сам):
+
+| Функция | |
+|---------|-|
+| `dsd_new(first, skip) -> h` | поток DSD; после перемотки `first` — кадр единицы перемотки, с которой идут байты после заголовка, `skip` — сколько кадров отбросить оттуда (не меньше `dsd_warmup`) |
+| `dsd_granule(h) -> f64` | кадров в единице перемотки (0, пока заголовок не прочитан); `wav_block` даёт её байты: единица `k` начинается с `flac_audio_start` плюс `k` таких |
+| `dsd_warmup(h) -> f64` | сколько кадров перемотка отбрасывает минимум (досягаемость фильтров) |
 
 VGM (`vgm::VgmPush`) — тоже, на частоте чипа (`flac_sample_rate`), всегда с начала файла:
 
@@ -232,6 +250,7 @@ AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audioc
 AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore --test ay matches_psg -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
+AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
@@ -249,6 +268,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   ay_regs -- a.stp`).
 - `wav`: кусками по 64 КБ выходят все кадры данных; перемотка так, как её делает плеер
   (заголовок, потом байты с кадра), даёт те же сэмплы.
+- `dsd`: выходят все кадры, длина — та, что в заголовке; перемотка так, как её делает
+  плеер (заголовок, потом байты с единицы перемотки, разгон отброшен), даёт те же сэмплы,
+  бит в бит.
 - `matches_ymfm_bit_for_bit`: сэмплы чипа на VGM против C++ ymfm, которым управляют так же
   (`a.raw`: 16 бит стерео на частоте чипа, левый, потом правый; одна запись в регистр
   на сэмпл чипа, команда — в точное время чипа).
@@ -271,6 +293,24 @@ cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav
 каждая попадает и совпадают ли сэмплы и конец. FLAC и WAV (от 8 до 32 бит, float, моно,
 5.1) совпадают побитово, MP3 (MPEG-1, -2, -2.5, CBR и VBR) — той же длины, с разницей на
 уровне округления (больше 120 дБ).
+
+DSD сверен с точным эталоном, а также с FFmpeg (декодер VLC, mpv, Kodi) и плеером mpv.
+Тестовые файлы делаются из любой музыки нашим сигма-дельта-модулятором пятого порядка
+(`examples/dsd_encode.rs`; PCM на частоте DSD — от FFmpeg):
+
+```sh
+ffmpeg -i music.flac -t 20 -af aresample=2822400:resampler=soxr,volume=-6dB -f f32le -ac 2 - \
+  | cargo run --release -p audiocore --example dsd_encode -- 2822400 a.dsf
+cargo run --release -p audiocore --example dsd_compare -- a.dsf b.dff
+```
+
+Эталон фильтрует сами биты в f64 (140 дБ) сразу до 44,1 кГц; каждый декодер приводится
+туда преобразователем движка, так что отличается только собственная работа декодеров в
+звуковой полосе. Замерено (музыка, 20 с): наш против эталона 122 дБ (DSD64), 123 дБ
+(DSD128), 124 дБ (DSD256, DSD512), 122 дБ (DSD64 семейства 48 кГц); FFmpeg и mpv — 107–110 дБ (их фильтр на 96 отводов немного заваливает:
+−0,00025 дБ на 15 кГц), громкость та же; наш против FFmpeg — 107–110 дБ. Длина совпадает
+до кадра. Скорость декодирования (нативно, одно ядро): DSD64 — в 36 раз быстрее реального
+времени, DSD128 — в 25.
 
 ## Версии
 

@@ -9,6 +9,7 @@
 #![allow(unsafe_code)]
 
 use crate::ay::{AyStream, Chip, Format, Machine, Stereo};
+use crate::dsd::DsdPush;
 use crate::etracker::{self, EtrackerStream};
 use crate::flac::{FlacPush, FlacStream};
 use crate::midi::MidiStream;
@@ -23,11 +24,12 @@ use crate::tracker::TrackerStream;
 use crate::vgm::VgmPush;
 use crate::wav::WavPush;
 
-/// A stream fed as it downloads, besides MP3: FLAC, WAV or VGM. The `flac_*` functions
-/// serve all three (`flac_new`, `wav_new` or `vgm_new` makes one).
+/// A stream fed as it downloads, besides MP3: FLAC, WAV, DSD or VGM. The `flac_*`
+/// functions serve them all (`flac_new`, `wav_new`, `dsd_new` or `vgm_new` makes one).
 enum Push {
     Flac(FlacPush),
     Wav(WavPush),
+    Dsd(Box<DsdPush>),
     Vgm(Box<VgmPush>),
 }
 
@@ -36,6 +38,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.push(bytes),
             Self::Wav(s) => s.push(bytes),
+            Self::Dsd(s) => s.push(bytes),
             Self::Vgm(s) => s.push(bytes),
         }
     }
@@ -43,6 +46,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.finish(),
             Self::Wav(s) => s.finish(),
+            Self::Dsd(s) => s.finish(),
             Self::Vgm(s) => s.finish(),
         }
     }
@@ -50,6 +54,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.read(dst),
             Self::Wav(s) => s.read(dst),
+            Self::Dsd(s) => s.read(dst),
             Self::Vgm(s) => s.read(dst),
         }
     }
@@ -57,6 +62,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.ended(),
             Self::Wav(s) => s.ended(),
+            Self::Dsd(s) => s.ended(),
             Self::Vgm(s) => s.ended(),
         }
     }
@@ -64,6 +70,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.pending_bytes(),
             Self::Wav(s) => s.pending_bytes(),
+            Self::Dsd(s) => s.pending_bytes(),
             Self::Vgm(s) => s.pending_bytes(),
         }
     }
@@ -71,6 +78,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.info().map_or(0, |i| i.rate),
             Self::Wav(s) => s.info().map_or(0, |i| i.rate),
+            Self::Dsd(s) => s.info().map_or(0, |i| i.rate()),
             Self::Vgm(s) => s.rate(),
         }
     }
@@ -78,6 +86,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.bitrate(),
             Self::Wav(s) => s.bitrate(),
+            Self::Dsd(s) => s.info().map_or(0, |i| i.bitrate()),
             Self::Vgm(s) => s.bitrate(),
         }
     }
@@ -86,6 +95,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.info().map_or(0, |i| i.samples),
             Self::Wav(s) => s.info().map_or(0, |i| i.samples),
+            Self::Dsd(s) => s.info().map_or(0, |i| i.frames()),
             Self::Vgm(s) => s.samples(),
         }
     }
@@ -94,6 +104,7 @@ impl Push {
         match self {
             Self::Flac(s) => s.audio_start(),
             Self::Wav(s) => s.info().map(|i| i.start),
+            Self::Dsd(s) => s.info().map(|i| i.start),
             Self::Vgm(s) => s.audio_start(),
         }
     }
@@ -101,13 +112,14 @@ impl Push {
         match self {
             Self::Flac(s) => s.first_sample(),
             Self::Wav(s) => s.first_sample(),
+            Self::Dsd(s) => s.first_sample(),
             Self::Vgm(s) => s.first_sample(),
         }
     }
     fn seek_points(&self) -> &[(u64, u64)] {
         match self {
             Self::Flac(s) => s.seek_points(),
-            Self::Wav(_) | Self::Vgm(_) => &[],
+            Self::Wav(_) | Self::Dsd(_) | Self::Vgm(_) => &[],
         }
     }
 }
@@ -834,7 +846,40 @@ pub extern "C" fn wav_new(first: f64) -> u32 {
     new_push(Push::Wav(WavPush::starting_at(first.max(0.0) as u64)))
 }
 
-/// A WAV stream's bytes per frame (0 until its head is read; FLAC: 0).
+/// A DSD stream (DSF or DSDIFF), played with the `flac_*` functions: its bytes come
+/// with `flac_push`, from the file's start, or (after a seek) its head and then the bytes
+/// from the seek unit that holds frame `first` (see `dsd_granule`); the first `skip`
+/// frames decoded are dropped (at least `dsd_warmup`: the filters' reach).
+#[unsafe(no_mangle)]
+pub extern "C" fn dsd_new(first: f64, skip: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // frame numbers
+    new_push(Push::Dsd(Box::new(DsdPush::starting_at(
+        first.max(0.0) as u64,
+        skip.max(0.0) as u64,
+    ))))
+}
+
+/// A DSD stream's frames in a seek unit (0 until its head is read, or no seeking; other
+/// streams: 0); `wav_block` gives its bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn dsd_granule(h: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // frames
+    flac(h, 0.0, |s| match s {
+        Push::Dsd(d) => d.info().map_or(0.0, |i| i.granule() as f64),
+        _ => 0.0,
+    })
+}
+
+/// The frames a seek of a DSD stream drops at least (0 until its head is read).
+#[unsafe(no_mangle)]
+pub extern "C" fn dsd_warmup(h: u32) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // frames
+    flac(h, 0.0, |s| match s {
+        Push::Dsd(d) => d.info().map_or(0.0, |i| i.warmup() as f64),
+        _ => 0.0,
+    })
+}
+
 /// A VGM stream (OPL chips) the `flac_*` functions play, at the chip's rate; from
 /// `seconds` (a seek: the bytes still come from the file's start, the commands before
 /// the time run without sound; `flac_first_sample` says where it landed).
@@ -843,10 +888,15 @@ pub extern "C" fn vgm_new(seconds: f64) -> u32 {
     new_push(Push::Vgm(Box::new(VgmPush::new(seconds))))
 }
 
+/// A WAV stream's bytes per frame, a DSD stream's per seek unit (0 until its head is
+/// read; FLAC, VGM: 0).
 #[unsafe(no_mangle)]
 pub extern "C" fn wav_block(h: u32) -> u32 {
     flac(h, 0, |s| match s {
         Push::Wav(w) => w.info().map_or(0, |i| i.block),
+        Push::Dsd(d) => d
+            .info()
+            .map_or(0, |i| u32::try_from(i.granule_bytes()).unwrap_or(0)),
         Push::Flac(_) | Push::Vgm(_) => 0,
     })
 }

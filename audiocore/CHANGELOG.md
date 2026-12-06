@@ -6,6 +6,27 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.10.0
+
+- DSD (`dsd::DsdPush`, exported as `dsd_new`, `dsd_granule`, `dsd_warmup`, played with the
+  `flac_*` functions): DSF and DSDIFF (`.dsf`, `.dff`; DST-compressed DSDIFF is not
+  played), any DSD rate (DSD64 to DSD512, the 48 kHz family too), decoded as the bytes
+  download, never the whole file in memory. The bits become PCM at 88.2 kHz (96 kHz) by
+  our own linear-phase filters: eight bits to a sample by byte tables, then half-band
+  halvings, 120 dB each, flat to 40 kHz with nothing folded into that band; full-scale
+  DSD is 1.0; the output frame `n` is the sound at bit `n * D`, the length `ceil(N / D)`.
+  A seek: the head, then the bytes from a seek unit (DSF: a group of blocks, DSDIFF: a
+  frame) a little before the time; the filters' warm-up is dropped and the samples are
+  those of the decode from the start, bit for bit. `wav_block` gives a DSD stream's bytes
+  per seek unit.
+- Checked (`examples/dsd_compare.rs`, files made by `examples/dsd_encode.rs`, a
+  fifth-order sigma-delta modulator, from music): against an exact reference (the bits
+  filtered in f64 straight to 44.1 kHz, 140 dB) 122–124 dB at DSD64, DSD128, DSD256,
+  DSD512 and DSD64 of the 48 kHz family; FFmpeg and the mpv player 107–110 dB against
+  the same reference, the same gain; ours against FFmpeg 107–110 dB; the length the
+  same to the frame. Speed in WebAssembly (V8): DSD64 48 times real time, DSD128 30,
+  DSD256 16, DSD512 9. The module grew by 16 KB (7 KB gzipped).
+
 ## 0.9.0
 
 - Sample-rate conversion (`resample::Resampler`, exported as `rs_new`, `rs_need`,

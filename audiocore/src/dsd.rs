@@ -1,0 +1,1068 @@
+//! DSD (Direct Stream Digital, 1-bit audio): DSF (`.dsf`, Sony) and DSDIFF (`.dff`,
+//! Philips; uncompressed only, DST is not played), decoded as the bytes download (the
+//! player's WAV way). Any DSD rate (DSD64, 2.8224 MHz, and its multiples; the 48 kHz
+//! family too); stereo out: mono doubled, more channels than two give their first two.
+//!
+//! The bits become PCM at 88.2 kHz (96 kHz for the 48 kHz family) in steps, all
+//! linear-phase FIR filters (Kaiser windows, 120 dB):
+//!
+//! 1. eight bits to one sample (÷8), by tables: a byte of a channel and eight taps of the
+//!    filter give one sum, looked up (`TABLE` entries for each group of eight taps);
+//! 2. halving (÷2) as often as needed, half-band filters (every other tap is zero).
+//!
+//! The band up to `PASS` of the output rate (40 kHz at 88.2 kHz) stays flat, and nothing
+//! folds back into it; the noise DSD shapes above it is taken out by the worklet's
+//! sample-rate conversion to the device's rate. A full-scale DSD signal (all bits one)
+//! is 1.0. The filters are centred: output frame `n` is the sound at bit `n * D` (`D` the
+//! whole decimation), the first frame at the stream's start, and a stream of `N` bits per
+//! channel gives `ceil(N / D)` frames.
+//!
+//! Seeking needs no index: the page sends the head, then the bytes from a seek unit (DSF:
+//! a group of blocks, DFF: any frame) a little before the time, and says which frame they
+//! start at and how many frames to drop (at least `Info::warmup`: the filters' reach), so
+//! what comes out is the same, bit for bit, as reading from the start.
+
+use crate::resample::bessel_i0;
+
+/// The stream's format and the samples' place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Info {
+    /// DSDIFF (bytes interleaved by channel), else DSF (blocks of `block` bytes a channel).
+    pub dff: bool,
+    /// Bits per second of a channel.
+    pub dsd_rate: u32,
+    pub channels: u32,
+    /// The first bit in time is a byte's lowest (DSF of 1 bit per sample).
+    pub lsb_first: bool,
+    /// Bits per channel in the whole stream.
+    pub samples: u64,
+    /// Where the samples start in the file.
+    pub start: usize,
+    /// DSF: bytes per channel in a block; DFF: those of one output frame (a seek unit).
+    pub block: u32,
+}
+
+/// Up to this output rate the halving stops (88.2 or 96 kHz).
+const MAX_RATE: u32 = 100_000;
+/// The flat band and the band kept clean of aliases, fractions of the output rate: up to
+/// `PASS` flat, from `1 - PASS` on stopped (what lies between folds into itself, above
+/// `PASS`, and the sample-rate conversion after takes it out).
+const PASS: f64 = 0.4535;
+/// The stopbands' attenuation, dB.
+const ATTENUATION: f64 = 120.0;
+/// Entries of a byte table: 256 bytes, and 256 for "no signal" (before the start, after
+/// the end: the filters run on into silence there, not into a DSD pattern).
+const TABLE: usize = 257;
+const SILENT: u16 = 256;
+
+impl Info {
+    /// Halvings after the first step (÷8).
+    fn halvings(&self) -> u32 {
+        let mut r = self.dsd_rate / 8;
+        let mut s = 0;
+        while r > MAX_RATE && r.is_multiple_of(2) {
+            r /= 2;
+            s += 1;
+        }
+        s
+    }
+
+    /// Bits per channel to one output frame.
+    pub fn decimation(&self) -> u32 {
+        8 << self.halvings()
+    }
+
+    /// The output rate.
+    pub fn rate(&self) -> u32 {
+        self.dsd_rate / self.decimation()
+    }
+
+    /// Output frames in the whole stream.
+    pub fn frames(&self) -> u64 {
+        self.samples.div_ceil(u64::from(self.decimation()))
+    }
+
+    /// Bytes of a channel in one output frame.
+    fn frame_bytes(&self) -> u64 {
+        u64::from(self.decimation() / 8)
+    }
+
+    /// Output frames a seek unit holds (a seek lands on a multiple; 0: no seeking).
+    pub fn granule(&self) -> u64 {
+        let bytes = u64::from(self.block);
+        if bytes % self.frame_bytes() == 0 {
+            bytes / self.frame_bytes()
+        } else {
+            0
+        }
+    }
+
+    /// Bytes of the file in a seek unit, all channels.
+    pub fn granule_bytes(&self) -> u64 {
+        u64::from(self.block) * u64::from(self.channels)
+    }
+
+    /// Frames after a seek's start the filters still reach before it: to be dropped.
+    pub fn warmup(&self) -> u64 {
+        let d = f64::from(self.decimation());
+        let (_, m) = first_step(self);
+        // the first step's half length, then each halving's, in bits
+        let mut bits = (4 * m) as f64;
+        let mut r = f64::from(self.dsd_rate / 8);
+        for _ in 0..self.halvings() {
+            bits += half_band(r, PASS * f64::from(self.rate())).len() as f64
+                * 2.0
+                * f64::from(self.dsd_rate)
+                / r;
+            r /= 2.0;
+        }
+        (bits / d).ceil() as u64 + 2
+    }
+
+    /// The bitrate, kbit/s.
+    pub fn bitrate(&self) -> u32 {
+        u32::try_from(u64::from(self.dsd_rate) * u64::from(self.channels) / 1000)
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Bytes of a channel in the whole stream.
+    fn channel_bytes(&self) -> u64 {
+        self.samples.div_ceil(8)
+    }
+}
+
+/// The head as far as the bytes go.
+enum Head {
+    Done(Info),
+    More,
+    NotDsd,
+}
+
+fn u32le(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn u64le(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]))
+}
+
+fn u64be(b: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]))
+}
+
+/// A DSD rate this engine plays: of at least 1 MHz, a multiple of 8, and halving down to
+/// `MAX_RATE` or below (else the filters would have no transition band left).
+fn rate_ok(rate: u32) -> bool {
+    if rate < 1_000_000 || !rate.is_multiple_of(8) {
+        return false;
+    }
+    let mut r = rate / 8;
+    while r > MAX_RATE && r.is_multiple_of(2) {
+        r /= 2;
+    }
+    r <= MAX_RATE
+}
+
+/// The largest DSF block a channel this engine takes (the format's is 4096 bytes).
+const MAX_BLOCK: u32 = 1 << 16;
+
+/// DSF: the `DSD ` chunk, `fmt `, then `data` (little-endian, sizes of 8 bytes).
+fn dsf(bytes: &[u8]) -> Head {
+    let Some(dsd) = bytes.get(..28) else {
+        return Head::More;
+    };
+    let mut at = usize::try_from(u64le(dsd, 4)).unwrap_or(usize::MAX);
+    let mut fmt = None;
+    loop {
+        let Some(chunk) = bytes.get(at..at.saturating_add(12)) else {
+            return Head::More;
+        };
+        let len = usize::try_from(u64le(chunk, 4)).unwrap_or(usize::MAX);
+        if len < 12 {
+            return Head::NotDsd;
+        }
+        match &chunk[..4] {
+            b"fmt " => {
+                let Some(f) = bytes.get(at..at.saturating_add(52)) else {
+                    return Head::More;
+                };
+                // version 1, format 0 (DSD raw), channels, rate, bits per sample, sample
+                // count, block size per channel
+                let (format, channels, rate, bits) =
+                    (u32le(f, 16), u32le(f, 24), u32le(f, 28), u32le(f, 32));
+                let (samples, block) = (u64le(f, 36), u32le(f, 44));
+                if format != 0
+                    || !(1..=8).contains(&channels)
+                    || !rate_ok(rate)
+                    || !(bits == 1 || bits == 8)
+                    || block == 0
+                    || block > MAX_BLOCK
+                {
+                    return Head::NotDsd;
+                }
+                fmt = Some((channels, rate, bits == 1, samples, block));
+            }
+            b"data" => {
+                let Some((channels, dsd_rate, lsb_first, samples, block)) = fmt else {
+                    return Head::NotDsd;
+                };
+                return Head::Done(Info {
+                    dff: false,
+                    dsd_rate,
+                    channels,
+                    lsb_first,
+                    samples,
+                    start: at + 12,
+                    block,
+                });
+            }
+            _ => {}
+        }
+        at = at.saturating_add(len);
+    }
+}
+
+/// DSDIFF: `FRM8` of form `DSD `: `FVER`, `PROP` (`SND `: `FS  `, `CHNL`, `CMPR`), then
+/// the samples in `DSD ` (big-endian, sizes of 8 bytes, bodies padded to an even length).
+fn dff(bytes: &[u8]) -> Head {
+    let Some(form) = bytes.get(..16) else {
+        return Head::More;
+    };
+    if &form[12..16] != b"DSD " {
+        return Head::NotDsd;
+    }
+    let (mut rate, mut channels, mut dsd) = (0u32, 0u32, true);
+    let mut at = 16usize;
+    loop {
+        let Some(chunk) = bytes.get(at..at + 12) else {
+            return Head::More;
+        };
+        let len = usize::try_from(u64be(chunk, 4)).unwrap_or(usize::MAX);
+        let body = at + 12;
+        match &chunk[..4] {
+            b"PROP" => {
+                let Some(prop) = bytes.get(body..body.saturating_add(len)) else {
+                    return Head::More;
+                };
+                if prop.get(..4) != Some(b"SND ") {
+                    return Head::NotDsd;
+                }
+                let mut p = 4;
+                while let Some(sub) = prop.get(p..p + 12) {
+                    let l = usize::try_from(u64be(sub, 4)).unwrap_or(usize::MAX);
+                    let Some(b) = prop.get(p + 12..(p + 12).saturating_add(l)) else {
+                        break;
+                    };
+                    match &sub[..4] {
+                        b"FS  " if b.len() >= 4 => {
+                            rate = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                        }
+                        b"CHNL" if b.len() >= 2 => {
+                            channels = u32::from(b[0]) << 8 | u32::from(b[1])
+                        }
+                        b"CMPR" if b.len() >= 4 => dsd = &b[..4] == b"DSD ",
+                        _ => {}
+                    }
+                    p += 12 + l + (l & 1);
+                }
+            }
+            b"DSD " => {
+                if !dsd || !rate_ok(rate) || !(1..=8).contains(&channels) {
+                    return Head::NotDsd;
+                }
+                let mut info = Info {
+                    dff: true,
+                    dsd_rate: rate,
+                    channels,
+                    lsb_first: false,
+                    samples: (len / channels as usize) as u64 * 8,
+                    start: body,
+                    block: 1,
+                };
+                // a seek unit: one output frame
+                info.block = info.decimation() / 8;
+                return Head::Done(info);
+            }
+            // compressed (DST): not played
+            b"DST " => return Head::NotDsd,
+            _ => {}
+        }
+        at = body.saturating_add(len).saturating_add(len & 1);
+    }
+}
+
+fn head(bytes: &[u8]) -> Head {
+    let n = bytes.len().min(4);
+    match &bytes[..n] {
+        b"DSD " => dsf(bytes),
+        b"FRM8" => dff(bytes),
+        b if b"DSD "[..n] == *b || b"FRM8"[..n] == *b => Head::More,
+        _ => Head::NotDsd,
+    }
+}
+
+/// The head of a DSF or DFF file from its first bytes: `None` if they are not DSD (one
+/// this engine plays) or don't reach the samples.
+pub fn parse(bytes: &[u8]) -> Option<Info> {
+    match head(bytes) {
+        Head::Done(info) => Some(info),
+        _ => None,
+    }
+}
+
+// --- the filters -----------------------------------------------------------------------
+
+/// Kaiser's estimate of the length for a transition band `width` (cycles per sample).
+fn kaiser_length(width: f64) -> usize {
+    ((ATTENUATION - 7.95) / (14.36 * width)).ceil() as usize
+}
+
+fn kaiser(u: f64) -> f64 {
+    let beta = 0.1102 * (ATTENUATION - 8.7);
+    if u.abs() >= 1.0 {
+        0.0
+    } else {
+        bessel_i0(beta * (1.0 - u * u).sqrt()) / bessel_i0(beta)
+    }
+}
+
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-12 {
+        1.0
+    } else {
+        (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+    }
+}
+
+/// The first step's taps (`8 * m`, symmetric) and `m`, the bytes it spans: flat to
+/// `PASS` of the output rate, stopped around every multiple of the step's own output rate
+/// as far as anything there would fold into the band below `1 - PASS`.
+fn first_step(info: &Info) -> (Vec<f64>, usize) {
+    let f = f64::from(info.dsd_rate);
+    let out = f64::from(info.rate());
+    let (pass, stop) = (PASS * out, f / 8.0 - (1.0 - PASS) * out);
+    let n = kaiser_length((stop - pass) / f);
+    // an even number of bytes: centred between two of them
+    let m = n.div_ceil(16) * 2;
+    let len = 8 * m;
+    let fc = (pass + stop) / 2.0 / f;
+    let half = len as f64 / 2.0;
+    let mut taps: Vec<f64> = (0..len)
+        .map(|i| {
+            let t = i as f64 + 0.5 - half;
+            2.0 * fc * sinc(2.0 * fc * t) * kaiser(t / half)
+        })
+        .collect();
+    let sum: f64 = taps.iter().sum();
+    taps.iter_mut().for_each(|t| *t /= sum);
+    (taps, m)
+}
+
+/// A half-band filter at input rate `r` (the output at `r / 2`), the band up to `pass` kept: the taps at the odd
+/// distances 1, 3, 5, … from the centre (the even ones are zero, the centre is 1/2).
+fn half_band(r: f64, pass: f64) -> Vec<f64> {
+    // flat to `pass` (that of the output rate at the end), stopped from `r / 2 - pass`:
+    // nothing folds into the band kept
+    let k = (kaiser_length((r / 2.0 - 2.0 * pass) / r) / 2) | 1;
+    let reach = k as f64 + 1.0;
+    let mut taps: Vec<f64> = (1..=k)
+        .step_by(2)
+        .map(|o| {
+            let t = o as f64;
+            0.5 * sinc(t / 2.0) * kaiser(t / reach)
+        })
+        .collect();
+    // the sum of all taps is 1: a constant passes unchanged
+    let sum: f64 = 0.5 + 2.0 * taps.iter().sum::<f64>();
+    let scale = 0.5 / (sum - 0.5);
+    taps.iter_mut().for_each(|t| *t *= scale);
+    taps
+}
+
+/// One halving: stereo frames in, every other one out, filtered.
+struct Halving {
+    /// Taps at odd distances (see `half_band`), as f32.
+    taps: Vec<f32>,
+    /// The largest distance (odd).
+    k: usize,
+    /// Interleaved stereo input; `buf[0]` is input frame `base` (negative: the silence
+    /// before the stream).
+    buf: Vec<f32>,
+    base: i64,
+    /// Input frames pushed, output frames made.
+    fed: u64,
+    made: u64,
+    finished: bool,
+}
+
+impl Halving {
+    fn new(r: f64, pass: f64) -> Self {
+        let taps: Vec<f32> = half_band(r, pass).iter().map(|&t| t as f32).collect();
+        let k = 2 * taps.len() - 1;
+        Self {
+            taps,
+            k,
+            buf: vec![0.0; 2 * k],
+            base: -(k as i64),
+            fed: 0,
+            made: 0,
+            finished: false,
+        }
+    }
+
+    fn push(&mut self, input: &[f32]) {
+        self.buf.extend_from_slice(input);
+        self.fed += (input.len() / 2) as u64;
+    }
+
+    /// The silence after the stream, so its last frames come out.
+    fn finish(&mut self) {
+        if !self.finished {
+            self.buf.resize(self.buf.len() + 2 * self.k, 0.0);
+            self.finished = true;
+        }
+    }
+
+    /// The output frames the input now allows, onto `out`.
+    fn run(&mut self, out: &mut Vec<f32>) {
+        let have = self.base + (self.buf.len() / 2) as i64;
+        let k = self.k as i64;
+        loop {
+            // output j is centred on input 2j and reaches k either way
+            let c = 2 * self.made as i64;
+            if c + k >= have || (self.finished && self.made >= self.fed.div_ceil(2)) {
+                break;
+            }
+            let at = (c - self.base) as usize;
+            let (mut l, mut r) = (0.5 * self.buf[2 * at], 0.5 * self.buf[2 * at + 1]);
+            for (i, &t) in self.taps.iter().enumerate() {
+                let o = 2 * i + 1;
+                let (a, b) = (2 * (at - o), 2 * (at + o));
+                l += t * (self.buf[a] + self.buf[b]);
+                r += t * (self.buf[a + 1] + self.buf[b + 1]);
+            }
+            out.push(l);
+            out.push(r);
+            self.made += 1;
+        }
+        // let go of the input no output reaches any more
+        let drop = (2 * self.made as i64 - k - self.base).max(0) as usize;
+        if drop > 4096 {
+            self.buf.drain(..2 * drop);
+            self.base += drop as i64;
+        }
+    }
+}
+
+/// The whole chain, both channels: bytes in (first bit in time the highest), frames out.
+struct Decimator {
+    /// `m` tables of `TABLE` sums, one for each byte the first step spans.
+    tables: Vec<f32>,
+    m: usize,
+    /// The bytes of both channels (`SILENT`: no signal); `bytes[0]` is byte `base`.
+    bytes: Vec<[u16; 2]>,
+    base: i64,
+    fed: u64,
+    made: u64,
+    finished: bool,
+    halvings: Vec<Halving>,
+}
+
+impl Decimator {
+    fn new(info: &Info) -> Self {
+        let (taps, m) = first_step(info);
+        let mut tables = vec![0f32; m * TABLE];
+        for (g, t) in tables.as_chunks_mut::<TABLE>().0.iter_mut().enumerate() {
+            let taps = &taps[8 * g..8 * g + 8];
+            for (b, v) in t.iter_mut().take(256).enumerate() {
+                let s: f64 = taps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &c)| if b & (0x80 >> i) != 0 { c } else { -c })
+                    .sum();
+                *v = s as f32;
+            }
+        }
+        let h = m / 2;
+        let mut r = f64::from(info.dsd_rate / 8);
+        let halvings = (0..info.halvings())
+            .map(|_| {
+                let s = Halving::new(r, PASS * f64::from(info.rate()));
+                r /= 2.0;
+                s
+            })
+            .collect();
+        Self {
+            tables,
+            m,
+            bytes: vec![[SILENT; 2]; h],
+            base: -(h as i64),
+            fed: 0,
+            made: 0,
+            finished: false,
+            halvings,
+        }
+    }
+
+    fn push(&mut self, l: u8, r: u8) {
+        self.bytes.push([u16::from(l), u16::from(r)]);
+        self.fed += 1;
+    }
+
+    fn finish(&mut self) {
+        if !self.finished {
+            let h = self.m / 2;
+            self.bytes.resize(self.bytes.len() + h, [SILENT; 2]);
+            self.finished = true;
+        }
+    }
+
+    /// Everything the bytes so far allow, through all the steps, onto `out`.
+    fn run(&mut self, out: &mut Vec<f32>) {
+        let mut a = Vec::new();
+        let h = self.m as i64 / 2;
+        let have = self.base + self.bytes.len() as i64;
+        loop {
+            // output k spans bytes k - h .. k + h
+            let k = self.made as i64;
+            if k + h > have || (self.finished && self.made >= self.fed) {
+                break;
+            }
+            let at = (k - h - self.base) as usize;
+            let (mut l, mut r) = (0f32, 0f32);
+            for (t, b) in self
+                .tables
+                .as_chunks::<TABLE>()
+                .0
+                .iter()
+                .zip(&self.bytes[at..at + self.m])
+            {
+                l += t[usize::from(b[0])];
+                r += t[usize::from(b[1])];
+            }
+            a.push(l);
+            a.push(r);
+            self.made += 1;
+        }
+        let drop = (self.made as i64 - h - self.base).max(0) as usize;
+        if drop > 8192 {
+            self.bytes.drain(..drop);
+            self.base += drop as i64;
+        }
+        let mut b = Vec::new();
+        for s in &mut self.halvings {
+            s.push(&a);
+            if self.finished {
+                s.finish();
+            }
+            b.clear();
+            s.run(&mut b);
+            std::mem::swap(&mut a, &mut b);
+        }
+        out.extend_from_slice(&a);
+    }
+}
+
+/// A byte with its bits in the other order.
+const fn reversed() -> [u8; 256] {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = (i as u8).reverse_bits();
+        i += 1;
+    }
+    t
+}
+const REVERSED: [u8; 256] = reversed();
+
+/// Bytes of a channel decoded at once at most (a bound on the work of one read).
+const STEP: u64 = 16 * 1024;
+
+/// A DSF or DFF file as it downloads: bytes pushed as they come, PCM read out. From the
+/// file's start, or (after a seek) its head and then the bytes from a seek unit.
+#[derive(Default)]
+pub struct DsdPush {
+    buf: Vec<u8>,
+    /// Where the samples not decoded yet start in `buf` (once the head is read).
+    pos: usize,
+    finished: bool,
+    info: Option<Info>,
+    dec: Option<Decimator>,
+    /// The frame the bytes after the head start at (0, or where a seek landed), and the
+    /// frames still to drop before the first one given.
+    first: u64,
+    skip: u64,
+    /// The frames dropped in all (`skip` at the start).
+    skipped: u64,
+    /// Bytes of a channel decoded, from `first`; frames given (after the skip).
+    fed: u64,
+    /// Frames decoded and not read yet (interleaved), from `out_at`.
+    out: Vec<f32>,
+    out_at: usize,
+    done: bool,
+    ended: bool,
+}
+
+impl DsdPush {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bytes after the head start at frame `first` (a multiple of `Info::granule`),
+    /// and the first `skip` frames decoded are dropped (a seek: at least `Info::warmup`).
+    pub fn starting_at(first: u64, skip: u64) -> Self {
+        Self {
+            first,
+            skip,
+            skipped: skip,
+            ..Self::default()
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The whole file (or the rest after a seek) is in.
+    pub fn finish(&mut self) {
+        self.finished = true;
+    }
+
+    pub fn info(&self) -> Option<Info> {
+        self.info
+    }
+
+    /// The frame the samples given start at: where a seek landed (`first` and the skip);
+    /// `None` until the head is read.
+    pub fn first_sample(&self) -> Option<u64> {
+        self.info.map(|_| self.first + self.skipped)
+    }
+
+    /// Bytes pushed and not decoded yet.
+    pub fn pending_bytes(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Decodes what the bytes allow (at most `STEP` bytes a channel); false: nothing more.
+    fn decode(&mut self) -> bool {
+        let info = match self.info {
+            Some(i) => i,
+            None => match head(&self.buf) {
+                Head::Done(i) => {
+                    self.info = Some(i);
+                    self.pos = i.start;
+                    self.dec = Some(Decimator::new(&i));
+                    i
+                }
+                Head::More if !self.finished => return false,
+                _ => {
+                    self.done = true;
+                    return false;
+                }
+            },
+        };
+        let Some(dec) = self.dec.as_mut() else {
+            return false;
+        };
+        if self.done {
+            return false;
+        }
+        let ch = info.channels as usize;
+        let second = usize::from(ch > 1);
+        // bytes of a channel still to come
+        let left = info
+            .channel_bytes()
+            .saturating_sub(self.first.saturating_mul(info.frame_bytes()) + self.fed);
+        let rev = |b: u8| {
+            if info.lsb_first {
+                REVERSED[usize::from(b)]
+            } else {
+                b
+            }
+        };
+        let data = &self.buf[self.pos..];
+        let mut took = 0u64;
+        if info.dff {
+            let n = ((data.len() / ch) as u64).min(left).min(STEP);
+            for f in data.chunks_exact(ch).take(n as usize) {
+                dec.push(f[0], f[second]);
+            }
+            took = n;
+            self.pos += n as usize * ch;
+        } else {
+            // whole groups of blocks (a channel's block after the other's); the last
+            // group's padding is not sound
+            let block = info.block as usize;
+            let group = block * ch;
+            while took < STEP && left > took {
+                let rest = &self.buf[self.pos..];
+                if rest.len() < group && !self.finished {
+                    break;
+                }
+                // a cut file: what both channels have of the last group
+                let n = if rest.len() >= group {
+                    block
+                } else {
+                    rest.len().saturating_sub(second * block).min(block)
+                };
+                let n = n.min(usize::try_from(left - took).unwrap_or(usize::MAX));
+                if n == 0 {
+                    break;
+                }
+                for i in 0..n {
+                    dec.push(rev(rest[i]), rev(rest[second * block + i]));
+                }
+                took += n as u64;
+                self.pos += group.min(rest.len());
+            }
+        }
+        self.fed += took;
+        let all_in = left == took || (self.finished && took == 0);
+        if all_in {
+            dec.finish();
+            self.done = true;
+        }
+        let before = self.out.len();
+        dec.run(&mut self.out);
+        // let go of what is decoded, now and then
+        if self.pos > 1 << 20 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        took > 0 || self.out.len() > before || all_in
+    }
+
+    /// Moves up to `dst.len()` interleaved stereo samples into `dst`; returns how many.
+    /// Fewer than asked: waiting for bytes, or the end (`ended`).
+    pub fn read(&mut self, dst: &mut [f32]) -> usize {
+        let want = dst.len() / 2 * 2;
+        let mut n = 0;
+        while n < want {
+            let have = self.out.len() - self.out_at;
+            if have == 0 {
+                if self.out_at > 0 {
+                    self.out.clear();
+                    self.out_at = 0;
+                }
+                if !self.decode() {
+                    break;
+                }
+                continue;
+            }
+            // the frames a seek drops
+            if self.skip > 0 {
+                let d = (have / 2).min(usize::try_from(self.skip).unwrap_or(usize::MAX));
+                self.out_at += 2 * d;
+                self.skip -= d as u64;
+                continue;
+            }
+            let k = have.min(want - n);
+            dst[n..n + k].copy_from_slice(&self.out[self.out_at..self.out_at + k]);
+            self.out_at += k;
+            n += k;
+        }
+        if self.done && self.out.len() == self.out_at {
+            self.ended = true;
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    /// A sine of `freq` at `amp` as DSD bits (one bool per bit), by a second-order
+    /// sigma-delta modulator (error feedback, noise shaped by (1 - 1/z)^2).
+    pub(crate) fn modulate(freq: f64, amp: f64, rate: u32, bits: usize, phase: f64) -> Vec<bool> {
+        let (mut e1, mut e2) = (0f64, 0f64);
+        (0..bits)
+            .map(|i| {
+                let x = amp * (2.0 * PI * freq * i as f64 / f64::from(rate) + phase).sin();
+                let v = x + 2.0 * e1 - e2;
+                let y = if v >= 0.0 { 1.0 } else { -1.0 };
+                e2 = e1;
+                e1 = v - y;
+                y > 0.0
+            })
+            .collect()
+    }
+
+    /// Bits to bytes, the first bit the highest (or the lowest).
+    fn pack(bits: &[bool], lsb: bool) -> Vec<u8> {
+        bits.chunks(8)
+            .map(|c| {
+                c.iter().enumerate().fold(0u8, |b, (i, &v)| {
+                    let at = if lsb { i } else { 7 - i };
+                    b | (u8::from(v) << at)
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn dsf_file(channels: &[Vec<bool>], rate: u32) -> Vec<u8> {
+        let bits = channels[0].len();
+        let block = 4096usize;
+        let bytes: Vec<Vec<u8>> = channels.iter().map(|c| pack(c, true)).collect();
+        let groups = bytes[0].len().div_ceil(block);
+        let mut data = Vec::new();
+        for g in 0..groups {
+            for c in &bytes {
+                let mut b = c[g * block..c.len().min((g + 1) * block)].to_vec();
+                b.resize(block, 0);
+                data.extend_from_slice(&b);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"DSD ");
+        out.extend_from_slice(&28u64.to_le_bytes());
+        out.extend_from_slice(&((92 + data.len()) as u64).to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&52u64.to_le_bytes());
+        for v in [1u32, 0, 2, channels.len() as u32, rate, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&(bits as u64).to_le_bytes());
+        out.extend_from_slice(&(block as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&((12 + data.len()) as u64).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    pub(crate) fn dff_file(channels: &[Vec<bool>], rate: u32) -> Vec<u8> {
+        let bytes: Vec<Vec<u8>> = channels.iter().map(|c| pack(c, false)).collect();
+        let mut data = Vec::new();
+        for i in 0..bytes[0].len() {
+            for c in &bytes {
+                data.push(c[i]);
+            }
+        }
+        let chunk = |id: &[u8], body: &[u8]| {
+            let mut c = id.to_vec();
+            c.extend_from_slice(&(body.len() as u64).to_be_bytes());
+            c.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                c.push(0);
+            }
+            c
+        };
+        let mut prop = b"SND ".to_vec();
+        prop.extend(chunk(b"FS  ", &rate.to_be_bytes()));
+        let mut chnl = (channels.len() as u16).to_be_bytes().to_vec();
+        for i in 0..channels.len() {
+            chnl.extend_from_slice(if i == 0 { b"SLFT" } else { b"SRGT" });
+        }
+        prop.extend(chunk(b"CHNL", &chnl));
+        prop.extend(chunk(b"CMPR", b"DSD \x0enot compressed\0"));
+        let mut form = b"DSD ".to_vec();
+        form.extend(chunk(b"FVER", &0x0105_0000u32.to_be_bytes()));
+        form.extend(chunk(b"PROP", &prop));
+        form.extend(chunk(b"COMT", &[0, 0]));
+        form.extend(chunk(b"DSD ", &data));
+        form.extend(chunk(b"DIIN", &chunk(b"DITI", b"\0\0\0\x05title")));
+        chunk(b"FRM8", &form)
+    }
+
+    pub(crate) fn play(s: &mut DsdPush, file: &[u8], chunk: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut buf = vec![0f32; 1000];
+        for part in file.chunks(chunk) {
+            s.push(part);
+            loop {
+                let n = s.read(&mut buf);
+                out.extend_from_slice(&buf[..n]);
+                if n < buf.len() {
+                    break;
+                }
+            }
+        }
+        s.finish();
+        loop {
+            let n = s.read(&mut buf);
+            out.extend_from_slice(&buf[..n]);
+            if n == 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The level of `freq` in `x` (one channel of interleaved stereo), and the error left
+    /// after it (a least-squares fit of a sine and cosine), away from the ends.
+    fn fit(x: &[f32], ch: usize, freq: f64, rate: f64) -> (f64, f64) {
+        let n = x.len() / 2;
+        let part = n / 8..n * 7 / 8;
+        let (mut ss, mut cc, mut sc, mut xs, mut xc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for i in part.clone() {
+            let w = 2.0 * PI * freq * i as f64 / rate;
+            let (s, c, v) = (w.sin(), w.cos(), f64::from(x[2 * i + ch]));
+            ss += s * s;
+            cc += c * c;
+            sc += s * c;
+            xs += v * s;
+            xc += v * c;
+        }
+        let det = ss * cc - sc * sc;
+        let (a, b) = ((xs * cc - xc * sc) / det, (xc * ss - xs * sc) / det);
+        let mut err = 0.0;
+        for i in part.clone() {
+            let w = 2.0 * PI * freq * i as f64 / rate;
+            let d = f64::from(x[2 * i + ch]) - a * w.sin() - b * w.cos();
+            err += d * d;
+        }
+        ((a * a + b * b).sqrt(), (err / part.len() as f64).sqrt())
+    }
+
+    const DSD64: u32 = 2_822_400;
+
+    #[test]
+    fn rates_and_lengths() {
+        for (rate, out, d) in [
+            (DSD64, 88_200, 32),
+            (2 * DSD64, 88_200, 64),
+            (8 * DSD64, 88_200, 256),
+            (3_072_000, 96_000, 32),
+        ] {
+            let info = Info {
+                dff: true,
+                dsd_rate: rate,
+                channels: 2,
+                lsb_first: false,
+                samples: 1000,
+                start: 0,
+                block: 4096,
+            };
+            assert_eq!((info.rate(), info.decimation()), (out, d), "{rate}");
+            assert_eq!(info.frames(), 1000u64.div_ceil(u64::from(d)));
+            assert!(
+                info.warmup() > 10 && info.warmup() < 200,
+                "{}",
+                info.warmup()
+            );
+        }
+    }
+
+    #[test]
+    fn a_sine_comes_out_clean_from_dsf_and_dff() {
+        let bits = DSD64 as usize / 4;
+        let l = modulate(1000.0, 0.5, DSD64, bits, 0.0);
+        let r = modulate(5000.0, 0.25, DSD64, bits, 1.0);
+        let dsf = dsf_file(&[l.clone(), r.clone()], DSD64);
+        let dff = dff_file(&[l, r], DSD64);
+        let mut a = DsdPush::new();
+        let out = play(&mut a, &dsf, 7777);
+        assert!(a.ended());
+        assert_eq!(out.len() / 2, bits.div_ceil(32));
+        let mut b = DsdPush::new();
+        let out2 = play(&mut b, &dff, 65_536);
+        assert!(b.ended());
+        assert_eq!(out, out2, "DSF and DFF of the same bits");
+        let (al, el) = fit(&out, 0, 1000.0, 88_200.0);
+        let (ar, er) = fit(&out, 1, 5000.0, 88_200.0);
+        let (dl, dr) = (20.0 * (el / al).log10(), 20.0 * (er / ar).log10());
+        eprintln!("1 kHz {al:.5} ({dl:.1} dB), 5 kHz {ar:.5} ({dr:.1} dB)");
+        assert!((al - 0.5).abs() < 1e-3 && (ar - 0.25).abs() < 1e-3);
+        // what is left is the modulator's own noise (second order) up to 44.1 kHz
+        assert!(dl < -50.0 && dr < -50.0);
+    }
+
+    #[test]
+    fn mono_is_doubled_and_chunks_do_not_matter() {
+        let bits = 40_000;
+        let m = modulate(3000.0, 0.4, 2 * DSD64, bits, 0.0);
+        let file = dsf_file(&[m], 2 * DSD64);
+        let whole = play(&mut DsdPush::new(), &file, file.len());
+        for chunk in [1, 13, 4096] {
+            assert_eq!(
+                play(&mut DsdPush::new(), &file, chunk),
+                whole,
+                "chunk {chunk}"
+            );
+        }
+        assert!(whole.chunks(2).all(|f| f[0] == f[1]));
+        assert_eq!(whole.len() / 2, bits.div_ceil(64));
+    }
+
+    /// A seek the player's way: the head, then the bytes from a seek unit before the
+    /// time, the warm-up dropped: the same samples as from the start.
+    #[test]
+    fn a_seek_is_exact() {
+        let bits = DSD64 as usize / 2;
+        let l = modulate(440.0, 0.5, DSD64, bits, 0.0);
+        let r = modulate(7000.0, 0.3, DSD64, bits, 2.0);
+        for file in [
+            dsf_file(&[l.clone(), r.clone()], DSD64),
+            dff_file(&[l.clone(), r.clone()], DSD64),
+        ] {
+            let info = parse(&file).unwrap();
+            let all = play(&mut DsdPush::new(), &file, 65_536);
+            let g = info.granule();
+            for target in [info.warmup(), 5000, 12_345, info.frames() - 3] {
+                let first = (target - info.warmup()) / g * g;
+                let mut s = DsdPush::starting_at(first, target - first);
+                s.push(&file[..info.start]);
+                let from = info.start + (first / g * info.granule_bytes()) as usize;
+                let rest = play(&mut s, &file[from..], 50_000);
+                assert_eq!(s.first_sample(), Some(target));
+                assert_eq!(
+                    rest,
+                    all[2 * target as usize..],
+                    "dff {}: from frame {target}",
+                    info.dff
+                );
+            }
+        }
+    }
+
+    /// Damaged heads (random bytes in the first hundred): no panic, whatever comes out.
+    #[test]
+    fn damaged_heads_do_not_panic() {
+        let bits = modulate(1000.0, 0.5, DSD64, 20_000, 0.0);
+        let files = [
+            dsf_file(&[bits.clone(), bits.clone()], DSD64),
+            dff_file(&[bits.clone(), bits], DSD64),
+        ];
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..3000 {
+            let mut f = files[round % 2].clone();
+            for _ in 0..1 + next() % 4 {
+                let at = (next() % 120) as usize;
+                f[at] = next() as u8;
+            }
+            let mut s = DsdPush::new();
+            let out = play(&mut s, &f, 1 + (next() % 5000) as usize);
+            assert!(s.ended(), "round {round}");
+            assert!(out.iter().all(|v| v.is_finite()), "round {round}");
+        }
+    }
+
+    #[test]
+    fn not_dsd() {
+        let mut s = DsdPush::new();
+        s.push(b"RIFF....WAVEfmt whatever");
+        assert_eq!(s.read(&mut [0.0; 8]), 0);
+        assert!(s.ended());
+        // rates whose filters would have no room: odd above 100 kHz after the first step
+        assert!(parse(&dff_file(&[vec![true; 64]], 1_000_008)).is_none());
+        assert!(parse(&dsf_file(&[vec![true; 64]], 2 * 100_001 * 8 + 16)).is_some());
+        // DST-compressed DSDIFF
+        let mut f = dff_file(&[vec![true; 64]], DSD64);
+        let at = f.windows(4).position(|w| w == b"CMPR").unwrap();
+        f[at + 12..at + 16].copy_from_slice(b"DST ");
+        assert!(parse(&f).is_none());
+    }
+}

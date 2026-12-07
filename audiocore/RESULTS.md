@@ -1,0 +1,187 @@
+# audiocore: test results
+
+**English** | [Українська](RESULTS.uk.md) | [Русский](RESULTS.ru.md)
+
+How the engine's formats compare with reference decoders and players, file by file where
+there are files. A record of measurements, not a specification: each section says when it
+was run, against which version, and how to run it again (the commands are in
+[README.md](README.md#tests)). The real files are not in the repository.
+
+A full run of every format by one command is still to come (the roadmap's last engine
+item); until then each format's section is filled by its own tools.
+
+## Summary
+
+| Format | Reference | Result | Seeks | Speed (wasm) | Version, date |
+|---|---|---|---|---|---|
+| AAC-LC (ADTS, MP4) | FFmpeg | 136.8–138.0 dB, lag 0; MP4 length = the edit's | MP4: to the sample, bit for bit; ADTS: ±1 s | 225–1070× | 0.12.0, 06.12.2026 |
+| HE-AAC (SBR) | FFmpeg | 127.9–129.7 dB, the same length | MP4: to the sample, bit for bit but for SBR's noise; ADTS: ±0.1 s | 105–115× | 0.12.0, 06.12.2026 |
+| HE-AAC v2 (parametric stereo) | FFmpeg | 131.6–132.5 dB, lag 0, the same length; phases (IPD/OPD), 20 and 34 bands | as HE-AAC | 128–209× | 0.12.0, 06.12.2026 |
+| Ogg Vorbis | FFmpeg, libvorbis | 131 dB (FFmpeg and mpv against libvorbis 136 dB) | to the sample, bit for bit | 112–255× | 0.11.0, 06.12.2026 |
+| DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
+| FLAC | FFmpeg | bit for bit | to the sample | — | — |
+| WAV (8–32 bits, float) | FFmpeg | bit for bit | to the frame | — | — |
+| MP3 | FFmpeg; `nanomp3::decode_all` | above 120 dB, the same length; bit for bit with `decode_all` | by the bitrate, end by the LAME tag | — | — |
+| VGM (OPL, OPL2, OPL3) | C++ ymfm; a reference render | ymfm bit for bit; render: the same level, wave correlation ~0.9 | from the start, silent | — | — |
+| TFC (2 × YM2203) | a reference render | length to the frame, level 1%, loudness 0.99, wave 0.95 | from the start, silent | — | — |
+| E-Tracker (SAA1099) | a reference render | length to the frame, the pitches, loudness 0.96 | from the start, silent | — | — |
+| MIDI (SoundFont) | FluidSynth, the same SoundFont | loudness 0.98–0.99, octaves ~1 dB | the controllers, no notes | — | — |
+| AY: STP, PT2, PT1, ST3, SQT, ASC | register dumps of a reference player | every file of the library matches | to a frame | — | — |
+| AY: PT3 | the same | 447 of 452 files match | to a frame | — | — |
+| AY: STC | the same | 145 of 146 files match | to a frame | — | — |
+| AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
+
+A dash: not measured or not recorded; to be filled by the full run.
+
+## AAC (0.12.0, 06.12.2026)
+
+The engine's own AAC decoder (`src/aac.rs`, `src/mp4.rs`; SBR `src/sbr.rs`, parametric
+stereo `src/ps.rs`) against FFmpeg 7's native AAC decoder, by `cargo run --release -p
+audiocore --example ffmpeg_compare -- <file>`: the file in 64 KB chunks, stereo (mono
+doubled, of more channels the front pair), aligned by a lag search, then three seeks
+against the engine's own whole decode.
+
+Files: music encoded by FFmpeg's AAC encoder (30 s unless said; `tools` with intensity
+and M/S stereo forced, `s96pns` with noise substitution, `fast` with `moov` before the
+samples, the rest with `moov` after them), and the AAC conformance streams of the FFmpeg
+test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`, `sbr_edit_end`; `cm48.aac` and
+`ps04.aac` are ADTS copies of `al_sbr_cm_48_2` and `al_sbr_ps_04_new`).
+
+| File | Kind | Ours vs FFmpeg | Length (ours / FFmpeg / the file's) | Seeks |
+|---|---|---|---|---|
+| s64.m4a | 64 kbit/s, 44.1 kHz | 137.5 dB, lag 0 | 1323000 / 1323008 / 1323000 | +0 ms, bit for bit |
+| s128.m4a | 128 kbit/s | 137.4 dB | 1323000 / 1323008 / 1323000 | +0 ms, bit for bit |
+| s256.m4a | 256 kbit/s | 137.2 dB | 1323000 / 1323008 / 1323000 | +0 ms, bit for bit |
+| fast.m4a | `moov` first | 137.4 dB | 1323000 / 1323008 / 1323000 | +0 ms, bit for bit |
+| tools.m4a | IS and M/S | 137.4 dB | 1323000 / 1323008 / 1323000 | +0 ms, bit for bit |
+| s96pns.m4a | PNS | 137.4 dB | 1323000 / 1323008 / 1323000 | +0 ms, another noise (23 dB) |
+| mono.m4a | mono, 22.05 kHz, 10 s | 137.2 dB | 220500 / 221184 / 220500 | +0 ms, bit for bit |
+| r22.m4a | 22.05 kHz | 137.4 dB | 661500 / 661504 / 661500 | +0 ms, bit for bit |
+| r48.m4a | 48 kHz | 137.6 dB | 1440000 / 1440768 / 1440000 | +0 ms, bit for bit |
+| s51.m4a | 5.1, 48 kHz, 10 s | 137.5 dB | 480000 / 480256 / 480000 | +0 ms, bit for bit |
+| short.m4a | 0.3 s | 137.4 dB | 13230 / 13312 / 13230 | +0 ms, bit for bit |
+| s128.aac | ADTS | 137.4 dB | 1324032 / 1324032 | +47…59 ms, bit for bit from there |
+| al04_44.mp4 | conformance | 137.0 dB | 363520 / 363520 / 363520 | +0 ms, bit for bit |
+| al05_44.mp4 | conformance | 137.2 dB | 327680 / 327680 / 327680 | +0 ms, bit for bit |
+| al06_44.mp4 | conformance | 137.2 dB | 363520 / 363520 / 363520 | +0 ms, bit for bit |
+| al17_44.mp4 | two SCE, PCE | 137.2 dB | 330752 / 330752 / 330752 | +0 ms, bit for bit |
+| al18_44.mp4 | mono, PNS, 65 s | 136.8 dB | 2880512 / 2880512 / 2880512 | +0 ms, another noise |
+| al22_chCfg0PCE_44.mp4 | channels by PCE | 137.5 dB | 53248 / 53248 / 53248 | +0 ms, bit for bit |
+| foo.aac | ADTS | 137.6 dB | 87040 / 87040 | +0…45 ms |
+| id3v2.aac | ADTS, ID3v2, VBR | 138.0 dB | 239616 / 239616 | +24 ms … −997 ms |
+| ct_faac-adts.aac | ADTS, FIL first | 137.7 dB at lag 1024 | 881664 / 880640 | −302 … −734 ms |
+| aac-sce-in-stereo.mp4 | SCE in a stereo stream, PNS | — (FFmpeg: left only, ours both) | 220500 / 221184 / 220500 | +0 ms, another noise (85 dB) |
+| al07_96.mp4 | CCE, 96 kHz | 36.3 dB: coupling is not done | 798720 / 798720 / 798720 | +0 ms, bit for bit |
+| al15_44.mp4 | CCE | 2.8 dB: coupling is not done | 133120 / 133120 / 133120 | +0 ms |
+| al04sf_48.mp4 | 960-sample frames | not played | — | — |
+| am00_88.mp4 | AAC Main | not played | — | — |
+| al_sbr_cm_48_2.mp4 | HE-AAC (SBR), stereo, 48 kHz | 127.9 dB, lag 0 | 1544192 / 1544192 / 1544192 | +0 ms, bit for bit; at 25 s another noise (28.7 dB) |
+| cm48.aac | the same as ADTS | 127.9 dB | 1544192 / 1544192 | +43…64 ms, bit for bit from there; at 25 s another noise |
+| sbr_edit_end.mp4 | HE-AAC, an edit list, 1.1 s | 129.7 dB at lag −128 | 50634 / 51200 / 50634 | +0 ms, bit for bit |
+| al_sbr_ps_04_new.mp4 | HE-AAC v2, 20 bands, IPD/OPD | 132.5 dB, lag 0 | 217088 / 217088 / 217088 | +0 ms, bit for bit |
+| ps04.aac | the same as ADTS | 132.5 dB | 217088 / 217088 | +72…120 ms, bit for bit from there |
+| al_sbr_ps_06_new.mp4 | HE-AAC v2, 10 bands, then 34 | 131.6 dB, lag 0 | 434176 / 434176 / 434176 | +0 ms, bit for bit |
+
+- 136.8–138.0 dB is the level of float rounding: the largest difference is 2–5·10⁻⁷ of
+  full scale, and 21–32% of the samples are equal bit for bit.
+- FFmpeg does not trim the end of an MP4 file to its edit list: it gives 4–768 frames
+  more than the file says. Ours is the edit's length exactly (gapless).
+- ADTS has no index: a seek takes the bytes at the average bitrate, so it lands as near
+  as the bitrate is constant. `ct_faac-adts`: FFmpeg drops the first frame (it starts with
+  a FIL element), ours plays it; the rest is the same.
+- PNS noise is the same as FFmpeg's in a decode from the start (the same generator and
+  seed); after a seek the generator is elsewhere, so the noise bands differ.
+- HE-AAC: SBR's noise and sinusoids come from generators that run on from the stream's
+  start; a seek decodes from 48 frames before the time (SBR's headers and time-coded
+  envelopes need them), so the samples are the same as from the start but where SBR adds
+  noise (as PNS). FFmpeg's `sbr_edit_end` is 128 frames off ours and 566 longer (it does
+  not trim the end); ours is the edit's length exactly.
+- HE-AAC v2: the full parametric stereo, as FFmpeg decodes it: 20 and 34 stereo bands
+  (the hybrid filters split the QMF bands 0–2 into 10 bands, or 0–4 into 32), parameters
+  of another count mapped onto them, the band set switched mid-stream (`al_sbr_ps_06`:
+  10 bands, then 34), the phase differences (IPD/OPD) smoothed over three frames. The
+  difference is float rounding, as SBR's. The baseline decoder (20 bands, no phases),
+  before it: `al_sbr_ps_04` 11.1 dB, `al_sbr_ps_06` 27.6 dB.
+- `cargo test --release -p audiocore --test aac` (`AUDIOCORE_AAC`): the 30 playable files
+  above, the length, nine seeks each, 200 damaged and cut copies each without a panic.
+
+Size of the WebAssembly module (`cargo build --release --target wasm32-unknown-unknown`,
+LTO, one codegen unit, stripped; gzip -9; a format left out with the Cargo features, see
+the README):
+
+| | bytes | gzip |
+|---|---|---|
+| 0.11.0 (without AAC) | 1,262,026 | 485,902 |
+| 0.12.0, all but `aac` | 1,260,191 | 485,707 |
+| 0.12.0, all, AAC-LC only | 1,315,481 | 508,119 |
+| 0.12.0, all, with SBR and the baseline PS | 1,386,877 | 540,792 |
+| 0.12.0, all, with SBR and the full PS | 1,400,525 | 546,257 |
+| AAC-LC (all against all but `aac`) | +55,290 | +22,412 |
+| SBR and the full PS on top | +85,044 | +38,138 |
+| the full PS against the baseline | +13,648 | +5,465 |
+
+In the player (headless Chromium): an MP4 file with `moov` at the end plays from the
+first request on, its tags come by one more request for the tail, a seek lands on the
+time, the next track follows gapless; an ADTS file's length is estimated by the bitrate
+of its first 64 frames (30.86 s for 30.02 s), a seek takes the bytes at that bitrate.
+
+In the player too: HE-AAC in MP4 and ADTS plays and seeks; the format line of an
+implicitly signalled stream (ADTS, or MP4 without the extension: the header says AAC LC
+at the core's rate) is put right once the engine finds SBR and PS (`HE-AAC v2  32 kbps
+32 kHz  Stereo`; `al_sbr_ps_06`: when its parametric stereo starts, at 3.4 s).
+
+Decoding speed (WebAssembly in Node, 128-frame reads, one core): stereo 287–403 times
+real time, 5.1 225–231, mono (al18) about 1070; HE-AAC stereo 103–115, HE-AAC v2 128–209
+(the baseline PS, measured alongside: 149–230; the 6.8 s `al_sbr_ps_04` is the slower end).
+
+## Ogg Vorbis (0.11.0, 06.12.2026)
+
+`ffmpeg_compare` against FFmpeg's Vorbis decoder and against libvorbis (`$VORBIS_REF`).
+Files: 30 s at quality 0, 5 and 10, 5.1 at 48 kHz, mono at 22 kHz, 0.3 s. The same length
+to the frame and no lag; 131 dB against FFmpeg and against libvorbis (the largest
+difference 4·10⁻⁷); FFmpeg and mpv against libvorbis 136 dB. Seeks at 25, 50 and 80% land
+on the frame with the same samples. Speed (WebAssembly): 210–255 times real time, 5.1 112.
+The module grew by about 88 KB.
+
+## DSD (0.10.0, 06.12.2026)
+
+`examples/dsd_compare.rs`: test files by our own fifth-order modulator from music
+(`examples/dsd_encode.rs`), 20 s; the reference filters the bits in f64 (140 dB) straight
+to 44.1 kHz, every decoder is brought there by the engine's converter.
+
+| | ours vs reference | FFmpeg, mpv vs reference |
+|---|---|---|
+| DSD64 | 122 dB | 107–110 dB |
+| DSD128 | 123 dB | 107–110 dB |
+| DSD256, DSD512 | 124 dB | 107–110 dB |
+| DSD64, 48 kHz family | 122 dB | — |
+
+The same gain and length to the frame; FFmpeg's 96-tap filter droops −0.00025 dB at
+15 kHz. Speed (native, one core): DSD64 36 times real time, DSD128 25.
+
+## FLAC, WAV, MP3
+
+`ffmpeg_compare`: FLAC and WAV (8 to 32 bits, float, mono, 5.1) bit for bit, seeks land on
+the sample. MP3 (MPEG-1, -2, -2.5, CBR and VBR): the same length, the difference at the
+level of rounding (above 120 dB); the streaming decoder is bit for bit with
+`nanomp3::decode_all` whatever the chunk sizes (`tests/mp3_stream.rs`).
+
+## Chips and synthesizers
+
+- VGM (OPL, OPL2, OPL3): the chip emulation bit for bit with C++ ymfm driven the same way
+  (`matches_ymfm_bit_for_bit`); against a reference render the same level and wave
+  (correlation ~0.9).
+- TFC: against a reference render (`examples/tfc_render.rs`) the length to the frame, the
+  level to 1%, the loudness over time 0.99, the wave 0.95.
+- E-Tracker (SAA1099): against a reference render (`examples/saa_render.rs`) the length to
+  the frame, the pitches, the loudness over time 0.96 (the noise is random).
+- MIDI: against FluidSynth with the same SoundFont the loudness over time 0.98–0.99, the
+  octaves' balance about 1 dB. SoundFont parts downloaded for a song: about 3.2 MB of
+  GeneralUser GS (32 MB), 10.6 MB of FluidR3_GM (148 MB).
+
+## AY music
+
+Frame by frame, the registers against reference dumps (`matches_psg_dumps`,
+`AUDIOCORE_AY_PSG`): STP, PT2, PT1, ST3, SQT and ASC — every file of the library; PT3 —
+447 of 452; STC — 145 of 146. Lengths against zxart.ee to a hundredth of a second: 12 PT3
+files (6 TurboSound) and 16 of the other formats.

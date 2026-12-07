@@ -41,8 +41,47 @@ fn stream(data: &[u8], seed: u64) -> (Vec<f32>, Mp3Stream) {
     (out, s)
 }
 
+/// The player's way of reading: always stereo, a mono stream doubled, from the very first
+/// read on (before any frame is decoded the format is not known yet).
+fn check_stereo(name: &str, data: &[u8], reference: &nanomp3::Decoded<f32>) {
+    let mut s = Mp3Stream::new();
+    let mut out = Vec::new();
+    let mut buf = [0f32; 256];
+    for c in data.chunks(16 * 1024) {
+        s.push(c);
+        loop {
+            let n = s.read_stereo(&mut buf);
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..2 * n]);
+        }
+    }
+    s.finish();
+    loop {
+        let n = s.read_stereo(&mut buf);
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..2 * n]);
+    }
+    let want: Vec<f32> = if reference.channels.map(|c| c.num()) == Some(1) {
+        reference.samples.iter().flat_map(|&v| [v, v]).collect()
+    } else {
+        reference.samples.clone()
+    };
+    assert_eq!(out.len(), want.len(), "{name}: stereo sample count");
+    assert!(
+        out.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "{name}: stereo samples differ"
+    );
+}
+
 fn check(name: &str, data: &[u8]) {
     let reference = nanomp3::decode_all::<f32>(data);
+    check_stereo(name, data, &reference);
     for seed in [1, 2, 3] {
         let (samples, s) = stream(data, seed);
         assert_eq!(
@@ -81,8 +120,17 @@ fn check_seek(name: &str, data: &[u8]) {
     let reference = nanomp3::decode_all::<f32>(data);
     let (_, whole) = stream(data, 0);
     let padding = whole.end_padding();
-    let ch = whole.format().map_or(1, |(c, _)| usize::from(c));
-    let tail = 10 * 44_100 * ch;
+    let (ch, rate) = whole
+        .format()
+        .map_or((1, 44_100), |(c, r)| (usize::from(c), r as usize));
+    // the last 10 seconds, or less of a short file (a seek to 90% leaves a tenth of it)
+    let tail = (10 * rate * ch).min(reference.samples.len() / 20);
+    // a byte stands for a time only at a constant bitrate
+    let cbr = {
+        let mut rates = nanomp3::frames(data).skip(1).map(|f| f.bitrate_kbps);
+        let first = rates.next();
+        rates.all(|r| Some(r) == first)
+    };
     for percent in [25, 50, 90] {
         let at = data.len() * percent / 100;
         let mut s = Mp3Stream::new();
@@ -110,6 +158,9 @@ fn check_seek(name: &str, data: &[u8]) {
             .all(|(a, b)| a.to_bits() == b.to_bits());
         assert!(same, "{name}: the end after a seek to {percent}% differs");
         // and it starts where the byte offset says, within a frame
+        if !cbr {
+            continue;
+        }
         let expected = reference.samples.len() as f64 * (1.0 - percent as f64 / 100.0);
         assert!(
             (samples.len() as f64 - expected).abs() < 2.0 * 1152.0 * ch as f64 + expected * 0.01

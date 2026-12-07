@@ -121,6 +121,33 @@ impl Mp3Stream {
         (self.channels > 0).then_some((self.channels, self.sample_rate))
     }
 
+    /// Decodes until the format is known (the first audio frame), if the bytes allow it.
+    pub fn probe(&mut self) -> Option<(u8, u32)> {
+        while self.channels == 0 && self.step() {}
+        self.format()
+    }
+
+    /// As `read`, but always stereo, a mono stream doubled: up to `dst.len() / 2` frames;
+    /// returns how many. The format is found first, so the very first read of a mono
+    /// stream is not taken for stereo pairs.
+    pub fn read_stereo(&mut self, dst: &mut [f32]) -> usize {
+        let half = dst.len() / 2;
+        match self.probe() {
+            None => 0,
+            Some((1, _)) => {
+                let n = self.read(&mut dst[..half]);
+                // from the end, so no sample is overwritten before it is copied
+                for i in (0..n).rev() {
+                    let v = dst[i];
+                    dst[2 * i] = v;
+                    dst[2 * i + 1] = v;
+                }
+                n
+            }
+            Some(_) => self.read(&mut dst[..half * 2]) / 2,
+        }
+    }
+
     /// Bitrate of the first audio frame, kbps (0 until decoded, or free format).
     pub fn bitrate(&self) -> u32 {
         self.bitrate

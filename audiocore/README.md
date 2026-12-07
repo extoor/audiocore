@@ -3,7 +3,50 @@
 # audiocore
 
 The audio engine of the [text player](../web/textplayer/): Rust built to WebAssembly and
-run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
+run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples: the player
+starts a track before it has downloaded, seeks without the whole file, and goes from one
+track to the next on the very next sample.
+
+## What it can do
+
+| Music | Files | Read | A seek | Checked against |
+|-------|-------|------|--------|-----------------|
+| MP3 (MPEG-1, -2, -2.5, CBR, VBR) | `.mp3` | as it downloads | the bytes from an offset, exact by the LAME tag | `nanomp3::decode_all` bit for bit; FFmpeg above 120 dB |
+| FLAC | `.flac` | as it downloads | from a seek point, to the sample | FFmpeg bit for bit |
+| WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
+| DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
+| Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~2 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
+| AAC: LC, HE-AAC, HE-AAC v2 (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
+| VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
+| MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
+| Tracker modules | `.mod`, `.xm`, `.s3m`, `.it` | whole | to a row | lengths, the rows against the patterns |
+| ZX Spectrum AY music | `.pt3`, `.ts`, `.pt2`, `.pt1`, `.stc`, `.st3`, `.stp`, `.sqt`, `.asc` | whole | to a frame | the registers of every frame against reference dumps; lengths of zxart.ee |
+| TurboFM (two YM2203) | `.tfc` | whole | silent from the start | a reference render |
+| E-Tracker (SAM Coupé, SAA1099) | `.saa` | whole | silent from the start | a reference render |
+
+"As it downloads": the file is never in memory whole, only what is downloaded ahead.
+AY music and modules are small and their songs jump back, so they load whole.
+
+Besides the formats:
+
+- **Gapless**: the encoders' delay and padding (LAME tag, Ogg granules, the MP4 edit list) are cut off
+  exactly; a stream ends on its last real sample, and the next track starts on the next.
+- **One sample-rate conversion**: a stream at another rate than the device's is converted
+  once, by a windowed-sinc filter (flat to 90% of Nyquist, −120 dB above it), not by
+  linear interpolation and the browser again.
+- **Emulated chips**: AY-3-8910 / YM2149 (Spectrum 128 or Pentagon; ABC, ACB or mono, the
+  chip and the stereo changed while playing), YMF262/YM3812/YM3526 and YM2203 (a port of
+  ymfm), SAA1099.
+- **Data for the player's views**: the patterns of MOD, XM and AY music as their trackers
+  show them, the rows and ticks as they play, each channel's level, the AY registers of
+  every frame.
+- **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
+  interface and where a module stream lets its module go); a damaged or hostile file ends
+  the stream, it does not panic (the tests feed damaged and cut copies).
+- **Small**: about 1.40 MB, 546 KB gzipped, with every format; no imports, no JavaScript
+  glue: the worklet calls plain exported functions.
+
+## Formats in detail
 
 - **MP3**, streaming and **gapless**: decoded as it downloads (lazily: a stream holds
   compressed bytes, not PCM). The encoder delay and padding from the LAME/Lavc tag are cut
@@ -12,15 +55,78 @@ run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples.
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 (PT2) and Sound Tracker (STC), on emulated AY-3-8910s
-  (`ay`, `pt3`, `pt2`, `stc`; the older two on the row machinery of `rows`; their format
+  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC), on emulated
+  AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
+- **TurboFM music** (TFC, TFM Music Maker's compiled songs; `tfc`): two YM2203 FM chips,
+  six channels, on `fm::opn` (ymfm's OPN, ported); the file whole (it is a few KB, and a
+  song jumps back in it), through `mod_*` like a module, at the chips' own rate
+  (`mod_rate`). A seek plays the song from its start up to the place without sound.
+- **E-Tracker music** of the SAM Coupé (compiled modules, `.saa`; `etracker`): on an
+  emulated SAA1099 (`saa`), six channels, stereo; the same way as TFC (whole, `mod_*`,
+  the chip's own rate, 31 250 Hz). Told by the compiler's note in the module, or by the
+  file's name (`ay_format(8)`).
 - **FLAC**, streaming as MP3 (`flac_*`, `flac::FlacPush`): decoded frame by frame as
   it downloads (claxon's frame decoder); seeks from a seek point after the file's head,
   to the sample; gapless (FLAC has no delay or padding). At the file's own rate.
+- **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
+  PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
+  file in memory. A seek needs no index: the head, then the bytes from the frame.
+- **DSD** (DSF and DSDIFF, `.dsf`, `.dff`; DST-compressed DSDIFF is not played), streaming
+  the same way (`dsd_new`, then `flac_*`; `dsd::DsdPush`), any DSD rate (DSD64 to DSD512,
+  the 48 kHz family too). The bits become PCM at 88.2 kHz (96 kHz) by our own linear-phase
+  filters: eight bits to a sample by tables (a byte and eight taps give one sum, looked
+  up), then halvings by half-band filters, 120 dB each; flat to 40 kHz, nothing folds into
+  that band; full-scale DSD is 1.0. The worklet then converts to the device's rate. A
+  seek: the head, then the bytes from a seek unit a little before the time; the filters'
+  warm-up is dropped, the samples are those of the decode from the start, bit for bit.
+- **Ogg Vorbis**, streaming the same way (`ogg_new`, then `flac_*`; `ogg::OggPush`): our
+  own reader of Ogg pages (CRC checked, packets across pages, found again after a seek
+  or damage) and lewton's packet decoder. The granule positions give the length (the
+  last page's) and gapless play: the encoder's lead-in and the last page's tail are cut
+  off exactly. A seek: the head (up to the first audio page), then the bytes from about
+  2 s before the time; the stream places itself by the next page's granule and drops the
+  frames up to the target, the samples of the decode from the start, bit for bit. Of
+  more channels the front left and right. A chained file plays its first stream; Opus
+  in Ogg is not played.
+- **AAC**: LC, HE-AAC and HE-AAC v2, streaming the same way (`aac_new`, then `flac_*`;
+  `aac::AacPush`, `mp4`, `sbr`, `ps`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
+  intensity stereo, PNS, sine and KBD windows, long and eight short blocks, the IMDCT
+  through a quarter-size complex FFT; channels by the configuration or a PCE (the front
+  pair, mono doubled). ADTS (`.aac`, an ID3v2 tag before it skipped) or MP4 (`.m4a`,
+  `.m4b`, `.mp4`): the first AAC track, its sample table and edit list (gapless: the
+  encoder's delay and the tail cut, the length is the edit's). MP4 asks for bytes
+  elsewhere in the file: its `moov` after the samples, the sample a seek starts from
+  (`aac_want`, answered by `aac_jump`); a seek decodes the sample before the time and
+  drops up to it, the samples of the decode from the start, bit for bit (but for PNS
+  noise). ADTS has no index: the bytes at the average bitrate. HE-AAC: SBR puts the band
+  above the core back (a 32-band QMF analysis, the high bands patched from the low ones
+  through a linear predictor, shaped to the envelopes and noise floors sent, sinusoids
+  added, a 64-band synthesis), the output at twice the core's rate; signalled in the
+  config or found in the first frame. HE-AAC v2: parametric stereo makes the mono
+  channel stereo, in full: 20 or 34 stereo bands, as the stream sends them (hybrid
+  filters split the lowest QMF bands into 10 or 32; parameters of another count are
+  mapped), all-pass decorrelation, the mixing matrix, complex where the phase
+  differences (IPD/OPD, smoothed over three frames) come. SBR needs earlier
+  frames (its header comes about once a second, envelopes are coded against the last
+  frame's): a seek starts 48 frames before the time, an ADTS one asks for those bytes
+  too (`aac_want`). Not played: Main, SSR, LTP, 960-sample frames, coupling channels.
+- **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
+  1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
+  by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
+  byte ranges (its head, the preset tables, then the samples the notes' regions use, as
+  rustysynth picks them), the page downloads them, a small SoundFont of those alone is
+  made. Measured on a 95 s piece: 3.2 MB of GeneralUser GS's 32, 10.6 of FluidR3's 148;
+  against FluidSynth with the same SoundFont the loudness follows to 0.98–0.99 and the
+  octaves' balance to about 1 dB.
+- **VGM of the OPL chips**, streaming (`vgm_new`, then `flac_*`; `vgm::VgmPush`):
+  YMF262 (OPL3), YM3812 (OPL2), YM3526 (OPL) on `fm`, a port of ymfm, the same samples
+  bit for bit, at the chip's own rate; the commands run as they download and are let go,
+  data blocks skipped. A seek: a new stream from the file's start, `vgm_new(seconds)`,
+  the commands before it run without sound. A `.vgz` is unpacked by the player.
 - **Data for the tracker views** (the player's pattern and channels modes): the patterns
   of MOD and XM as their tracker shows them, and the rows and ticks as they play.
 
@@ -35,10 +141,41 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 750 KB, 290 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.40 MB, 546 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
+
+### Formats in a build
+
+Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
+`ogg`, `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
+`vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
+
+```sh
+cargo build --release --target wasm32-unknown-unknown -p audiocore \
+  --no-default-features --features mp3,flac,aac
+```
+
+The docker image too: `--build-arg AUDIOCORE_FEATURES=mp3,flac,aac` (empty: all). A
+format left out has no exports (`aac_new` and the like) and none of its code or libraries
+in the module; the player sees that (the worklet answers `unsupported`) and plays such a
+file with the browser's `<audio>` instead; a chip format the browser can't play is
+skipped. Sizes (wasm32, release; gzip -9):
+
+| Formats | bytes | gzip |
+|---|---|---|
+| all | 1,400,525 | 546,257 |
+| none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
+| `mp3` | 94,628 | 41,878 |
+| `aac` | 183,580 | 76,973 |
+| `mp3,aac` | 238,324 | 103,597 |
+| `mp3,flac,wav,ogg,aac` | 373,278 | 158,593 |
+| `mp3,flac,wav,dsd,ogg,aac` | 389,236 | 165,247 |
+| `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,932 |
+
+CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
+Tests and examples of a format need it (`required-features`).
 
 Everything except the WebAssembly interface (`src/wasm.rs`, only on wasm32) is plain Rust,
 built and tested on the host as well.
@@ -85,6 +222,54 @@ FLAC (`flac::FlacPush`), as MP3:
 | `flac_seek_count(h)`, `flac_seek_sample(h, i)`, `flac_seek_offset(h, i)` | the seek points (SEEKTABLE) |
 | `flac_skip(h, samples)`, `flac_first_sample(h) -> f64` | after a seek: drop up to the target; where it landed |
 
+WAV (`wav::WavPush`) plays through the same `flac_*` functions (no seek points, no skip):
+
+| Function | |
+|----------|-|
+| `wav_new(first) -> h` | a WAV stream; after a seek, `first` is the frame the bytes after its head start at |
+| `wav_block(h)` | bytes per frame (0 until the head is read): a frame's byte is `flac_audio_start` plus its number times this |
+
+DSD (`dsd::DsdPush`) plays through the same `flac_*` functions too (no seek points, no skip:
+the stream drops the frames itself):
+
+| Function | |
+|----------|-|
+| `dsd_new(first, skip) -> h` | a DSD stream; after a seek, `first` is the frame of the seek unit the bytes after its head start at, `skip` the frames dropped from there (at least `dsd_warmup`) |
+| `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them |
+| `dsd_warmup(h) -> f64` | the frames a seek drops at least (the filters' reach) |
+
+Ogg Vorbis (`ogg::OggPush`) too (no seek points, no skip: the stream finds its place
+itself; `flac_total_frames` is -1: the length is the last page's granule, read by the page):
+
+| Function | |
+|----------|-|
+| `ogg_new(target) -> h` | an Ogg Vorbis stream; after a seek, `target` is the frame it plays from (the bytes after its head start a little before it); `flac_first_sample` is where it landed |
+
+AAC (`aac::AacPush`) too; an MP4 stream may need bytes from elsewhere in the file:
+
+| Function | |
+|----------|-|
+| `aac_new(target) -> h` | an AAC stream, ADTS or MP4 by its first bytes; after a seek, `target` is the frame it plays from (MP4 asks for its sample itself; ADTS takes the bytes it is given) |
+| `aac_want(h) -> f64` | the file offset the stream needs bytes from next, -1 if it reads on (MP4: its `moov` after the samples, the first sample, a seek's sample; with SBR the frames before a seek's) |
+| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`; ADTS after a seek: where the bytes it is given start) |
+| `aac_tools(h) -> u32` | the tools of HE-AAC found so far: 1 SBR (the rate is twice the core's), 2 parametric stereo; 0 for AAC-LC |
+
+VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's
+start:
+
+| Function | |
+|----------|-|
+| `vgm_new(seconds) -> h` | a VGM stream that plays from `seconds` (the commands before it run without sound); `flac_first_sample` is where it landed |
+
+MIDI loads through `mod_new` like a module (the file whole) and plays once its SoundFont's
+parts are in:
+
+| Function | |
+|----------|-|
+| `midi_font(n)` | the SoundFont MIDI loaded from now on plays on: the page's number of it (each one's parts are kept apart) |
+| `midi_need(h) -> n` | the byte ranges of its SoundFont piece `h` still needs: `n` (offset, length) pairs in the words buffer; 0: it plays |
+| `midi_give(h, at, len)` | the input buffer's first `len` bytes: its SoundFont from byte `at` (a range asked for) |
+
 Tracker modules (`tracker::TrackerStream`):
 
 | Function | |
@@ -93,7 +278,7 @@ Tracker modules (`tracker::TrackerStream`):
 | `mod_free(h)` | |
 | `mod_read(h, frames) -> n` | up to `frames` frames into the output buffer; fewer: the song has ended |
 | `mod_duration(h) -> f64` | the song's length, seconds (row-granular) |
-| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's own |
+| `mod_rate(h, rate) -> u32` | the rate it renders at: `rate`, but FLAC's, TFC's and E-Tracker's own |
 | `audiocore_version() -> u32` | the engine's version: `major << 16 \| minor << 8 \| patch` |
 | `mod_seek(h, seconds) -> f64` | jumps there, snapped down to a row start; returns where it landed |
 | `mod_ended(h)` | 1 once the song has ended |
@@ -159,6 +344,21 @@ The worklet takes them after every `mod_read`, so their time is known to a rende
 quantum (128 frames); the page applies them the output latency later, in time with what
 is heard. A seek drops the events not taken yet.
 
+A stream at another rate than the output (`resample::Resampler`) is converted once, by a
+windowed-sinc filter (Kaiser, polyphase): flat to 90% of the lower Nyquist frequency
+(19.8 kHz at 44.1 kHz), everything from the Nyquist frequency on down by about 120 dB.
+Output frame `n` is the input at `n * in_rate / out_rate`, and `N` input frames give
+`ceil(N * out_rate / in_rate)`: a track keeps its length and its place.
+
+| Function | |
+|----------|-|
+| `rs_new(in_rate, out_rate) -> r` | a converter (stereo) |
+| `rs_need(r, frames) -> n` | input frames still to push before `frames` output frames can be read |
+| `rs_push(r, frames)` | pushes the first `frames` frames of the output buffer (what a stream's read just gave) |
+| `rs_finish(r)` | the stream has no more frames |
+| `rs_read(r, frames) -> n` | up to `frames` converted frames into the output buffer |
+| `rs_ended(r)`, `rs_free(r)` | everything read; let go of it |
+
 ## Tests
 
 ```sh
@@ -171,7 +371,14 @@ Real files are not in the repository; point the tests to your own:
 AUDIOCORE_MP3=path/to/a.mp3:path/to/b.mp3 cargo test --release -p audiocore --test mp3_stream
 AUDIOCORE_MODS=path/to/a.mod:path/to/b.xm cargo test --release -p audiocore --test tracker -- --nocapture
 AUDIOCORE_AY=path/to/a.pt3=226.65@p:path/to/b.pt3 cargo test --release -p audiocore --test ay -- --nocapture
+AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore --test ay matches_psg -- --nocapture
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
+AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
+AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
+AUDIOCORE_OGG=path/to/a.ogg:path/to/b.oga cargo test --release -p audiocore --test ogg -- --nocapture
+AUDIOCORE_AAC=path/to/a.m4a:path/to/b.aac cargo test --release -p audiocore --test aac -- --nocapture
+AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
+AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
 ```
 
 - `mp3_stream`: the streaming decoder against `nanomp3::decode_all`, bit for bit, whatever
@@ -180,7 +387,83 @@ AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --
   seek; created and dropped many times; every played row is a row of the parsed
   patterns, starting at the first order;
 - `ay`: PT3 modules load, play one pass, seek; with `=<seconds>@p|s` after a path, its
-  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's).
+  length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's);
+  `matches_psg_dumps`: the registers of every frame match a reference dump
+  (`AUDIOCORE_AY_PSG`, a list of `module=dump.psg`, the dumps by `zxtune123 --convert mode=psg,filename=a.psg a.stp`;
+  `cargo run --release -p audiocore --example ay_regs -- a.stp` prints ours).
+- `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
+  way (the head, then the bytes from a frame) gives the same samples.
+- `dsd`: every frame comes out, the length is the one the head gives; seeks the player's
+  way (the head, then the bytes from a seek unit, the warm-up dropped) give the same
+  samples, bit for bit.
+- `ogg`: the length is the last page's granule position; seeks the player's way (the
+  head, then the bytes from 2 s before the time) land on the target and give the same
+  samples, bit for bit; damaged and cut copies end without a panic.
+- `aac`: the bytes in 64 KB chunks, answering the stream's `want`; an MP4 file's length
+  is its edit's, nine seeks land on the target with the same samples, bit for bit (a
+  file with PNS: another noise); damaged and cut copies end without a panic.
+- `matches_ymfm_bit_for_bit`: the chip's samples of a VGM against C++ ymfm driven the
+  same way (`a.raw`: 16-bit stereo at the chip's rate, left then right; one register
+  write a chip sample, a command at the chip's exact time).
+
+VGM is checked against a reference render of the same file: the same level and, sample by
+sample, the same wave (a correlation of about 0.9). TFC too (`cargo run --release -p audiocore
+--example tfc_render -- a.tfc a.wav` renders ours): the same length to the frame, the level
+to 1%, the loudness over time with a correlation of 0.99, the wave 0.95. E-Tracker the
+same way (`--example saa_render -- a.saa a.wav`): the length to the frame, the notes'
+pitches, the loudness over time 0.96 (the noise is random).
+
+MP3, FLAC, WAV, Ogg Vorbis and AAC are checked against FFmpeg, file by file, the way the player reads them
+(chunks, stereo) and seeks (the bytes from an offset into a new stream):
+
+```sh
+cargo run --release -p audiocore --example ffmpeg_compare -- a.mp3 b.flac c.wav d.ogg e.m4a
+```
+
+Each line gives the length against FFmpeg's, the lag, the largest difference, the
+signal-to-noise ratio and the share of samples equal bit for bit, then three seeks against
+the whole decode: where each lands and whether the samples and the end are the same. FLAC
+and WAV (8 to 32 bits, float, mono, 5.1) are the same bit for bit, MP3 (MPEG-1, -2, -2.5,
+CBR and VBR) the same length with a difference at the level of rounding (above 120 dB).
+
+Ogg Vorbis is checked the same way (`ffmpeg_compare -- a.ogg`), against FFmpeg's own
+Vorbis decoder and against libvorbis (`$VORBIS_REF`: a program that writes the file's
+first stream as stereo f32, for example on `ov_read_float`; else FFmpeg's `libvorbis`,
+16-bit). Measured (30 s at quality 0, 5 and 10, 5.1 at 48 kHz, mono at 22 kHz, 0.3 s):
+the same length to the frame and no lag, 131 dB against FFmpeg and against libvorbis
+(the largest difference 4·10⁻⁷; FFmpeg and mpv against libvorbis 136 dB), seeks at 25,
+50 and 80% land on the frame with the same samples. Decoding speed (WebAssembly): 210–255
+times real time, 5.1 112.
+
+DSD is checked against an exact reference and against FFmpeg (the decoder of VLC, mpv,
+Kodi) and the mpv player. Test files are made from any music by our own fifth-order
+sigma-delta modulator (`examples/dsd_encode.rs`; PCM at the DSD rate from FFmpeg):
+
+```sh
+ffmpeg -i music.flac -t 20 -af aresample=2822400:resampler=soxr,volume=-6dB -f f32le -ac 2 - \
+  | cargo run --release -p audiocore --example dsd_encode -- 2822400 a.dsf
+cargo run --release -p audiocore --example dsd_compare -- a.dsf b.dff
+```
+
+The reference filters the bits themselves in f64 (140 dB) straight to 44.1 kHz; each
+decoder is brought there by the engine's converter, so only the decoders' own work in
+the audio band differs. Measured (music, 20 s): ours against the reference 122 dB
+(DSD64), 123 dB (DSD128), 124 dB (DSD256, DSD512), 122 dB (DSD64 of the 48 kHz family); FFmpeg and mpv 107–110 dB (their 96-tap filter droops
+a little: −0.00025 dB at 15 kHz), the same gain; ours against FFmpeg 107–110 dB. The
+length is the same to the frame. Decoding speed (native, one core): DSD64 36 times real
+time, DSD128 25.
+
+AAC is checked the same way against FFmpeg's own decoder: music by FFmpeg's encoder
+(64–256 kbit/s, 22–48 kHz, mono, 5.1, PNS, intensity and M/S forced, `moov` first and
+last) and the conformance streams of FFmpeg's tests: 136.8–138.0 dB with no lag (the
+largest difference 2–5·10⁻⁷), the length of an MP4 file exactly its edit's (FFmpeg does
+not trim the end: 4–768 frames more), MP4 seeks land on the sample with the same samples.
+HE-AAC: 127.9–129.7 dB, the same length; after a seek the same samples but where SBR adds
+noise (its generators run on from the start). HE-AAC v2 (phases, 20 and 34 bands, a switch
+between them): 131.6–132.5 dB, the same length. AAC adds 140 KB to the module (61 KB
+gzipped), SBR and PS 85 KB of it; decoding speed (WebAssembly): AAC-LC 287–403 times real
+time (5.1 225), HE-AAC 103–115, HE-AAC v2 128–209. Every file
+and number: [RESULTS.md](RESULTS.md).
 
 ## Versions
 
@@ -197,14 +480,35 @@ and CI checks that the changelog starts with it and that a change to the crate r
   [xmrs](https://codeberg.org/sbechet/xmrs) (MIT): the module loader and player;
 - [claxon](https://github.com/ruuda/claxon) (Apache-2.0): the FLAC frame decoder;
 - [psg](https://github.com/thedjinn/psg-rs) (MIT, its notice in `src/psg/mod.rs`): the
-  AY-3-8910 (Ayumi by Peter Sovietov in Rust), taken into `src/psg/` and made to sound as
-  ZXTune does: its volume tables, its stereo (ABC: A and C all on their side, B at 60% on
-  both) and its soft top (a resonant low-pass at 9.65 kHz), measured against its renders;
+  AY-3-8910 (Ayumi by Peter Sovietov in Rust), taken into `src/psg/` with measured
+  volume tables, a stereo of its own (ABC: A and C all on their side, B at 60% on both) and a
+  soft top (a resonant low-pass at 9.65 kHz), checked against reference renders;
 - the PT3 replayer is a port of [Volutar's C version](https://github.com/Volutar/pt3player)
-  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2 and STC are this
-  project's own, from the formats' descriptions.
+  (MIT, its notice in `src/pt3.rs`) of Sergey Bulba's PT3 player; PT2, PT1, STC, ST3, STP and SQT are
+  this project's own, from the formats' descriptions (STP: KSA's, with its player; ST3:
+  Sergey Bulba's) or how the player works (PT1, SQT); ASC after Sergey Bulba's player in
+  [Ay_Emul](https://bulba.untergrund.net/) (its sources may be used with a reference to the author);
+- [ymfm](https://github.com/aaronsgiles/ymfm) by Aaron Giles (BSD-3-Clause, its notice
+  in `src/fm/mod.rs`): the FM chips, ported to Rust in `src/fm/` from commit `81aec25`
+  (OPL family; OPN, the YM2203, in `src/fm/opn.rs`);
+- the TFC player is this project's own, from how TFM Music Maker's player (Alone Coder)
+  reads a compiled song; the E-Tracker player too, from how ESI's player works (Stefan
+  Drissen's [disassembly](https://github.com/stefandrissen/e-tracker-player));
+- [SAASound](https://github.com/stripwax/SAASound) by Dave Hooper and Simon Owen
+  (BSD-3-Clause, its notice in `src/saa.rs`): how the SAA1099 behaves, measured on real
+  chips, written anew in `src/saa.rs`;
+- [lewton](https://github.com/RustAudio/lewton) (MIT or Apache-2.0): the Vorbis packet
+  decoder (without its Ogg reader: the pages are read here);
+- the Huffman codebooks of AAC, SBR and parametric stereo and SBR's noise table are
+  rebuilt, as data, from the tables of PacketVideo's AAC decoder (Android, Apache-2.0,
+  the notices in `src/aac_tables.rs` and `src/sbr_tables.rs`); the decoder itself is
+  this project's own, from the standard;
+- [rustysynth](https://github.com/sinshu/rustysynth) by Nobuaki Tanaka (MIT): the
+  SoundFont synthesizer of MIDI.
 
-audiocore itself is MIT, as the rest of the repository.
+audiocore itself is MIT, as the rest of the repository; `src/fm/` and `src/saa.rs` are BSD-3-Clause,
+`src/aac_tables.rs` and `src/sbr_tables.rs` Apache-2.0 (`license = "MIT AND BSD-3-Clause AND
+Apache-2.0"`).
 
 The end of a song is found by the stream itself: a row that starts at no later timeline
 entry than the last one means the song came round again (xmrsplayer's own loop count
@@ -212,4 +516,4 @@ would end a song at a pattern delay, `EEx`, which repeats a row).
 
 Known limits: xmrs cuts a song short when a row jumps within its own order (`B00` with
 `D63` on one row, a ProTracker trick); such a module plays a single row. S3M and IT have
-no pattern view yet. Next: ASC, STP, SQT and other AY formats.
+no pattern view yet. Next: the formats in the roadmap (`.ay`, VGM of the OPN chips, other ZX trackers).

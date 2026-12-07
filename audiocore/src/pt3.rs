@@ -49,7 +49,7 @@ const VOLUME_33_34: [[u8; 16]; 16] = [
     [0, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 8, 8, 9],
     [0, 0, 1, 2, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10],
     [0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11],
-    [0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 9, 11, 11, 12],
+    [0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12],
     [0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13],
     [0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -647,11 +647,12 @@ impl Song {
                 } else {
                     ((b0 >> 1) & 0x0F).cast_signed()
                 };
-                let j = base.wrapping_add(ch.envelope_sliding as i8);
+                // the accumulation in 16 bits (in 8 it would wrap from -128 to 127)
+                let j = i16::from(base).wrapping_add(ch.envelope_sliding);
                 if b1 & 0x20 != 0 {
-                    ch.envelope_sliding = i16::from(j);
+                    ch.envelope_sliding = j;
                 }
-                *add_to_env = add_to_env.wrapping_add(i16::from(j));
+                *add_to_env = add_to_env.wrapping_add(j);
             } else {
                 self.add_to_noise = (b0 >> 1).wrapping_add(ch.noise_sliding as u8);
                 if b1 & 0x20 != 0 {
@@ -919,30 +920,8 @@ fn is_pt3(bytes: &[u8]) -> bool {
 impl Pt3 {
     /// Reads a PT3 module (with TurboSound if it has it); `None` if it is not one.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        // TurboSound in one file: the modules one after another, their sizes in a footer
-        // ".. type size type size 02TS" (16 bytes; 22 for three with 03TS)
-        let footer = |at: usize| -> Option<usize> {
-            let i = bytes.len().checked_sub(at)?;
-            Some(usize::from(u16::from_le_bytes([
-                *bytes.get(i)?,
-                *bytes.get(i + 1)?,
-            ])))
-        };
-        let parts: Vec<&[u8]> = if bytes.ends_with(b"02TS") {
-            let (s1, s2) = (footer(12)?, footer(6)?);
-            vec![bytes.get(..s1)?, bytes.get(s1..s1 + s2)?]
-        } else if bytes.ends_with(b"03TS") {
-            let (s0, s1, s2) = (footer(18)?, footer(12)?, footer(6)?);
-            vec![
-                bytes.get(..s0)?,
-                bytes.get(s0..s0 + s1)?,
-                bytes.get(s0 + s1..s0 + s1 + s2)?,
-            ]
-        } else {
-            vec![bytes]
-        };
         let mut songs = Vec::new();
-        for part in parts {
+        for part in crate::ay::turbosound_parts(bytes)? {
             if !is_pt3(part) {
                 return None;
             }

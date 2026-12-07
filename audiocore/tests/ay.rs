@@ -1,4 +1,4 @@
-//! AY music through `AyStream`: PT3 (and TurboSound), PT2 and STC modules load, play one
+//! AY music through `AyStream`: PT3 (and TurboSound), PT2, STC and STP modules load, play one
 //! pass to an end, seek, and their length matches what other players give.
 //!
 //! Real modules are not in the repository: set AUDIOCORE_AY to a list of paths
@@ -7,7 +7,7 @@
 //! zxart.ee plays it), or the test checks only that garbage is refused.
 
 use audiocore::ay::{AyStream, Format, Machine, REGS, load};
-use audiocore::tracker::{CHANNELS, ROW};
+use audiocore::events::{CHANNELS, ROW};
 
 const RATE: u32 = 44_100;
 
@@ -167,4 +167,145 @@ fn rows_of(bytes: &[u8], format: Format, name: &str) {
             }
         }
     }
+}
+
+/// Register masks: what the chip keeps of each register's byte.
+const MASK: [u8; 14] = [
+    0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0x3F, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F,
+];
+
+/// A PSG register dump (as `--convert mode=psg` of zxtune123 writes it): each frame's
+/// registers 0..=13, 13 as 0xFF when the envelope's shape was not written that frame.
+fn psg_frames(b: &[u8]) -> Vec<[u8; 14]> {
+    assert_eq!(&b[..3], b"PSG", "not a PSG dump");
+    let (mut regs, mut frames, mut current) = ([0u8; 14], Vec::new(), None::<[u8; 14]>);
+    let mut i = 16;
+    while i < b.len() {
+        let c = b[i];
+        i += 1;
+        match c {
+            0xFD => break,
+            0xFE | 0xFF => {
+                if let Some(f) = current {
+                    frames.push(f);
+                }
+                let n = if c == 0xFF { 1 } else { 4 * usize::from(b[i]) };
+                if c == 0xFE {
+                    i += 1;
+                }
+                let mut idle = regs;
+                idle[13] = 0xFF;
+                frames.extend(std::iter::repeat_n(idle, n - 1));
+                current = Some(idle);
+            }
+            r => {
+                let v = b[i];
+                i += 1;
+                if r < 14 {
+                    let mut idle = regs;
+                    idle[13] = 0xFF;
+                    let f = current.get_or_insert(idle);
+                    regs[usize::from(r)] = v;
+                    f[usize::from(r)] = v;
+                }
+            }
+        }
+    }
+    frames.extend(current);
+    frames
+}
+
+/// The registers that differ where they are heard: a channel's tone only when it has a
+/// level, the envelope's period only when a channel takes the envelope.
+fn heard_differences(a: &[u8; 14], b: &[u8; 14]) -> Vec<usize> {
+    let m = |f: &[u8; 14], r: usize| {
+        if r == 13 && f[13] == 0xFF {
+            0xFF
+        } else {
+            f[r] & MASK[r]
+        }
+    };
+    let envelope = |f: &[u8; 14]| f[8..11].iter().any(|&v| v & 0x10 != 0);
+    (0..14)
+        .filter(|&r| m(a, r) != m(b, r))
+        .filter(|&r| r > 5 || m(a, 8 + r / 2) != 0 || m(b, 8 + r / 2) != 0)
+        .filter(|&r| !(r == 11 || r == 12) || envelope(a) || envelope(b))
+        .collect()
+}
+
+/// The replayers' registers, frame by frame, are another player's: set AUDIOCORE_AY_PSG
+/// to a list of `module=dump.psg` or folders (separated by ':'; in a folder, every AY
+/// module with its dump beside it, `a.stp.psg`; AUDIOCORE_AY_PSG_EXT keeps one
+/// extension), the dumps made by
+/// `zxtune123 --convert mode=psg,filename=a.psg a.stp`. A dump ends a frame short of
+/// the song and, on its last frame, may already read the loop's first row: that frame is
+/// not compared.
+#[test]
+fn matches_psg_dumps() {
+    let Ok(list) = std::env::var("AUDIOCORE_AY_PSG") else {
+        eprintln!("AUDIOCORE_AY_PSG not set: dumps skipped");
+        return;
+    };
+    // a folder: every module in it with its dump beside it (`a.stp.psg`)
+    let mut items: Vec<(String, String)> = Vec::new();
+    for item in list.split(':').filter(|p| !p.is_empty()) {
+        if let Some((path, dump)) = item.split_once('=') {
+            items.push((path.to_owned(), dump.to_owned()));
+        } else {
+            let mut dir: Vec<_> = std::fs::read_dir(item)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect();
+            dir.sort();
+            for p in dir {
+                let dump = format!("{}.psg", p.display());
+                let ay = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .and_then(Format::from_extension)
+                    .is_some();
+                if ay && std::path::Path::new(&dump).exists() {
+                    items.push((p.display().to_string(), dump));
+                }
+            }
+        }
+    }
+    let only = std::env::var("AUDIOCORE_AY_PSG_EXT").ok();
+    let mut failures = Vec::new();
+    for (path, dump) in &items {
+        if let Some(ext) = &only
+            && !path.to_ascii_lowercase().ends_with(&format!(".{ext}"))
+        {
+            continue;
+        }
+        let (path, dump) = (path.as_str(), dump.as_str());
+        let name = path.rsplit('/').next().unwrap();
+        let format = name
+            .rsplit_once('.')
+            .and_then(|(_, e)| Format::from_extension(e))
+            .unwrap_or(Format::Pt3);
+        let (mut tunes, frames) = load(&std::fs::read(path).unwrap(), format)
+            .or_else(|| load(&std::fs::read(path).unwrap(), Format::Pt3))
+            .unwrap_or_else(|| panic!("{name}: not loaded"));
+        let reference = psg_frames(&std::fs::read(dump).unwrap());
+        let tune = &mut tunes[0];
+        let n = reference.len().saturating_sub(1).min(frames as usize);
+        let mut first = None;
+        let mut differing = 0;
+        for (k, want) in reference.iter().take(n).enumerate() {
+            tune.tick();
+            let diff = heard_differences(want, &tune.regs());
+            if !diff.is_empty() {
+                differing += 1;
+                first.get_or_insert((k, diff));
+            }
+        }
+        eprintln!("{name}: {n} frames, {differing} differ");
+        if let Some((k, diff)) = first {
+            failures.push(format!(
+                "{name}: {differing} of {n} frames differ, first {k} (registers {diff:?})"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

@@ -30,7 +30,8 @@ file starts with it and that a change to the crate raises it.
   port of libopus, BSD-3-Clause) through the same page reader as Vorbis (`ogg_new`): SILK,
   CELT and hybrid, mono, stereo and the surround layouts of mapping family 1, at 48 kHz,
   the header's gain, the pre-skip cut. Against libopus 71.5–84.4 dB, SILK bit for bit.
-  opus-pure is built for size (`opt-level = "s"`: 70 KB less, 15–20% slower).
+  opus-pure is built for size (`opt-level = "s"`: 70 KB less, 15–20% slower), from our
+  copy (`github.com/extoor/opus-pure`, the 0.2.6 commit), as the other engine libraries.
 - Chained Ogg files (Vorbis or Opus links one after another) play through, gapless; a link
   at another rate ends the track. Before, the first link only.
 - A stream all on one page: its start is the stream's start (the page's granule position

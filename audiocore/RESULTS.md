@@ -34,6 +34,7 @@ item); until then each format's section is filled by its own tools.
 | AY: STC | the same | 145 of 146 files match | to a frame | — | — |
 | AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
 | AY: `.ay` files (Z80 player) | the reference's register dumps and renders | registers: 2 files every frame (10 481 frames), the digitised one 147 of 6 909 frames off by one sample at the frame's edge; beepers' loudness follows at 0.994–0.995 | snapshot every 10 s | — | 0.13.0, 12.12.2026 |
+| AY: YM, VTX, AYC dumps | the reference's register dumps and renders | 6 of 6 files, every frame (54 444); renders: loudness follows at 0.63–0.88 | — | — | 0.13.0, 12.12.2026 |
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
@@ -67,6 +68,16 @@ chips' noise generators and phases differ, not the notes). Our output is 1.28–
 louder, as with every AY format. Speed in WebAssembly: 25–41 times real time, a read of
 128 frames at most 3.8 ms (the processor's work spread over the frame), a seek forward
 to the end 0.2–1.6 s, back — from a snapshot, 0–0.13 s.
+
+## YM, VTX, AYC (0.13.0, 12.12.2026)
+
+The reference's test files (two of each): the registers frame by frame against its
+dumps (`check/ref` and `--convert mode=psg`, test `matches_psg_dumps`) — every frame of
+all six. Renders against its own (`ay_render`): the lengths to the frame; the loudness
+follows the reference's at 0.63–0.82 on an AY, YM and VTX at 0.71–0.88 with both on a
+YM2149; the waveforms 0.11–0.62 at one lag (12–33 samples), as with the other AY formats.
+YM2/YM3 files name no clock: ours is the Atari ST's 2 MHz, the reference's the
+Spectrum's (with it set to 2 MHz the waveform follows ours better: 0.04 → 0.11).
 
 ## DST (0.13.0, 12.12.2026)
 

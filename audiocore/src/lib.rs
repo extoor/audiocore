@@ -47,6 +47,10 @@ pub mod events;
 pub mod flac;
 #[cfg(any(feature = "vgm", feature = "tfc"))]
 pub mod fm;
+#[cfg(feature = "ay")]
+pub mod framedump;
+#[cfg(feature = "ay")]
+pub mod lh5;
 #[cfg(feature = "midi")]
 pub mod midi;
 #[cfg(feature = "mp3")]

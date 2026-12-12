@@ -3,10 +3,10 @@
 //! reference render: `ay_render in.ay out.wav [reference.wav]` — with a reference (16-bit
 //! PCM at 44.1 kHz) it prints the lengths, the loudness against it, how the loudness
 //! follows it frame by frame (the correlation of 20 ms RMS) and the waveforms'
-//! correlation at the best lag (up to 5 ms, the first 30 s).
+//! correlation at the best lag (up to 5 ms, the first 30 s). `AY_CHIP=ym`: on a YM2149.
 use std::io::Write;
 
-use audiocore::ay::{AyStream, Format, Machine};
+use audiocore::ay::{AyStream, Chip, Format, Machine};
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -24,6 +24,10 @@ fn main() -> std::io::Result<()> {
         eprintln!("{input}: не AY-музыка");
         std::process::exit(1);
     };
+    // `AY_CHIP=ym`: the YM2149
+    if std::env::var("AY_CHIP").is_ok_and(|c| c == "ym") {
+        s.set_chip(Chip::Ym);
+    }
     eprintln!("{:.2} с", s.duration());
     let mut pcm = Vec::new();
     let mut buf = vec![0f32; 8192];

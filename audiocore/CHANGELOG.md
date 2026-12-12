@@ -68,7 +68,13 @@ file starts with it and that a change to the crate raises it.
   (a beeper piece and an AY player: every frame; digitised sound: but one sample at a
   frame's edge in 147 frames of 6 909); the beeper's loudness follows the reference
   render at 0.994–0.995. `examples/ay_render.rs`
-  renders any AY format and compares it with a reference render.
+  renders any AY format and compares it with a reference render (`AY_CHIP=ym`: on a
+  YM2149).
+- Register dumps of whole frames (`framedump`; `ay_format` 11 YM, 12 VTX, 13 AYC, YM also
+  by its signature): YM2/3/3b/5/6 (ST-Sound), VTX (Vortex), AYC (Amstrad CPC), at the
+  chip's clock and frame rate the file names (`Tune::machine`). LHA's `-lh5-` by our own
+  unpacker (`lh5`; an archive is checked by its CRC). The registers of the reference's
+  test files match in every frame (6 files, 54 444 frames).
 
 ## 0.12.0
 

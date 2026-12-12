@@ -39,6 +39,11 @@ pub trait Tune: Send {
         self.restart();
         0
     }
+    /// The chip's clock and frames a second the file names, if it does (dumps made on a
+    /// known machine): they win over the machine chosen.
+    fn machine(&self) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// A frame's writes at their times: the frame's length in T-states, the AY writes
@@ -167,6 +172,30 @@ impl Tune for crate::regdump::Song {
     }
 }
 
+impl Tune for crate::framedump::Dump {
+    fn restart(&mut self) {
+        crate::framedump::Dump::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::framedump::Dump::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::framedump::Dump::struck(self, c)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        None
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        Vec::new()
+    }
+    fn machine(&self) -> Option<(f64, f64)> {
+        Some((self.clock, self.rate))
+    }
+}
+
 impl<S: Synth + Send> Tune for Player<S> {
     fn restart(&mut self) {
         Player::restart(self);
@@ -204,6 +233,10 @@ pub enum Format {
     Psg,
     /// A Spectrum's own player as Z80 code (`ayemul`).
     Ay,
+    /// Dumps of whole frames (`framedump`): YM (ST-Sound), VTX (Vortex), AYC (Amstrad CPC).
+    Ym,
+    Vtx,
+    Ayc,
 }
 
 impl Format {
@@ -220,6 +253,9 @@ impl Format {
             "asc" => Some(Self::Asc),
             "psg" => Some(Self::Psg),
             "ay" => Some(Self::Ay),
+            "ym" => Some(Self::Ym),
+            "vtx" => Some(Self::Vtx),
+            "ayc" => Some(Self::Ayc),
             _ => None,
         }
     }
@@ -237,6 +273,9 @@ impl Format {
             Self::Asc => "ASC",
             Self::Psg => "PSG",
             Self::Ay => "AY",
+            Self::Ym => "YM",
+            Self::Vtx => "VTX",
+            Self::Ayc => "AYC",
         }
     }
 
@@ -253,11 +292,35 @@ impl Format {
             Self::Asc => crate::asc::title_author(bytes).0,
             Self::Psg => String::new(),
             Self::Ay => crate::ayemul::title_author(bytes).0,
+            Self::Ym | Self::Vtx | Self::Ayc => {
+                self.dump(bytes).map(|d| d.title).unwrap_or_default()
+            }
         }
     }
 
+    /// The author from the header, where the format has one (`.ay`, ASC, YM, VTX).
+    pub fn author(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Asc => crate::asc::title_author(bytes).1,
+            Self::Ay => crate::ayemul::title_author(bytes).1,
+            Self::Ym | Self::Vtx | Self::Ayc => {
+                self.dump(bytes).map(|d| d.author).unwrap_or_default()
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn dump(self, bytes: &[u8]) -> Option<crate::framedump::Dump> {
+        let kind = match self {
+            Self::Ym => crate::framedump::Kind::Ym,
+            Self::Vtx => crate::framedump::Kind::Vtx,
+            _ => crate::framedump::Kind::Ayc,
+        };
+        crate::framedump::Dump::parse(bytes, kind)
+    }
+
     /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT,
-    /// 7 ASC, 9 PSG, 10 AY; else PT3).
+    /// 7 ASC, 9 PSG, 10 AY, 11 YM, 12 VTX, 13 AYC; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
@@ -269,6 +332,9 @@ impl Format {
             7 => Self::Asc,
             9 => Self::Psg,
             10 => Self::Ay,
+            11 => Self::Ym,
+            12 => Self::Vtx,
+            13 => Self::Ayc,
             _ => Self::Pt3,
         }
     }
@@ -365,6 +431,11 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
                 n => n,
             };
             Some((vec![Box::new(p)], frames))
+        }
+        Format::Ym | Format::Vtx | Format::Ayc => {
+            let d = format.dump(bytes)?;
+            let frames = d.frames();
+            Some((vec![Box::new(d)], frames))
         }
     }
 }
@@ -493,6 +564,8 @@ pub struct AyStream {
     chips: Vec<PSG>,
     rate: u32,
     machine: Machine,
+    /// Frames a second: the machine's, or the dump's own.
+    frame_rate: f64,
     /// Output frames per AY frame (fractional: 44100 / 50 is whole, 48000 / 50 too, but
     /// not every rate is).
     per_frame: f64,
@@ -534,6 +607,8 @@ impl AyStream {
             Format::Psg
         } else if bytes.starts_with(b"ZXAYEMUL") {
             Format::Ay
+        } else if crate::framedump::is_ym(bytes) {
+            Format::Ym
         } else {
             format
         };
@@ -542,15 +617,21 @@ impl AyStream {
             f => load(bytes, f),
         })?;
         let rate = rate.max(8000);
+        // a dump's own machine, else the one chosen
+        let (clock, frame_rate) = tunes
+            .first()
+            .and_then(|t| t.machine())
+            .unwrap_or((machine.clock(), machine.frame_rate()));
         let chips = (0..tunes.len())
-            .map(|_| PSG::new(machine.clock(), rate))
+            .map(|_| PSG::new(clock, rate))
             .collect::<Option<Vec<_>>>()?;
         let mut s = Self {
             tunes,
             chips,
             rate,
             machine,
-            per_frame: f64::from(rate) / machine.frame_rate(),
+            frame_rate,
+            per_frame: f64::from(rate) / frame_rate,
             left: 0.0,
             queue: Vec::new(),
             beeps: std::collections::VecDeque::new(),
@@ -761,7 +842,7 @@ impl AyStream {
     /// Length of one pass, seconds.
     pub fn duration(&self) -> f64 {
         #[allow(clippy::cast_precision_loss)] // hours at most
-        let s = self.total as f64 / self.machine.frame_rate();
+        let s = self.total as f64 / self.frame_rate;
         s
     }
 
@@ -769,7 +850,7 @@ impl AyStream {
     /// from the start up to there without sound (the registers only).
     pub fn seek(&mut self, seconds: f64) -> f64 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
-        let target = ((seconds.max(0.0) * self.machine.frame_rate()) as u64).min(self.total);
+        let target = ((seconds.max(0.0) * self.frame_rate) as u64).min(self.total);
         if target < self.frame {
             let back: Vec<u64> = self.tunes.iter_mut().map(|s| s.rewind(target)).collect();
             // the songs all at one frame (a snapshot each), or all from the start
@@ -803,7 +884,7 @@ impl AyStream {
         self.beeps.clear();
         self.beep = false;
         #[allow(clippy::cast_precision_loss)] // hours at most
-        let at = self.frame as f64 / self.machine.frame_rate();
+        let at = self.frame as f64 / self.frame_rate;
         at
     }
 

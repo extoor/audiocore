@@ -70,6 +70,13 @@ Besides the formats:
   (`ay::Tune::timed`): digitised sound, written thousands of times a frame, plays; so
   does the beeper (bit 4 of an even port), mixed in at a sixth of the AY's scale. The
   first song of a file; its length from the header (none: three minutes).
+- **Register dumps of whole frames** (`framedump`): YM files (the ST-Sound project's
+  `YM2!`, `YM3!`, `YM3b`, `YM5!`, `YM6!`, inside an LHA archive or bare; `lh5`, our own
+  unpacker, checked by the archive's CRC), VTX (the Vortex project's, an `-lh5-` stream
+  after the header) and AYC (the Amstrad CPC's, each register LZ-packed); at the chip's
+  clock and the frame rate the file names (the CPC's AYC: 1 MHz, 50 Hz; YM2/YM3: the
+  Atari ST's 2 MHz). YM5/YM6's effects (digidrums, SID voices, sync buzzer) are not
+  played.
 - **TurboFM music** (TFC, TFM Music Maker's compiled songs; `tfc`): two YM2203 FM chips,
   six channels, on `fm::opn` (ymfm's OPN, ported); the file whole (it is a few KB, and a
   song jumps back in it), through `mod_*` like a module, at the chips' own rate
@@ -181,7 +188,7 @@ sets it itself.
 ### Formats in a build
 
 Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, AY),
+`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, AY, YM, VTX, AYC),
 `vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
 
 ```sh

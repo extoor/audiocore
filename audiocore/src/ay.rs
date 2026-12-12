@@ -1,7 +1,7 @@
 //! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2 and 1, Sound Tracker and its
 //! Sound Tracker 3 compilation, Sound Tracker Pro, SQ-Tracker, ASC Sound Master, and PSG
-//! register dumps): the replayers of `pt3`, `pt2`, `pt1`, `stc`, `stp`, `sqt`, `asc`
-//! and `regdump` driving emulated
+//! register dumps, and `.ay` files with their own Z80 player): the replayers of `pt3`,
+//! `pt2`, `pt1`, `stc`, `stp`, `sqt`, `asc`, `regdump` and `ayemul` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -25,6 +25,28 @@ pub trait Tune: Send {
     fn started(&self) -> Option<(usize, usize)>;
     /// The rows of every position, for the pattern view.
     fn positions(&self) -> crate::aypattern::Positions;
+    /// For a player writing in the middle of frames (`.ay`): the last frame's writes at
+    /// their times; `None`: the registers once a frame.
+    fn timed(&self) -> Option<Timed<'_>> {
+        None
+    }
+    /// Work on the next frame ahead, `part` (0..1) of it, while this one sounds (a
+    /// player with much to do a frame spreads it out).
+    fn work(&mut self, _part: f64) {}
+    /// Back towards frame `frame` for a seek: to the start, or (a player that keeps
+    /// snapshots) to one before it; returns the frames played there.
+    fn rewind(&mut self, _frame: u64) -> u64 {
+        self.restart();
+        0
+    }
+}
+
+/// A frame's writes at their times: the frame's length in T-states, the AY writes
+/// (T-state, register, value) and the beeper's changes (T-state, level).
+pub struct Timed<'a> {
+    pub frame: u32,
+    pub writes: &'a [(u32, u8, u8)],
+    pub beeper: &'a [(u32, bool)],
 }
 
 impl Tune for crate::pt3::Song {
@@ -90,6 +112,40 @@ impl Tune for crate::asc::Song {
     }
 }
 
+impl Tune for crate::ayemul::Player {
+    fn restart(&mut self) {
+        crate::ayemul::Player::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::ayemul::Player::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::ayemul::Player::struck(self, c)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        None
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        Vec::new()
+    }
+    fn work(&mut self, part: f64) {
+        crate::ayemul::Player::work(self, part);
+    }
+    fn rewind(&mut self, frame: u64) -> u64 {
+        crate::ayemul::Player::rewind(self, frame)
+    }
+    fn timed(&self) -> Option<Timed<'_>> {
+        Some(Timed {
+            frame: crate::ayemul::FRAME,
+            writes: &self.writes,
+            beeper: &self.beeper,
+        })
+    }
+}
+
 impl Tune for crate::regdump::Song {
     fn restart(&mut self) {
         crate::regdump::Song::restart(self);
@@ -146,6 +202,8 @@ pub enum Format {
     Asc,
     /// A dump of the registers (`regdump`).
     Psg,
+    /// A Spectrum's own player as Z80 code (`ayemul`).
+    Ay,
 }
 
 impl Format {
@@ -161,6 +219,7 @@ impl Format {
             "sqt" => Some(Self::Sqt),
             "asc" => Some(Self::Asc),
             "psg" => Some(Self::Psg),
+            "ay" => Some(Self::Ay),
             _ => None,
         }
     }
@@ -177,6 +236,7 @@ impl Format {
             Self::Sqt => "SQT",
             Self::Asc => "ASC",
             Self::Psg => "PSG",
+            Self::Ay => "AY",
         }
     }
 
@@ -192,11 +252,12 @@ impl Format {
             Self::Sqt => String::new(),
             Self::Asc => crate::asc::title_author(bytes).0,
             Self::Psg => String::new(),
+            Self::Ay => crate::ayemul::title_author(bytes).0,
         }
     }
 
     /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT,
-    /// 7 ASC, 9 PSG; else PT3).
+    /// 7 ASC, 9 PSG, 10 AY; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
@@ -207,6 +268,7 @@ impl Format {
             6 => Self::Sqt,
             7 => Self::Asc,
             9 => Self::Psg,
+            10 => Self::Ay,
             _ => Self::Pt3,
         }
     }
@@ -294,6 +356,15 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
         Format::Psg => {
             let s = crate::regdump::Song::parse(bytes)?;
             Some((vec![Box::new(s)], crate::regdump::Song::frames(bytes)))
+        }
+        Format::Ay => {
+            let p = crate::ayemul::Player::parse(bytes)?;
+            // a song without a length: three minutes
+            let frames = match p.frames() {
+                0 => 9000,
+                n => n,
+            };
+            Some((vec![Box::new(p)], frames))
         }
     }
 }
@@ -413,6 +484,9 @@ fn pack(events: &mut Vec<u32>, bytes: &[u8]) {
     }
 }
 
+/// The beeper's level when high, against the AY output's scale.
+const BEEPER: f64 = 1.0 / 6.0;
+
 /// One AY piece and its chips.
 pub struct AyStream {
     tunes: Vec<Box<dyn Tune>>,
@@ -424,6 +498,14 @@ pub struct AyStream {
     per_frame: f64,
     /// Output frames left of the current AY frame.
     left: f64,
+    /// Timed writes (`Tune::timed`) still to come in this frame, a queue a chip: the
+    /// output frame in it, register, value; the beeper's changes; the output frame of
+    /// the frame being made; the beeper's level and its high-pass state.
+    queue: Vec<std::collections::VecDeque<(f64, u8, u8)>>,
+    beeps: std::collections::VecDeque<(f64, bool)>,
+    pos: f64,
+    beep: bool,
+    beep_hp: (f64, f64),
     /// AY frames played since the start (not since a seek).
     frame: u64,
     total: u64,
@@ -450,6 +532,8 @@ impl AyStream {
     pub fn with_format(bytes: &[u8], rate: u32, machine: Machine, format: Format) -> Option<Self> {
         let format = if bytes.starts_with(b"PSG\x1a") {
             Format::Psg
+        } else if bytes.starts_with(b"ZXAYEMUL") {
+            Format::Ay
         } else {
             format
         };
@@ -468,6 +552,11 @@ impl AyStream {
             machine,
             per_frame: f64::from(rate) / machine.frame_rate(),
             left: 0.0,
+            queue: Vec::new(),
+            beeps: std::collections::VecDeque::new(),
+            pos: 0.0,
+            beep: false,
+            beep_hp: (0.0, 0.0),
             frame: 0,
             total,
             ended: false,
@@ -539,9 +628,30 @@ impl AyStream {
             .push(CHANNELS | u32::try_from(channels).unwrap_or(0));
         let mut levels = Vec::with_capacity(channels);
         let mut all = Vec::with_capacity(14 * self.tunes.len());
-        for (song, chip) in self.tunes.iter().zip(&mut self.chips) {
+        self.queue.resize_with(self.chips.len(), Default::default);
+        self.pos = 0.0;
+        for (i, (song, chip)) in self.tunes.iter().zip(&mut self.chips).enumerate() {
             let regs = song.regs();
             all.extend_from_slice(&regs);
+            if let Some(timed) = song.timed() {
+                // what the last frame left (its rounding) at once, then this frame's
+                // writes at their places in it
+                for (_, r, v) in self.queue[i].drain(..) {
+                    chip.set_register(r, v);
+                }
+                let at = |t: u32| f64::from(t) / f64::from(timed.frame) * self.per_frame;
+                self.queue[i].extend(timed.writes.iter().map(|&(t, r, v)| (at(t), r, v)));
+                if let Some(&(_, b)) = self.beeps.back() {
+                    self.beep = b;
+                }
+                self.beeps.clear();
+                self.beeps
+                    .extend(timed.beeper.iter().map(|&(t, b)| (at(t), b)));
+                for c in 0..3 {
+                    levels.push(level(&regs, c) | if song.struck(c) { STRUCK } else { 0 });
+                }
+                continue;
+            }
             for (r, &v) in regs.iter().enumerate() {
                 // 13 is the envelope's shape: writing it restarts the envelope, so only
                 // when the song set it (0xFF: unchanged)
@@ -578,7 +688,13 @@ impl AyStream {
                 self.left += self.per_frame;
             }
             let (mut l, mut r) = (0.0, 0.0);
-            for chip in &mut self.chips {
+            for (i, chip) in self.chips.iter_mut().enumerate() {
+                if let Some(q) = self.queue.get_mut(i) {
+                    while q.front().is_some_and(|w| w.0 <= self.pos) {
+                        let (_, reg, v) = q.pop_front().unwrap_or_default();
+                        chip.set_register(reg, v);
+                    }
+                }
                 let (a, b) = chip.render();
                 l += a;
                 r += b;
@@ -588,15 +704,58 @@ impl AyStream {
             // twice that
             #[allow(clippy::cast_precision_loss)] // 1..3
             let gain = 0.48 / self.chips.len() as f64;
+            let beeper = self.beeper();
             #[allow(clippy::cast_possible_truncation)] // audio samples
             {
-                dst[n] = (l * gain) as f32;
-                dst[n + 1] = (r * gain) as f32;
+                dst[n] = (l * gain + beeper) as f32;
+                dst[n + 1] = (r * gain + beeper) as f32;
             }
             n += 2;
             self.left -= 1.0;
+            self.pos += 1.0;
+        }
+        if !self.ended {
+            let part = self.pos / self.per_frame;
+            for t in &mut self.tunes {
+                t.work(part);
+            }
         }
         n
+    }
+
+    /// The beeper in this output frame: the share of it the level was high, at
+    /// `BEEPER` against the AY's scale, without its constant part (a high-pass at 5 Hz).
+    fn beeper(&mut self) -> f64 {
+        if self.beeps.is_empty() && !self.beep && self.beep_hp == (0.0, 0.0) {
+            return 0.0;
+        }
+        let (start, end) = (self.pos, self.pos + 1.0);
+        let (mut high, mut at) = (0.0, start);
+        while let Some(&(t, b)) = self.beeps.front() {
+            if t >= end {
+                break;
+            }
+            let t = t.max(start);
+            if self.beep {
+                high += t - at;
+            }
+            at = t;
+            self.beep = b;
+            self.beeps.pop_front();
+        }
+        if self.beep {
+            high += end - at;
+        }
+        let x = high * BEEPER;
+        let k = 1.0 - 2.0 * std::f64::consts::PI * 5.0 / f64::from(self.rate);
+        let (px, py) = self.beep_hp;
+        let y = x - px + k * py;
+        self.beep_hp = if y.abs() < 1e-9 && x == 0.0 {
+            (0.0, 0.0)
+        } else {
+            (x, y)
+        };
+        y
     }
 
     /// Length of one pass, seconds.
@@ -612,10 +771,16 @@ impl AyStream {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
         let target = ((seconds.max(0.0) * self.machine.frame_rate()) as u64).min(self.total);
         if target < self.frame {
-            for s in &mut self.tunes {
-                s.restart();
-            }
-            self.frame = 0;
+            let back: Vec<u64> = self.tunes.iter_mut().map(|s| s.rewind(target)).collect();
+            // the songs all at one frame (a snapshot each), or all from the start
+            self.frame = if back.windows(2).all(|w| w[0] == w[1]) {
+                back.first().copied().unwrap_or(0)
+            } else {
+                for s in &mut self.tunes {
+                    s.restart();
+                }
+                0
+            };
             self.at = (0, 0);
         }
         while self.frame < target {
@@ -632,6 +797,11 @@ impl AyStream {
         self.left = 0.0;
         self.ended = false;
         self.events.clear();
+        for q in &mut self.queue {
+            q.clear();
+        }
+        self.beeps.clear();
+        self.beep = false;
         #[allow(clippy::cast_precision_loss)] // hours at most
         let at = self.frame as f64 / self.machine.frame_rate();
         at

@@ -135,7 +135,8 @@ fn events_of(bytes: &[u8], machine: Machine, format: Format, chips: usize, name:
         frames += 1;
     }
     assert!(frames >= 45, "{name}: {frames} frames in a second");
-    assert!(audible, "{name}: silent registers");
+    // a `.ay` file may play the beeper only
+    assert!(audible || format == Format::Ay, "{name}: silent registers");
 }
 
 /// The pattern view's rows of each position are the rows the player plays there: as
@@ -402,7 +403,9 @@ fn psg_plays_as_its_source() {
         let (mut tunes, frames) = load(&bytes, Format::Pt3)
             .or_else(|| load(&bytes, format))
             .unwrap_or_else(|| panic!("{path}: not loaded"));
-        if tunes.len() > 1 {
+        // a dump holds one chip, and a register a frame (not a `.ay` player's writes
+        // within it)
+        if tunes.len() > 1 || format == Format::Ay {
             continue;
         }
         total += 1;

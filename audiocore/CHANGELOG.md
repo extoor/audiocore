@@ -56,6 +56,19 @@ file starts with it and that a change to the crate raises it.
   the same chip emulation as the AY formats (`ay_format` 9, or by the `PSG` signature);
   the registers and the channels' views, no patterns. A dump made of a module's registers
   plays as the module bit for bit, from the start and after a seek.
+- `.ay` files (ZXAYEMUL, the Project AY collection; `ayemul`, `ay_format` 10 or the
+  signature): the file's own Z80 player on our own Z80 (`z80`: every instruction with its
+  T-states, the undocumented ones, IXH/IXL, the flags' bits 3 and 5), loaded as the
+  format describes, an interrupt every 70 000 T-states. The AY's writes keep their
+  T-state (`ay::Tune::timed`), the stream sets the registers at that place in the frame:
+  digitised sound plays; the beeper (bit 4 of an even port) too, at a sixth of the AY's
+  scale less its constant part. The next frame's code runs ahead in pieces as the frame
+  sounds (`Tune::work`), not all at once; a seek back starts from a snapshot of the machine
+  every 10 s. The registers frame by frame match the reference's dumps of the test files
+  (a beeper piece and an AY player: every frame; digitised sound: but one sample at a
+  frame's edge in 147 frames of 6 909); the beeper's loudness follows the reference
+  render at 0.994–0.995. `examples/ay_render.rs`
+  renders any AY format and compares it with a reference render.
 
 ## 0.12.0
 

@@ -63,6 +63,13 @@ Besides the formats:
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
   1.7734 MHz), picked with `ay_machine`. Lengths match zxart.ee's to a hundredth of a
   second.
+- **`.ay` files** (ZXAYEMUL, the Project AY collection; `ayemul`): the Spectrum's own
+  player, Z80 code, run on our own emulated Z80 (`z80`, every instruction with its
+  T-states, the undocumented ones too) as the format describes, an interrupt every
+  70 000 T-states (50 Hz of 3.5 MHz). Its writes to the AY keep their place in the frame
+  (`ay::Tune::timed`): digitised sound, written thousands of times a frame, plays; so
+  does the beeper (bit 4 of an even port), mixed in at a sixth of the AY's scale. The
+  first song of a file; its length from the header (none: three minutes).
 - **TurboFM music** (TFC, TFM Music Maker's compiled songs; `tfc`): two YM2203 FM chips,
   six channels, on `fm::opn` (ymfm's OPN, ported); the file whole (it is a few KB, and a
   song jumps back in it), through `mod_*` like a module, at the chips' own rate
@@ -174,7 +181,7 @@ sets it itself.
 ### Formats in a build
 
 Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG),
+`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, AY),
 `vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
 
 ```sh

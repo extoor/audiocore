@@ -33,6 +33,8 @@ pub mod asc;
 #[cfg(feature = "ay")]
 pub mod ay;
 #[cfg(feature = "ay")]
+pub mod ayemul;
+#[cfg(feature = "ay")]
 pub mod aypattern;
 #[cfg(feature = "dsd")]
 pub mod dsd;
@@ -92,6 +94,8 @@ pub mod tracker;
 pub mod vgm;
 #[cfg(feature = "wav")]
 pub mod wav;
+#[cfg(feature = "ay")]
+pub mod z80;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

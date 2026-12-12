@@ -33,6 +33,7 @@ item); until then each format's section is filled by its own tools.
 | AY: PT3 | the same | 447 of 452 files match | to a frame | — | — |
 | AY: STC | the same | 145 of 146 files match | to a frame | — | — |
 | AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
+| AY: `.ay` files (Z80 player) | the reference's register dumps and renders | registers: 2 files every frame (10 481 frames), the digitised one 147 of 6 909 frames off by one sample at the frame's edge; beepers' loudness follows at 0.994–0.995 | snapshot every 10 s | — | 0.13.0, 12.12.2026 |
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
@@ -47,7 +48,25 @@ with `regdump`, and plays dump and module side by side. Every one-chip module of
 — 821 (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC; the 943 TurboSound files are left out: a
 dump holds one chip) — the same samples bit for bit, from the start and after a seek to a
 third of the piece; the length to the frame. A dump with `PSG` at its start plays whatever
-its name says.
+its name says. A dump of the reference player's own (`Illusion.psg` of its test files):
+the same registers in all 10 078 frames.
+
+## AY files (0.13.0, 12.12.2026)
+
+`.ay` files carry their own player, Z80 code; it runs on our Z80 as the format describes.
+Register dumps of the reference (its test files' frame-by-frame dumps): a beeper piece
+(`1bit_mod`, 4 146 frames) and `SongInLines5` (an AY player, 6 335) — every frame; `AYMD39`
+(digitised sound, up to 241 writes a register a frame) — 147 of 6 909 frames differ, each
+by one sample landing on the other side of a frame's edge. Renders against the
+reference's (`examples/ay_render.rs`, Spectrum 128, 44.1 kHz), all ten test files: the
+lengths to the frame; how the loudness follows the reference's, 20 ms by 20 ms — the
+beeper pieces of DiHalt 2010 0.994–0.995 (the waveforms 0.87–0.91; `1bit_mod`, all one
+loudness, its waveform 0.90), `AYMD39` 0.951 (waveform 0.959),
+the chip-only ones 0.61–0.85 as PT3 and STC files of the reference (0.82, 0.82: the
+chips' noise generators and phases differ, not the notes). Our output is 1.28–1.45 times
+louder, as with every AY format. Speed in WebAssembly: 25–41 times real time, a read of
+128 frames at most 3.8 ms (the processor's work spread over the frame), a seek forward
+to the end 0.2–1.6 s, back — from a snapshot, 0–0.13 s.
 
 ## DST (0.13.0, 12.12.2026)
 

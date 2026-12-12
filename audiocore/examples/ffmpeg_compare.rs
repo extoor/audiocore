@@ -1,4 +1,4 @@
-//! The engine's streaming decoders (MP3, FLAC, WAV, Ogg Vorbis, AAC) against FFmpeg,
+//! The engine's streaming decoders (MP3, FLAC, WAV, Ogg Vorbis and Opus, AAC) against FFmpeg,
 //! file by file.
 //!
 //! Each file is fed in chunks, as the player downloads it, and read as the worklet reads
@@ -159,7 +159,7 @@ fn run_aac(mut s: AacPush, data: &[u8], from: usize) -> (Vec<f32>, AacPush) {
 fn kind(path: &str) -> Option<&'static str> {
     let l = path.to_ascii_lowercase();
     [
-        "mp3", "flac", "wav", "ogg", "oga", "aac", "m4a", "mp4", "m4b",
+        "mp3", "flac", "wav", "ogg", "oga", "opus", "aac", "m4a", "mp4", "m4b",
     ]
     .into_iter()
     .find(|k| l.ends_with(&format!(".{k}")))
@@ -169,7 +169,7 @@ fn new_dec(kind: &str) -> Dec {
     match kind {
         "mp3" => Dec::Mp3(Box::new(Mp3Stream::new())),
         "flac" => Dec::Flac(FlacPush::new()),
-        "ogg" | "oga" => Dec::Ogg(Box::new(OggPush::new())),
+        "ogg" | "oga" | "opus" => Dec::Ogg(Box::new(OggPush::new())),
         _ => Dec::Wav(WavPush::new()),
     }
 }
@@ -447,14 +447,14 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
                 }
             )
         }
-        ("ogg" | "oga", Dec::Ogg(w)) => {
+        ("ogg" | "oga" | "opus", Dec::Ogg(w)) => {
             // the page's way: the head, then the bytes from the time at the average
-            // bitrate, two seconds early; the stream finds a page and drops to the target
+            // bitrate, four seconds early; the stream finds a page and drops to the target
             let Some(start) = w.audio_start() else {
                 return "no head".into();
             };
             let frames = full.len() as f64 / 2.0;
-            let guess = (at - 2.0).max(0.0) / (frames / f64::from(rate));
+            let guess = (at - 4.0).max(0.0) / (frames / f64::from(rate));
             let off = start + (guess * (data.len() - start) as f64) as usize;
             let (out, d) = run(
                 Dec::Ogg(Box::new(OggPush::starting_at(target))),
@@ -659,9 +659,12 @@ fn main() -> ExitCode {
                 );
             }
         }
-        if kind == "ogg" || kind == "oga" {
-            let reference = match std::env::var("VORBIS_REF") {
-                Ok(prog) => Command::new(prog)
+        // Opus: libopus, Xiph's reference library, through FFmpeg
+        let opus = data.windows(8).take(1 << 12).any(|w| w == b"OpusHead");
+        let lib = if opus { "libopus" } else { "libvorbis" };
+        if matches!(kind, "ogg" | "oga" | "opus") {
+            let reference = match std::env::var("VORBIS_REF").ok().filter(|_| !opus) {
+                Some(prog) => Command::new(prog)
                     .arg(path)
                     .output()
                     .map_err(|e| e.to_string())
@@ -675,7 +678,7 @@ fn main() -> ExitCode {
                             .collect();
                         (v, rate)
                     }),
-                Err(_) => ffmpeg(path, Some("libvorbis")),
+                None => ffmpeg(path, Some(lib)),
             };
             match reference {
                 Ok((reference, _)) => {
@@ -684,14 +687,14 @@ fn main() -> ExitCode {
                         let d = diff(&reference, x, l);
                         let n = reference.len() / 2;
                         println!(
-                            "     {name}: {who} against libvorbis: length {} vs {n}, lag {l}, max {:.2e}, {}",
+                            "     {name}: {who} against {lib}: length {} vs {n}, lag {l}, max {:.2e}, {}",
                             x.len() / 2,
                             d.max,
                             db(d.snr)
                         );
                     }
                 }
-                Err(e) => println!("     {name}: libvorbis: {e}"),
+                Err(e) => println!("     {name}: {lib}: {e}"),
             }
         }
     }

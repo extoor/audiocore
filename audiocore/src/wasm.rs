@@ -18,7 +18,7 @@ use crate::dsd::DsdPush;
 use crate::etracker::{self, EtrackerStream};
 #[cfg(feature = "flac")]
 use crate::flac::{FlacPush, FlacStream};
-#[cfg(feature = "ogg")]
+#[cfg(any(feature = "ogg", feature = "opus"))]
 use crate::ogg::OggPush;
 use crate::resample::Resampler;
 #[cfg(feature = "tfc")]
@@ -35,7 +35,7 @@ use std::sync::Mutex;
 #[cfg(feature = "saa")]
 const ETRACKER_FORMAT: u32 = 8;
 
-/// A stream fed as it downloads, besides MP3: FLAC, WAV, DSD, Ogg Vorbis, AAC or VGM.
+/// A stream fed as it downloads, besides MP3: FLAC, WAV, DSD, Ogg (Vorbis, Opus), AAC or VGM.
 /// The `flac_*` functions serve them all (`flac_new`, `wav_new`, `dsd_new`, `ogg_new`,
 /// `aac_new` or `vgm_new` makes one; each only in a build with its format).
 trait Push {
@@ -180,7 +180,7 @@ impl Push for DsdPush {
     }
 }
 
-#[cfg(feature = "ogg")]
+#[cfg(any(feature = "ogg", feature = "opus"))]
 impl Push for OggPush {
     common!(OggPush);
     fn rate(&self) -> u32 {
@@ -1053,12 +1053,12 @@ pub extern "C" fn dsd_new(first: f64, skip: f64) -> u32 {
     )))
 }
 
-/// An Ogg Vorbis stream, played with the `flac_*` functions: its bytes come with
+/// An Ogg Vorbis or Opus stream, played with the `flac_*` functions: its bytes come with
 /// `flac_push`, from the file's start, or (after a seek) its head (up to
 /// `flac_audio_start`) and then bytes from anywhere before frame `target`: the stream
 /// finds a page, learns where it is from its granule position and drops the frames up to
 /// the target (`flac_first_sample` says where it landed).
-#[cfg(feature = "ogg")]
+#[cfg(any(feature = "ogg", feature = "opus"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn ogg_new(target: f64) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a frame number

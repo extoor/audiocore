@@ -15,7 +15,8 @@ track to the next on the very next sample.
 | FLAC | `.flac` | as it downloads | from a seek point, to the sample | FFmpeg bit for bit |
 | WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
 | DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
-| Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~2 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
+| Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~4 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
+| Ogg Opus (SILK, CELT, hybrid; up to 5.1) | `.opus` | as it downloads | as Vorbis | libopus 71–84 dB, SILK bit for bit |
 | AAC: LC, HE-AAC, HE-AAC v2 (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
 | VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
 | MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
@@ -88,10 +89,22 @@ Besides the formats:
   or damage) and lewton's packet decoder. The granule positions give the length (the
   last page's) and gapless play: the encoder's lead-in and the last page's tail are cut
   off exactly. A seek: the head (up to the first audio page), then the bytes from about
-  2 s before the time; the stream places itself by the next page's granule and drops the
-  frames up to the target, the samples of the decode from the start, bit for bit. Of
-  more channels the front left and right. A chained file plays its first stream; Opus
-  in Ogg is not played.
+  4 s before the time (a page may last 2 s); the stream places itself by the next page's
+  granule and drops the frames up to the target, the samples of the decode from the
+  start, bit for bit. Of more channels the front left and right.
+- **Ogg Opus** (`.opus`, or an Opus stream in `.ogg`; RFC 7845), the same way and through
+  the same reader: [opus-pure](https://github.com/stephenberry/opus-pure)'s decoder (a
+  port of libopus to Rust): SILK, CELT and hybrid, frames of 2.5 to 120 ms, mono, stereo
+  and the surround layouts of mapping family 1 (up to 7.1, of which the front pair is
+  played); always at 48 kHz, the header's gain applied, the pre-skip cut off. A seek as
+  Vorbis': the decoder starts from a state of its own and settles on the 4 s before the
+  time (RFC 7845 4.6), then the samples are those from the start (SILK within 60 dB).
+  Its own feature, `opus` (the page reader is shared with `ogg`; a build with `ogg` and
+  without `opus` finds no stream in an Opus file: the track ends at once).
+- **Chained Ogg files** (streams one after another, Vorbis or Opus): played through, each
+  link's positions counted on from the last one's end (gapless); a link at another rate
+  ends the track. The page knows such a file by its last page (another stream's): its
+  length is guessed from the bitrate, a seek starts from the file's start.
 - **AAC**: LC, HE-AAC and HE-AAC v2, streaming the same way (`aac_new`, then `flac_*`;
   `aac::AacPush`, `mp4`, `sbr`, `ps`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
   intensity stereo, PNS, sine and KBD windows, long and eight short blocks, the IMDCT
@@ -151,7 +164,7 @@ sets it itself.
 ### Formats in a build
 
 Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
+`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
 `vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
 
 ```sh
@@ -167,14 +180,15 @@ skipped. Sizes (wasm32, release; gzip -9):
 
 | Formats | bytes | gzip |
 |---|---|---|
-| all | 1,400,525 | 546,257 |
+| all | 1,620,015 | 636,259 |
 | none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
 | `mp3` | 94,628 | 41,878 |
-| `aac` | 183,580 | 76,973 |
-| `mp3,aac` | 238,324 | 103,597 |
-| `mp3,flac,wav,ogg,aac` | 373,278 | 158,593 |
-| `mp3,flac,wav,dsd,ogg,aac` | 389,236 | 165,247 |
-| `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,932 |
+| `aac` | 207,731 | 86,277 |
+| `opus` | 247,378 | 101,643 |
+| `mp3,aac` | 262,475 | 113,575 |
+| `mp3,flac,wav,ogg,aac` | 397,932 | 167,837 |
+| `mp3,flac,wav,dsd,ogg,opus,aac` | 611,090 | 255,973 |
+| `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,822 |
 
 CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
 Tests and examples of a format need it (`required-features`).
@@ -240,12 +254,12 @@ the stream drops the frames itself):
 | `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them |
 | `dsd_warmup(h) -> f64` | the frames a seek drops at least (the filters' reach) |
 
-Ogg Vorbis (`ogg::OggPush`) too (no seek points, no skip: the stream finds its place
+Ogg Vorbis and Opus (`ogg::OggPush`) too (no seek points, no skip: the stream finds its place
 itself; `flac_total_frames` is -1: the length is the last page's granule, read by the page):
 
 | Function | |
 |----------|-|
-| `ogg_new(target) -> h` | an Ogg Vorbis stream; after a seek, `target` is the frame it plays from (the bytes after its head start a little before it); `flac_first_sample` is where it landed |
+| `ogg_new(target) -> h` | an Ogg Vorbis or Opus stream (chained too); after a seek, `target` is the frame it plays from (the bytes after its head start a little before it); `flac_first_sample` is where it landed |
 
 AAC (`aac::AacPush`) too; an MP4 stream may need bytes from elsewhere in the file:
 
@@ -377,7 +391,7 @@ AUDIOCORE_AY_PSG=path/to/a.stp=path/to/a.psg cargo test --release -p audiocore -
 AUDIOCORE_FLAC=path/to/a.flac=path/to/a.wav cargo test --release -p audiocore --test flac -- --nocapture
 AUDIOCORE_WAV=path/to/a.wav:path/to/b.wav cargo test --release -p audiocore --test wav -- --nocapture
 AUDIOCORE_DSD=path/to/a.dsf:path/to/b.dff cargo test --release -p audiocore --test dsd -- --nocapture
-AUDIOCORE_OGG=path/to/a.ogg:path/to/b.oga cargo test --release -p audiocore --test ogg -- --nocapture
+AUDIOCORE_OGG=path/to/a.ogg:path/to/b.opus cargo test --release -p audiocore --test ogg -- --nocapture
 AUDIOCORE_AAC=path/to/a.m4a:path/to/b.aac cargo test --release -p audiocore --test aac -- --nocapture
 AUDIOCORE_VGM_REF=path/to/a.vgm=path/to/a.raw cargo test --release -p audiocore --lib matches_ymfm -- --nocapture
 AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audiocore --lib midi sf2 -- --nocapture
@@ -398,9 +412,11 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
 - `dsd`: every frame comes out, the length is the one the head gives; seeks the player's
   way (the head, then the bytes from a seek unit, the warm-up dropped) give the same
   samples, bit for bit.
-- `ogg`: the length is the last page's granule position; seeks the player's way (the
-  head, then the bytes from 2 s before the time) land on the target and give the same
-  samples, bit for bit; damaged and cut copies end without a panic.
+- `ogg` (Vorbis and Opus files, chained too): the length is the last page's granule
+  position (of a chained file the links' together, Opus' pre-skip off); seeks the
+  player's way (the head, then the bytes from 4 s before the time; into a later link,
+  from the start) land on the target and give the same samples, bit for bit (Opus within
+  60 dB: its decoder converges); damaged and cut copies end without a panic.
 - `aac`: the bytes in 64 KB chunks, answering the stream's `want`; an MP4 file's length
   is its edit's, nine seeks land on the target with the same samples, bit for bit (a
   file with PNS: another noise); damaged and cut copies end without a panic.
@@ -436,6 +452,18 @@ the same length to the frame and no lag, 131 dB against FFmpeg and against libvo
 (the largest difference 4·10⁻⁷; FFmpeg and mpv against libvorbis 136 dB), seeks at 25,
 50 and 80% land on the frame with the same samples. Decoding speed (WebAssembly): 210–255
 times real time, 5.1 112.
+
+Ogg Opus (`ffmpeg_compare -- a.opus`) is checked against FFmpeg's own Opus decoder and
+against libopus, Xiph's reference library (FFmpeg's `libopus`). Files by libopus from
+music: 30 s at 64, 128 and 256 kbit/s (60 ms frames), 24 kbit/s (hybrid), 12 kbit/s mono
+at 16 kHz (SILK), 5.1 at 256 kbit/s, 0.3 s on one page, two chained links (Opus, and
+Vorbis): the same length to the frame and no lag; against libopus 79.1–84.4 dB, hybrid
+81.3, 5.1 71.5 (FFmpeg's own 70.4), SILK bit for bit (FFmpeg's own decoder against
+libopus: 25–74 dB, SILK a sample late); the chained files against their links decoded apart 77–85 dB.
+opus-pure's decode of the RFC 8251 test vectors gives the reference final range on all
+of their 21,875 packets. Seeks at 25, 50 and 80% land on the frame with the same samples
+(SILK 70 dB: its decoder converges slower). Speed (WebAssembly): 155–475 times real time,
+5.1 58.
 
 DSD is checked against an exact reference and against FFmpeg (the decoder of VLC, mpv,
 Kodi) and the mpv player. Test files are made from any music by our own fifth-order
@@ -504,6 +532,9 @@ and CI checks that the changelog starts with it and that a change to the crate r
   chips, written anew in `src/saa.rs`;
 - [lewton](https://github.com/RustAudio/lewton) (MIT or Apache-2.0): the Vorbis packet
   decoder (without its Ogg reader: the pages are read here);
+- [opus-pure](https://github.com/stephenberry/opus-pure) by Stephen Berry (BSD-3-Clause,
+  as libopus, by Xiph.Org and the other authors of libopus): the Opus decoder, a port of
+  libopus (its Ogg reader not used);
 - the Huffman codebooks of AAC, SBR and parametric stereo and SBR's noise table are
   rebuilt, as data, from the tables of PacketVideo's AAC decoder (Android, Apache-2.0,
   the notices in `src/aac_tables.rs` and `src/sbr_tables.rs`); the decoder itself is

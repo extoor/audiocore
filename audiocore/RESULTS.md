@@ -19,6 +19,7 @@ item); until then each format's section is filled by its own tools.
 | AAC Main, LTP, 960, CCE | ISO/IEC 14496-26 reference waveforms; FFmpeg | as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960 121.8–123.1, CCE 112.8–116.1 | MP4: to the sample, bit for bit | 137–458× (native) | 0.13.0, 12.12.2026 |
 | HE-AAC v2 (parametric stereo) | FFmpeg | 131.6–132.5 dB, lag 0, the same length; phases (IPD/OPD), 20 and 34 bands | as HE-AAC | 128–209× | 0.12.0, 06.12.2026 |
 | Ogg Vorbis | FFmpeg, libvorbis | 131 dB (FFmpeg and mpv against libvorbis 136 dB) | to the sample, bit for bit | 112–255× | 0.11.0, 06.12.2026 |
+| Ogg Opus (SILK, CELT, hybrid), chained Ogg | libopus; FFmpeg | 71.5–84.4 dB, SILK bit for bit (FFmpeg's own 17–74); the same length | to the sample (SILK 70 dB) | 58–474× | 0.13.0, 12.12.2026 |
 | DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
 | FLAC | FFmpeg | bit for bit | to the sample | — | — |
 | WAV (8–32 bits, float) | FFmpeg | bit for bit | to the frame | — | — |
@@ -33,6 +34,34 @@ item); until then each format's section is filled by its own tools.
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
+
+## Ogg Opus and chained Ogg files (0.13.0, 12.12.2026)
+
+`ffmpeg_compare` against libopus, Xiph's reference library (FFmpeg's `libopus` decoder),
+and FFmpeg's own Opus decoder; files encoded by libopus from music (30 s, but where
+said). The decoder is opus-pure's (a port of libopus); on the RFC 8251 test vectors its
+final range is the reference one on all 21,875 packets.
+
+| file | ours vs libopus | FFmpeg's own vs libopus |
+|---|---|---|
+| stereo 128 kbit/s | 84.4 dB | 73.2 dB |
+| stereo 64 kbit/s | 79.1 dB | 46.3 dB |
+| stereo 256 kbit/s, 60 ms frames | 82.2 dB | 74.2 dB |
+| stereo 24 kbit/s (hybrid) | 81.3 dB | 25.0 dB |
+| mono 12 kbit/s, 16 kHz (SILK) | bit for bit | 17.4 dB (a sample late) |
+| 5.1, 256 kbit/s | 71.5 dB | 70.4 dB |
+| 0.3 s on one page | 83.6 dB | 69.2 dB |
+| two chained links | 83–85 dB against each link apart | — |
+
+The same length to the frame and no lag everywhere (the pre-skip and the end cut by the
+granule positions; one page of 0.3 s too). The chained files — two links of Opus, and two
+of Vorbis — against their links decoded apart: Opus 83–85 dB a second, Vorbis 77–83 (as
+libvorbis). Seeks at 25, 50 and 80%, the bytes from 4 s before the time: the same samples
+but one of SILK at 70 dB (its decoder converges slower); with 2 s, a 5.1 file's seek
+landed on a page 6 ms before the time (its pages last up to 2 s) and was off for half a
+second — hence 4. Speed (WebAssembly, opus-pure built for size): 155–264 times real time
+in stereo, SILK 474, 5.1 58. The module grew by 195 KB (gzip 80 KB); built for speed it
+is 70 KB more and 15–20% faster.
 
 ## AAC against the conformance references (0.13.0, 12.12.2026)
 

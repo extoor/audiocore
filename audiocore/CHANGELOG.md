@@ -26,6 +26,17 @@ file starts with it and that a change to the crate raises it.
 - Checked against the reference waveforms of the MPEG-4 conformance streams (ISO/IEC
   14496-26) at all rates, as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960-sample
   frames 121.8–123.1, CCE 112.8–116.1. Not played: SSR.
+- Opus in Ogg (`.opus`; RFC 7845), a feature of its own (`opus`): opus-pure's decoder (a
+  port of libopus, BSD-3-Clause) through the same page reader as Vorbis (`ogg_new`): SILK,
+  CELT and hybrid, mono, stereo and the surround layouts of mapping family 1, at 48 kHz,
+  the header's gain, the pre-skip cut. Against libopus 71.5–84.4 dB, SILK bit for bit.
+  opus-pure is built for size (`opt-level = "s"`: 70 KB less, 15–20% slower).
+- Chained Ogg files (Vorbis or Opus links one after another) play through, gapless; a link
+  at another rate ends the track. Before, the first link only.
+- A stream all on one page: its start is the stream's start (the page's granule position
+  is its end, the padding cut there), not that position less the frames decoded.
+- `ffmpeg_compare`: `.opus`, and libopus as the reference of Opus files; Ogg seeks with
+  the bytes from 4 s before the time, as the player now asks.
 - `ffmpeg_compare`: `$AUDIOCORE_REF_WAV` (the decoder's reference output, ours and
   FFmpeg's against it; a pair of files for more channels, `$AUDIOCORE_REF_PAIR`),
   `$AUDIOCORE_DUMP`, and the speed of ours.

@@ -57,7 +57,7 @@ Besides the formats:
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC), and PSG register dumps (`regdump`), on emulated
+  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA, and ST1, the files of version 1.x) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC, and AS0 of version 0.x), and PSG register dumps (`regdump`), on emulated
   AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
@@ -188,7 +188,7 @@ sets it itself.
 ### Formats in a build
 
 Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, AY, YM, VTX, AYC),
+`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, AS0, ST1, PSG, AY, YM, VTX, AYC),
 `vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
 
 ```sh

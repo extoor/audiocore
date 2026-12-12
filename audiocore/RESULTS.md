@@ -35,6 +35,7 @@ item); until then each format's section is filled by its own tools.
 | AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
 | AY: `.ay` files (Z80 player) | the reference's register dumps and renders | registers: 2 files every frame (10 481 frames), the digitised one 147 of 6 909 frames off by one sample at the frame's edge; beepers' loudness follows at 0.994–0.995 | snapshot every 10 s | — | 0.13.0, 12.12.2026 |
 | AY: YM, VTX, AYC dumps | the reference's register dumps and renders | 6 of 6 files, every frame (54 444); renders: loudness follows at 0.63–0.88 | — | — | 0.13.0, 12.12.2026 |
+| AY: ST1, AS0 | the reference's register dumps | 4 of 4 files, every frame (29 184) | — | — | 0.13.0, 12.12.2026 |
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.

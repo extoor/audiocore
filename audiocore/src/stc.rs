@@ -344,6 +344,158 @@ pub fn parse(b: &[u8]) -> Option<Player<StcSynth>> {
     Some(Player::new(song, synth))
 }
 
+/// Sound Tracker 1.x's own files (`.st1`, not compiled): 15 samples of 130 bytes (32
+/// levels, 32 noises with the masks, 32 effects as words, loop and its length), 256
+/// positions (pattern number from 1, transposition) and the count less one, 17 ornaments
+/// of 32 offsets, the tempo, the rows a pattern, then the patterns: 64 rows of three
+/// cells of 3 bytes (the note: rest bit, halftone from A, octave; sample and effect;
+/// the effect's value or the ornament).
+const ST1_SAMPLE: usize = 130;
+const ST1_POSITIONS: usize = 15 * ST1_SAMPLE;
+const ST1_LENGTH: usize = ST1_POSITIONS + 512;
+const ST1_ORNAMENTS: usize = ST1_LENGTH + 1;
+const ST1_TEMPO: usize = ST1_ORNAMENTS + 17 * 32;
+const ST1_PATTERNS: usize = ST1_TEMPO + 2;
+const ST1_PATTERN: usize = 64 * 9;
+
+/// A Sound Tracker 1.x module (`.st1`), ready to play; `None` if the bytes are not one.
+pub fn parse_st1(b: &[u8]) -> Option<Player<StcSynth>> {
+    if b.len() < ST1_PATTERNS + ST1_PATTERN || b.len() > 0x10000 {
+        return None;
+    }
+    let mut samples = vec![Sample::default(); 16];
+    for (i, sample) in samples.iter_mut().enumerate().skip(1) {
+        let raw = &b[(i - 1) * ST1_SAMPLE..i * ST1_SAMPLE];
+        let mut lines = [Line::default(); 32];
+        for (k, line) in lines.iter_mut().enumerate() {
+            let (level, n) = (raw[k], raw[32 + k]);
+            let e = u16::from_le_bytes([raw[64 + 2 * k], raw[65 + 2 * k]]);
+            if level > 15 || n & 0x20 != 0 || e >> 8 > 0x1F {
+                return None;
+            }
+            let v = i32::from(e & 0xFFF);
+            *line = Line {
+                level,
+                noise: n & 31,
+                noise_off: n & 0x80 != 0,
+                tone_off: n & 0x40 != 0,
+                effect: if e & 0x1000 != 0 { v } else { -v },
+            };
+        }
+        let (start, len) = (usize::from(raw[128]), usize::from(raw[129]));
+        if start > 31 || len > 31 {
+            return None;
+        }
+        *sample = Sample {
+            lines,
+            loops: start > 0,
+            looping: start,
+            loop_end: (start + len).min(32),
+        };
+    }
+    let (tempo, rows) = (b[ST1_TEMPO], usize::from(b[ST1_TEMPO + 1]));
+    let count = usize::from(b[ST1_LENGTH]) + 1;
+    if !(2..=15).contains(&tempo) || !(32..=64).contains(&rows) || count > 128 {
+        return None;
+    }
+    let stored = 1 + (b.len() - ST1_PATTERNS - ST1_PATTERN) / ST1_PATTERN;
+    let mut positions = Vec::with_capacity(count);
+    let mut patterns: Vec<Vec<rows::Row>> = vec![Vec::new(); 32];
+    for i in 0..count {
+        let (number, shift) = (b[ST1_POSITIONS + 2 * i], b[ST1_POSITIONS + 2 * i + 1]);
+        if !(1..=32).contains(&number) {
+            return None;
+        }
+        let pattern = usize::from(number - 1);
+        if patterns[pattern].is_empty() {
+            patterns[pattern] = if pattern < stored {
+                st1_pattern(&b[ST1_PATTERNS + pattern * ST1_PATTERN..], rows)
+            } else {
+                vec![Default::default(); rows]
+            };
+        }
+        positions.push(Position {
+            pattern,
+            transposition: shift.cast_signed(),
+        });
+    }
+    let mut ornaments = vec![[0i8; 32]; 16];
+    for (i, ornament) in ornaments.iter_mut().enumerate() {
+        for (k, o) in ornament.iter_mut().enumerate() {
+            *o = b[ST1_ORNAMENTS + 32 * i + k].cast_signed();
+        }
+    }
+    let song = Song {
+        tempo,
+        positions,
+        loop_position: 0,
+        patterns,
+    };
+    let mut synth = StcSynth {
+        samples,
+        ornaments,
+        channels: Default::default(),
+        env_shape: 0,
+        env_period: 0,
+    };
+    synth.reset();
+    Some(Player::new(song, synth))
+}
+
+/// The rows of a Sound Tracker 1.x pattern. A cell without a note does nothing; an
+/// envelope already set on the channel in this pattern is not set again (nor restarted).
+fn st1_pattern(p: &[u8], rows: usize) -> Vec<rows::Row> {
+    // the halftones from the note's bits 3..6, from A; 0xFF: none
+    const HALFTONES: [u8; 16] = [0xFF, 0xFF, 9, 10, 11, 0xFF, 0, 1, 2, 3, 4, 0xFF, 5, 6, 7, 8];
+    let mut env = [(0u8, 0u8); 3];
+    (0..rows)
+        .map(|r| {
+            let mut row: rows::Row = Default::default();
+            for (c, (slot, env)) in row.iter_mut().zip(&mut env).enumerate() {
+                let [note, es, param] =
+                    [p[9 * r + 3 * c], p[9 * r + 3 * c + 1], p[9 * r + 3 * c + 2]];
+                let mut cell = Cell::default();
+                if note & 0x80 != 0 {
+                    cell.enabled = Some(false);
+                    *slot = Some(cell);
+                    continue;
+                }
+                let half = HALFTONES[usize::from((note >> 3) & 15)];
+                if note & 0x78 == 0 || half == 0xFF {
+                    continue;
+                }
+                cell.enabled = Some(true);
+                cell.note = Some(half + 12 * (note & 7));
+                if es >> 4 != 0 {
+                    cell.sample = Some(es >> 4);
+                }
+                match es & 15 {
+                    15 => {
+                        cell.ornament = Some(param & 15);
+                        cell.commands.push(Command::EnvelopeOff);
+                        env.0 = 0;
+                    }
+                    e @ (8 | 10 | 12 | 13 | 14) => {
+                        if (e, param) != *env {
+                            *env = (e, param);
+                            cell.ornament = Some(0);
+                            cell.commands.push(Command::Envelope(e, u16::from(param)));
+                        }
+                    }
+                    1 => {
+                        cell.ornament = Some(0);
+                        cell.commands.push(Command::EnvelopeOff);
+                        env.0 = 0;
+                    }
+                    _ => {}
+                }
+                *slot = Some(cell);
+            }
+            row
+        })
+        .collect()
+}
+
 /// The name KSA's compiler puts at byte 9 of Sound Tracker 3 modules.
 const ST3_ID: &[u8] = b"KSA SOFTWARE COMPILATION OF ";
 const ST3_SAMPLE_SIZE: usize = 130;
@@ -520,6 +672,59 @@ mod tests {
         assert_eq!(u16::from(regs[0]) | u16::from(regs[1]) << 8, NOTES[0x20]);
         p.tick();
         assert_eq!(Tune::regs(&p)[8], 12);
+    }
+
+    /// A small Sound Tracker 1.x module: one position of a 32-row pattern, a note on
+    /// sample 1 (levels 15, 12, then 0) in channel A at row 0.
+    fn st1() -> Vec<u8> {
+        let mut b = vec![0u8; ST1_PATTERNS + ST1_PATTERN];
+        b[0] = 15;
+        b[1] = 12;
+        b[ST1_POSITIONS] = 1;
+        b[ST1_TEMPO] = 3;
+        b[ST1_TEMPO + 1] = 32;
+        // C of octave 1: halftone 6 (C) in bits 3..6, the octave below
+        b[ST1_PATTERNS] = (6 << 3) | 1;
+        b[ST1_PATTERNS + 1] = 0x10;
+        b
+    }
+
+    #[test]
+    fn st1_plays() {
+        let mut p = parse_st1(&st1()).expect("a module");
+        assert_eq!(p.frames(), 32 * 3);
+        p.tick();
+        let regs = Tune::regs(&p);
+        assert_eq!(regs[8], 15);
+        assert_eq!(u16::from(regs[0]) | u16::from(regs[1]) << 8, NOTES[12]);
+        p.tick();
+        assert_eq!(Tune::regs(&p)[8], 12);
+        let mut bad = st1();
+        bad[ST1_TEMPO + 1] = 70;
+        assert!(parse_st1(&bad).is_none(), "more rows than a pattern holds");
+    }
+
+    #[test]
+    fn st1_hostile_bytes_do_not_panic() {
+        let good = st1();
+        let mut cases: Vec<Vec<u8>> = [0, 100, ST1_PATTERNS, good.len() - 1]
+            .iter()
+            .map(|&n| good[..n].to_vec())
+            .collect();
+        for i in (0..good.len()).step_by(7) {
+            for v in [0x00, 0x0F, 0x1F, 0x20, 0x41, 0x80, 0xFF] {
+                let mut b = good.clone();
+                b[i] = v;
+                cases.push(b);
+            }
+        }
+        for b in cases {
+            if let Some(mut p) = parse_st1(&b) {
+                for _ in 0..p.frames().min(300) + 10 {
+                    p.tick();
+                }
+            }
+        }
     }
 
     #[test]

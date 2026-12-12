@@ -75,6 +75,12 @@ file starts with it and that a change to the crate raises it.
   chip's clock and frame rate the file names (`Tune::machine`). LHA's `-lh5-` by our own
   unpacker (`lh5`; an archive is checked by its CRC). The registers of the reference's
   test files match in every frame (6 files, 54 444 frames).
+- Sound Tracker 1.x's own files (`.st1`, `stc::parse_st1`, `ay_format` 14): the
+  uncompiled module (samples, positions, ornaments, the patterns as rows of cells) on the
+  STC player; an envelope set again with the same values in a pattern is not restarted.
+  ASC Sound Master 0.x (`.as0`, `asc::Song::parse_v0`, `ay_format` 15): its header read as
+  1.x's (no loop position). The registers of the reference's test files match in every
+  frame (ST1: 2 files, 20 800 frames; AS0: 2, 8 384).
 
 ## 0.12.0
 

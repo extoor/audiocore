@@ -237,6 +237,10 @@ pub enum Format {
     Ym,
     Vtx,
     Ayc,
+    /// Sound Tracker 1.x's own files (not compiled).
+    St1,
+    /// ASC Sound Master 0.x.
+    As0,
 }
 
 impl Format {
@@ -256,6 +260,8 @@ impl Format {
             "ym" => Some(Self::Ym),
             "vtx" => Some(Self::Vtx),
             "ayc" => Some(Self::Ayc),
+            "st1" => Some(Self::St1),
+            "as0" => Some(Self::As0),
             _ => None,
         }
     }
@@ -276,6 +282,8 @@ impl Format {
             Self::Ym => "YM",
             Self::Vtx => "VTX",
             Self::Ayc => "AYC",
+            Self::St1 => "ST1",
+            Self::As0 => "AS0",
         }
     }
 
@@ -295,6 +303,10 @@ impl Format {
             Self::Ym | Self::Vtx | Self::Ayc => {
                 self.dump(bytes).map(|d| d.title).unwrap_or_default()
             }
+            Self::St1 => String::new(),
+            Self::As0 => crate::asc::v0_as_v1(bytes)
+                .map(|b| crate::asc::title_author(&b).0)
+                .unwrap_or_default(),
         }
     }
 
@@ -303,6 +315,9 @@ impl Format {
         match self {
             Self::Asc => crate::asc::title_author(bytes).1,
             Self::Ay => crate::ayemul::title_author(bytes).1,
+            Self::As0 => crate::asc::v0_as_v1(bytes)
+                .map(|b| crate::asc::title_author(&b).1)
+                .unwrap_or_default(),
             Self::Ym | Self::Vtx | Self::Ayc => {
                 self.dump(bytes).map(|d| d.author).unwrap_or_default()
             }
@@ -320,7 +335,7 @@ impl Format {
     }
 
     /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT,
-    /// 7 ASC, 9 PSG, 10 AY, 11 YM, 12 VTX, 13 AYC; else PT3).
+    /// 7 ASC, 9 PSG, 10 AY, 11 YM, 12 VTX, 13 AYC, 14 ST1, 15 AS0; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
@@ -335,6 +350,8 @@ impl Format {
             11 => Self::Ym,
             12 => Self::Vtx,
             13 => Self::Ayc,
+            14 => Self::St1,
+            15 => Self::As0,
             _ => Self::Pt3,
         }
     }
@@ -430,6 +447,16 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
                 0 => 9000,
                 n => n,
             };
+            Some((vec![Box::new(p)], frames))
+        }
+        Format::As0 => {
+            let s = crate::asc::Song::parse_v0(bytes)?;
+            let frames = s.frames();
+            Some((vec![Box::new(s)], frames))
+        }
+        Format::St1 => {
+            let mut p = crate::stc::parse_st1(bytes)?;
+            let frames = p.frames();
             Some((vec![Box::new(p)], frames))
         }
         Format::Ym | Format::Vtx | Format::Ayc => {

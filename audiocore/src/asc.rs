@@ -90,6 +90,12 @@ pub struct Song {
 
 impl Song {
     /// Reads one ASC Sound Master module; `None` if it is not one.
+    /// An ASC Sound Master 0.x module (`.as0`): the header of 1.x but without the loop
+    /// position (the song loops to its start).
+    pub fn parse_v0(b: &[u8]) -> Option<Self> {
+        Self::parse(&v0_as_v1(b)?)
+    }
+
     pub fn parse(b: &[u8]) -> Option<Self> {
         if b.len() < 10 || b.len() > 0x10000 {
             return None;
@@ -649,5 +655,36 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// A 0.x module as 1.x has it: the loop position (0) after the tempo, every offset of the
+/// header one byte on.
+pub fn v0_as_v1(b: &[u8]) -> Option<Vec<u8>> {
+    if b.len() < 9 || b.len() >= 0xFFFF {
+        return None;
+    }
+    let mut v = Vec::with_capacity(b.len() + 1);
+    v.extend_from_slice(&[b[0], 0]);
+    v.extend_from_slice(&b[1..]);
+    for at in [2, 4, 6] {
+        let o = u16::from_le_bytes([v[at], v[at + 1]]).checked_add(1)?;
+        v[at..at + 2].copy_from_slice(&o.to_le_bytes());
+    }
+    Some(v)
+}
+
+#[cfg(test)]
+mod v0_tests {
+    use super::*;
+
+    #[test]
+    fn a_v0_header_reads_as_v1() {
+        // tempo 3, patterns at 20, samples at 30, ornaments at 40, two positions
+        let v0 = [3, 20, 0, 30, 0, 40, 0, 2, 0, 1, 0xAA];
+        let v1 = v0_as_v1(&v0).unwrap();
+        assert_eq!(v1, [3, 0, 21, 0, 31, 0, 41, 0, 2, 0, 1, 0xAA]);
+        assert_eq!(v0_as_v1(&[3, 0xFF, 0xFF, 0, 0, 0, 0, 1, 0]), None);
+        assert_eq!(v0_as_v1(&[3]), None);
     }
 }

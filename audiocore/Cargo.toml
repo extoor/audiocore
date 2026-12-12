@@ -25,7 +25,7 @@ opus = ["dep:opus-pure"]
 aac = []
 # tracker modules: MOD, XM, S3M, IT
 modules = ["dep:xmrs", "dep:xmrsplayer"]
-# ZX Spectrum AY music: PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, YM, VTX and AYC dumps, `.ay` files (a Z80)
+# ZX Spectrum AY music: PT3, PT2, PT1, STC, ST3, ST1, STP, SQT, ASC, AS0, PSG, YM, VTX and AYC dumps, `.ay` files (a Z80)
 ay = []
 # VGM of the OPL chips; TFC (TurboFM, two YM2203); E-Tracker (SAA1099)
 vgm = []

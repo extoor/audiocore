@@ -54,7 +54,7 @@ AY-музыка и модули маленькие, а их песни прыг�
   звучит на частоте вывода. Один проход песни без повторов, чтобы за ней мог идти
   следующий трек. У модуля с несколькими песнями (subsong) играет первая.
 - **AY-музыка** ZX Spectrum: модули Pro Tracker 3 (PT3), в том числе TurboSound (два-три
-  чипа AY), Pro Tracker 2 и 1 (PT2, PT1), Sound Tracker (STC, а также ST3 — его компиляция от KSA) и Sound Tracker Pro (STP), SQ-Tracker (SQT, в том числе TurboSound), ASC Sound Master (ASC), а также дампы регистров PSG (`regdump`), на эмулированных
+  чипа AY), Pro Tracker 2 и 1 (PT2, PT1), Sound Tracker (STC, а также ST3 — его компиляция от KSA, и ST1 — файлы версии 1.x) и Sound Tracker Pro (STP), SQ-Tracker (SQT, в том числе TurboSound), ASC Sound Master (ASC, и AS0 версии 0.x), а также дампы регистров PSG (`regdump`), на эмулированных
   AY-3-8910 (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; старые — на общей построчной части `rows`; их формат — по имени
   файла, `ay_format`), стерео ABC, как на машине: Pentagon
   (48,83 Гц, AY на 1,75 МГц) или Spectrum 128 (по умолчанию: 50 Гц, 1,7734 МГц) — выбор через
@@ -183,7 +183,7 @@ gzip). `sitegen --engine <audiocore.wasm>` (или `$AUDIOCORE_WASM`) кладё
 ### Форматы в сборке
 
 Каждый формат — feature Cargo, все включены по умолчанию: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus в Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG, AY, YM, VTX, AYC),
+`ogg`, `opus` (Opus в Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, AS0, ST1, PSG, AY, YM, VTX, AYC),
 `vgm`, `tfc`, `saa`, `midi`. Модуль поменьше берёт только некоторые:
 
 ```sh

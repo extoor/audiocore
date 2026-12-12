@@ -349,6 +349,8 @@ const MAP_10_34: [&[u8]; 34] = [
 pub struct Ps {
     /// A header came, and no error since: the parameters hold.
     pub start: bool,
+    /// The QMF slots of a frame: 32, or 30 (960-sample frames).
+    pub slots: usize,
     /// The right side's synthesis bank, in step with the left one's when it starts.
     pub syn: Box<[f32; 1280]>,
     pub running: bool,
@@ -484,6 +486,7 @@ impl Ps {
             *p = [(f64::from(re) * mag) as f32, (f64::from(im) * mag) as f32];
         }
         Self {
+            slots: SLOTS,
             start: false,
             syn: Box::new([0.0; 1280]),
             running: false,
@@ -576,7 +579,7 @@ impl Ps {
             self.border[e] = if class {
                 r.read(5) as i32
             } else {
-                ((e * SLOTS) >> envs.trailing_zeros()) as i32 - 1
+                ((e * self.slots) >> envs.trailing_zeros()) as i32 - 1
             };
             if self.border[e] < self.border[e - 1] {
                 return Err(());
@@ -652,7 +655,7 @@ impl Ps {
             r.skip(count as u32);
         }
         // an envelope more to the frame's end: the last one's values (or the last frame's)
-        if envs == 0 || self.border[envs] < SLOTS as i32 - 1 {
+        if envs == 0 || self.border[envs] < self.slots as i32 - 1 {
             let source = if envs > 0 { envs } else { old };
             if source > 0 && source - 1 != envs {
                 if self.iid_on {
@@ -667,7 +670,7 @@ impl Ps {
                 }
             }
             self.envs = envs + 1;
-            self.border[envs + 1] = SLOTS as i32 - 1;
+            self.border[envs + 1] = self.slots as i32 - 1;
         }
         self.is34_old = self.is34;
         if self.iid_on || self.icc_on {
@@ -706,8 +709,8 @@ impl Ps {
         self.analysis(x, tail);
         self.decorrelate();
         self.mix();
-        synthesis(&self.s, x, self.is34);
-        synthesis(&self.d, y, self.is34);
+        synthesis(&self.s, x, self.is34, self.slots);
+        synthesis(&self.d, y, self.is34, self.slots);
     }
 
     /// The hybrid analysis. 20 stereo bands: QMF band 0 into 8 bands (6 kept: the outer
@@ -715,19 +718,20 @@ impl Ps {
     #[inline(never)]
     fn analysis(&mut self, x: &[[C; 64]; SLOTS], tail: &[[C; HIST]; SPLIT]) {
         let mode = &MODES[usize::from(self.is34)];
+        let n = self.slots;
         let s = &mut self.s;
         for b in 0..SPLIT {
             let mut v = [[0f32; 2]; HIST + SLOTS + HIST];
             v[..HIST].copy_from_slice(&self.hist[b]);
-            for l in 0..SLOTS {
+            for l in 0..n {
                 v[HIST + l] = x[l][b];
             }
-            v[HIST + SLOTS..].copy_from_slice(&tail[b]);
-            self.hist[b].copy_from_slice(&v[SLOTS..SLOTS + HIST]);
+            v[HIST + n..HIST + n + HIST].copy_from_slice(&tail[b]);
+            self.hist[b].copy_from_slice(&v[n..n + HIST]);
             if b >= mode.split {
                 continue;
             }
-            for l in 0..SLOTS {
+            for l in 0..n {
                 let w = &v[l..l + 13];
                 if self.is34 {
                     let (f, at): (&[[C; 7]], usize) = match b {
@@ -763,7 +767,7 @@ impl Ps {
         }
         let off = mode.bands - 64;
         for k in mode.split..64 {
-            for l in 0..SLOTS {
+            for l in 0..n {
                 s[k + off][l] = x[l][k];
             }
         }
@@ -781,16 +785,17 @@ impl Ps {
             *self.delay = [[[0.0; 2]; DELAY + SLOTS]; BANDS];
             *self.ap = [[[[0.0; 2]; AP]; LINKS]; ALLPASS];
         }
+        let slots = self.slots;
         let mut power = [[0f32; SLOTS]; READ];
         for k in 0..mode.bands {
             let p = &mut power[mode.k_to_i[k] as usize];
-            for (p, v) in p.iter_mut().zip(&self.s[k]) {
+            for (p, v) in p.iter_mut().zip(&self.s[k][..slots]) {
                 *p += v[0] * v[0] + v[1] * v[1];
             }
         }
         let mut gain = [[0f32; SLOTS]; READ];
         for i in 0..mode.pars {
-            for n in 0..SLOTS {
+            for n in 0..slots {
                 let p = power[i][n];
                 self.peak[i] = (0.765_928_3 * self.peak[i]).max(p);
                 self.smooth[i] += 0.25 * (p - self.smooth[i]);
@@ -806,8 +811,8 @@ impl Ps {
         for k in 0..mode.bands {
             let g = &gain[mode.k_to_i[k] as usize];
             let delay = &mut self.delay[k];
-            delay.copy_within(SLOTS..SLOTS + DELAY, 0);
-            delay[DELAY..].copy_from_slice(&self.s[k]);
+            delay.copy_within(slots..slots + DELAY, 0);
+            delay[DELAY..DELAY + slots].copy_from_slice(&self.s[k][..slots]);
             let out = &mut self.d[k];
             if k < mode.allpass {
                 let slope = (1.0 - 0.05 * (k as f32 - mode.cutoff)).clamp(0.0, 1.0);
@@ -815,9 +820,9 @@ impl Ps {
                 let (phi, fract) = (self.phi[m][k], self.fract[m][k]);
                 let ap = &mut self.ap[k];
                 for a in ap.iter_mut() {
-                    a.copy_within(SLOTS..AP, 0);
+                    a.copy_within(slots..slots + AP - SLOTS, 0);
                 }
-                for n in 0..SLOTS {
+                for n in 0..slots {
                     let v = delay[DELAY - 2 + n];
                     let mut re = v[0] * phi[0] - v[1] * phi[1];
                     let mut im = v[0] * phi[1] + v[1] * phi[0];
@@ -834,7 +839,7 @@ impl Ps {
                 }
             } else {
                 let at = if k < mode.short { 0 } else { DELAY - 1 };
-                for n in 0..SLOTS {
+                for n in 0..slots {
                     let v = delay[at + n];
                     out[n] = [g[n] * v[0], g[n] * v[1]];
                 }
@@ -901,7 +906,8 @@ impl Ps {
             }
             let (start, stop) = (self.border[e], self.border[e + 1]);
             let width = 1.0 / (stop - start).max(1) as f32;
-            let slots = (start + 1).max(0) as usize..(stop + 1).clamp(0, SLOTS as i32) as usize;
+            let slots =
+                (start + 1).max(0) as usize..(stop + 1).clamp(0, self.slots as i32) as usize;
             for k in 0..mode.bands {
                 let b = mode.k_to_i[k] as usize;
                 let mut v: [f32; 4] = std::array::from_fn(|c| hh[0][c][e][b]);
@@ -1042,12 +1048,12 @@ fn remap_values(h: &mut [f32; READ], map: &Map) {
 }
 
 /// The hybrid synthesis: the subbands of the split QMF bands added back.
-fn synthesis(s: &[[C; SLOTS]; BANDS], x: &mut [[C; 64]; SLOTS], is34: bool) {
+fn synthesis(s: &[[C; SLOTS]; BANDS], x: &mut [[C; 64]; SLOTS], is34: bool, slots: usize) {
     const G20: [std::ops::Range<usize>; 3] = [0..6, 6..8, 8..10];
     const G34: [std::ops::Range<usize>; 5] = [0..12, 12..20, 20..24, 24..28, 28..32];
     let groups: &[std::ops::Range<usize>] = if is34 { &G34 } else { &G20 };
     let off = groups.last().map_or(0, |g| g.end) - groups.len();
-    for (l, x) in x.iter_mut().enumerate() {
+    for (l, x) in x.iter_mut().enumerate().take(slots) {
         for (q, g) in groups.iter().enumerate() {
             let mut v = s[g.start][l];
             for b in &s[g.start + 1..g.end] {

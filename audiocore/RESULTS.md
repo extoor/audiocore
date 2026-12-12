@@ -16,6 +16,7 @@ item); until then each format's section is filled by its own tools.
 |---|---|---|---|---|---|
 | AAC-LC (ADTS, MP4) | FFmpeg | 136.8–138.0 dB, lag 0; MP4 length = the edit's | MP4: to the sample, bit for bit; ADTS: ±1 s | 225–1070× | 0.12.0, 06.12.2026 |
 | HE-AAC (SBR) | FFmpeg | 127.9–129.7 dB, the same length | MP4: to the sample, bit for bit but for SBR's noise; ADTS: ±0.1 s | 105–115× | 0.12.0, 06.12.2026 |
+| AAC Main, LTP, 960, CCE | ISO/IEC 14496-26 reference waveforms; FFmpeg | as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960 121.8–123.1, CCE 112.8–116.1 | MP4: to the sample, bit for bit | 137–458× (native) | 0.13.0, 12.12.2026 |
 | HE-AAC v2 (parametric stereo) | FFmpeg | 131.6–132.5 dB, lag 0, the same length; phases (IPD/OPD), 20 and 34 bands | as HE-AAC | 128–209× | 0.12.0, 06.12.2026 |
 | Ogg Vorbis | FFmpeg, libvorbis | 131 dB (FFmpeg and mpv against libvorbis 136 dB) | to the sample, bit for bit | 112–255× | 0.11.0, 06.12.2026 |
 | DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
@@ -32,6 +33,45 @@ item); until then each format's section is filled by its own tools.
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
+
+## AAC against the conformance references (0.13.0, 12.12.2026)
+
+The MPEG-4 Audio conformance bitstreams (ISO/IEC 14496-26, publicly available) with their
+reference waveforms (24-bit, SBR: the high-quality decoder's, PS: the unrestricted one's),
+ours and FFmpeg 7.1's against them (`AUDIOCORE_REF_WAV`, `ffmpeg_compare`; SNR in dB).
+
+| Streams | Tools | Ours | FFmpeg |
+|---|---|---|---|
+| al00–al06, al14, al16, al17 | AAC-LC | 108.9–131.3 | 106.4–131.0 |
+| al03_44 | LC | 122.0 | 23.1 |
+| al07 (12 rates) | CCE | 112.8–116.1 | 112.8–117.4 |
+| al08_44 (pair f13/f14) | LC, 5 channels | 126.8 | — |
+| al04sf (12 rates) | 960-sample frames | 121.8–123.1 | 121.8–123.2 |
+| am00 (12 rates) | Main | 131.6–132.8 | 132.0–133.3 |
+| am01–am07 (44.1 kHz) | Main | 103.8–124.3 | 103.8–124.1 |
+| ap01–ap05 | LTP | 123.5–129.7 | 123.6–130.6 |
+| al_sbr_qmf, s, gh (48 and 44.1/32 kHz) | SBR | 120.1–127.5 | 120.1–127.6 |
+| al_sbr_e (48, 32 kHz) | SBR, envelopes | 117.1–118.5 | 124.2–126.6 |
+| al_sbr_i (48, 44.1 kHz) | SBR, inverse filtering | 122.5–125.7 | 124.1–127.6 |
+| al_sbr_ps_00–06 | HE-AAC v2 | 95.9–122.6 | 95.9–122.7 |
+
+- al18 and al19 (−3 dB for both decoders): their reference is another signal.
+- `al_sbr_e`: the noise table's imaginary parts are of 16 bits (PacketVideo's data, the
+  only one under a licence we take), within 2·10⁻⁴ of the standard's; the noise of the
+  high band is off by that, 7–8 dB below FFmpeg in the loudest frames.
+- 960-sample frames with SBR and PS (`al960_sbr_*`, DAB+): no reference waveform. FFmpeg
+  7.1 does not decode SBR there (the core only); faad2 2.11.2 does, but rounds the
+  envelope borders of 15 time slots down (0, 7, 15), where fdk-aac's tables and FFmpeg's
+  newer code have 0, 8, 15 (as ours). Against faad2: the QMF test 129.7 dB, sinusoids
+  102.3; where its borders differ, 25–70 dB.
+- Main after a seek: the predictors forget slowly and the encoders of these streams don't
+  reset them, so a seek decodes 256 frames (~6 s) first: then bit for bit on every stream
+  (48 frames left 34–78 dB).
+- Fixed on the way (1024-sample SBR too): the low band above the last frame's kx is not
+  kept, and the noise starts over with new band tables: `al_sbr_gh` 44.5 → 127.5 dB.
+- Speed (native, one core): AAC-LC 850×, Main 356–458×, LTP 363×, CCE 137–214×, SBR and
+  PS 124–316×. The module (all formats) 1 400 517 → 1 424 085 bytes (+23.6 KB, gzip −9
+  +9.3 KB).
 
 ## AAC (0.12.0, 06.12.2026)
 
@@ -71,10 +111,10 @@ test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`, `sbr_edit_end`; `cm4
 | id3v2.aac | ADTS, ID3v2, VBR | 138.0 dB | 239616 / 239616 | +24 ms … −997 ms |
 | ct_faac-adts.aac | ADTS, FIL first | 137.7 dB at lag 1024 | 881664 / 880640 | −302 … −734 ms |
 | aac-sce-in-stereo.mp4 | SCE in a stereo stream, PNS | — (FFmpeg: left only, ours both) | 220500 / 221184 / 220500 | +0 ms, another noise (85 dB) |
-| al07_96.mp4 | CCE, 96 kHz | 36.3 dB: coupling is not done | 798720 / 798720 / 798720 | +0 ms, bit for bit |
-| al15_44.mp4 | CCE | 2.8 dB: coupling is not done | 133120 / 133120 / 133120 | +0 ms |
-| al04sf_48.mp4 | 960-sample frames | not played | — | — |
-| am00_88.mp4 | AAC Main | not played | — | — |
+| al07_96.mp4 | CCE, 96 kHz | 137.5 dB (0.13.0) | 798720 / 798720 / 798720 | +0 ms, bit for bit |
+| al15_44.mp4 | CCE | 103.4 dB (0.13.0) | 133120 / 133120 / 133120 | +0 ms, bit for bit |
+| al04sf_48.mp4 | 960-sample frames | 135.1 dB (0.13.0) | 370560 / 370560 / 370560 | +0 ms, bit for bit |
+| am00_88.mp4 | AAC Main | 138.1 dB (0.13.0) | 5781504 / 5781504 / 5781504 | +0 ms, bit for bit (256 frames decoded first) |
 | al_sbr_cm_48_2.mp4 | HE-AAC (SBR), stereo, 48 kHz | 127.9 dB, lag 0 | 1544192 / 1544192 / 1544192 | +0 ms, bit for bit; at 25 s another noise (28.7 dB) |
 | cm48.aac | the same as ADTS | 127.9 dB | 1544192 / 1544192 | +43…64 ms, bit for bit from there; at 25 s another noise |
 | sbr_edit_end.mp4 | HE-AAC, an edit list, 1.1 s | 129.7 dB at lag −128 | 50634 / 51200 / 50634 | +0 ms, bit for bit |

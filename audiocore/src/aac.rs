@@ -26,8 +26,10 @@ use std::f64::consts::PI;
 /// The stream's configuration (AudioSpecificConfig, or an ADTS header's fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The audio object type: 2 for LC (HE-AAC's core is LC too).
+    /// The audio object type: 1 Main, 2 LC (HE-AAC's core is LC too), 4 LTP.
     pub object: u8,
+    /// 960-sample frames (DAB+), not 1024.
+    pub short_frame: bool,
     /// The index of the core's sampling rate (`RATES`), and that rate.
     pub rate_index: usize,
     pub rate: u32,
@@ -64,7 +66,20 @@ fn rate_index(rate: u32) -> usize {
 }
 
 impl Config {
-    /// An AudioSpecificConfig (an MP4's `esds`): LC and HE-AAC (whose core is LC).
+    /// Main and LTP predict from the frames before: a seek decodes some first.
+    pub fn remembers(&self) -> bool {
+        matches!(self.object, 1 | 4)
+    }
+
+    /// The frames a seek decodes first: `PREROLL`, Main's predictors 256 (~6 s: they
+    /// forget slowly, and an encoder need not reset them; then the samples after a seek
+    /// are the same, bit for bit, on every conformance stream).
+    pub fn preroll(&self) -> usize {
+        if self.object == 1 { 256 } else { PREROLL }
+    }
+
+    /// An AudioSpecificConfig (an MP4's `esds`): Main, LC, LTP and HE-AAC (whose core is
+    /// LC).
     pub fn parse(b: &[u8]) -> Option<Self> {
         let mut r = Bits::new(b);
         let object = |r: &mut Bits| match r.read(5) {
@@ -88,13 +103,11 @@ impl Config {
             rate_of(&mut r);
             o = object(&mut r);
         }
-        if o != 2 || rate_index >= RATES.len() || rate == 0 {
+        if !matches!(o, 1 | 2 | 4) || rate_index >= RATES.len() || rate == 0 {
             return None;
         }
-        // GASpecificConfig: 1024-sample frames only
-        if r.bit() {
-            return None;
-        }
+        // GASpecificConfig: frames of 1024 or 960 samples
+        let short_frame = r.bit();
         if r.bit() {
             r.skip(14);
         }
@@ -110,7 +123,8 @@ impl Config {
             sbr = rate_of(&mut r).1 > 0 && !r.over;
         }
         whole.then_some(Self {
-            object: 2,
+            object: o as u8,
+            short_frame,
             rate_index,
             rate,
             channels,
@@ -273,7 +287,33 @@ struct IcsInfo {
     /// The windows in each group (short windows), 1 group of 1 window when long.
     groups: [u8; 8],
     num_groups: usize,
+    /// Main: prediction data present, the predictor group to reset (0: none), the bands
+    /// predicted (a bit each).
+    pred: bool,
+    pred_reset: u8,
+    pred_used: u64,
+    /// LTP: of the channel (and, in a pair with a common window, of the second).
+    ltp: [Option<Ltp>; 2],
 }
+
+/// Long-term prediction of a channel's block: the lag, the gain, the bands it is added to.
+#[derive(Clone, Copy, Default)]
+struct Ltp {
+    lag: u16,
+    coef: f32,
+    used: u64,
+}
+
+/// LTP's gains (`ltp_coef`).
+const LTP_COEF: [f32; 8] = [
+    0.570_829, 0.696_616, 0.813_004, 0.911_304, 0.984_900, 1.067_894, 1.194_601, 1.369_533,
+];
+
+/// The bands LTP reaches at most.
+const LTP_MAX_SFB: usize = 40;
+
+/// The bands Main's prediction reaches, by the rate's index.
+const PRED_SFB_MAX: [usize; 12] = [33, 33, 38, 40, 40, 40, 41, 41, 37, 37, 37, 34];
 
 impl IcsInfo {
     fn short(&self) -> bool {
@@ -287,8 +327,8 @@ struct TnsFilter {
     length: u8,
     order: u8,
     down: bool,
-    /// The LPC coefficients (`a[1..=order]`).
-    lpc: [f32; 12],
+    /// The LPC coefficients (`a[1..=order]`): up to 20 in Main, 12 in LC.
+    lpc: [f32; 20],
 }
 
 /// One channel's stream, decoded to its spectrum.
@@ -303,6 +343,8 @@ struct Ics {
     tns_count: [u8; 8],
     /// The spectrum: 1024 lines, or eight windows of 128.
     coef: [f32; 1024],
+    /// Main: the predictors of this element's channel.
+    pred: Option<Box<Predictors>>,
 }
 
 impl Default for Ics {
@@ -315,7 +357,191 @@ impl Default for Ics {
             tns: [[TnsFilter::default(); 3]; 8],
             tns_count: [0; 8],
             coef: [0.0; 1024],
+            pred: None,
         }
+    }
+}
+
+/// TNS: the filters of `ics` run over its spectrum `coef`; `fir`: the encoder's filter
+/// (the inverse), as LTP runs it over its prediction.
+fn tns(ics: &Ics, rate: usize, short_frame: bool, coef: &mut [f32; 1024], fir: bool) {
+    let info = ics.info;
+    let (long, short) = bands(rate, short_frame);
+    let (tl, ts) = TNS_MAX_BANDS[rate];
+    let (swb, max_bands, windows) = if info.short() {
+        (short, ts, 8)
+    } else {
+        (long, tl, 1)
+    };
+    let reach = (max_bands as usize).min(info.max_sfb);
+    let offset = |b: usize| if b == 0 { 0 } else { swb[b - 1] as usize };
+    for w in 0..windows {
+        let mut top = swb.len();
+        for &filt in ics.tns[w].iter().take(ics.tns_count[w] as usize) {
+            let bottom = top.saturating_sub(filt.length as usize);
+            let (start, end) = (offset(bottom.min(reach)), offset(top.min(reach)));
+            top = bottom;
+            let order = filt.order as usize;
+            if order == 0 || end <= start {
+                continue;
+            }
+            let spec = &mut coef[w * 128..];
+            let mut state = [0f32; 20];
+            let size = end - start;
+            for m in 0..size {
+                let k = if filt.down { end - 1 - m } else { start + m };
+                let x = spec[k];
+                let mut y = x;
+                if fir {
+                    for j in 0..order {
+                        y += state[j] * filt.lpc[j];
+                    }
+                } else {
+                    for j in 0..order {
+                        y -= state[j] * filt.lpc[j];
+                    }
+                }
+                state.copy_within(0..order - 1, 1);
+                state[0] = if fir { x } else { y };
+                spec[k] = y;
+            }
+        }
+    }
+}
+
+/// A coupling channel element's data (the channel's own stream is kept apart).
+#[derive(Clone)]
+struct Cce {
+    /// Where it is added: 0 to the spectrum before TNS, 1 after TNS, 3 to the output.
+    point: u8,
+    /// Its targets: whether a channel pair, the element's tag, which channels (`l`, `r`:
+    /// the pair's left, right; neither: both by one gain list).
+    targets: [(bool, u8, bool, bool); 8],
+    count: usize,
+    /// The gains of each gain list: per band of each window group (`g * 64 + band`), or
+    /// one (`[0]`) for the output.
+    gains: Vec<[f32; 512]>,
+}
+
+/// One coupling applied to a target channel.
+struct Couple<'a> {
+    point: u8,
+    src: &'a Ics,
+    gains: &'a [f32; 512],
+    /// The coupling channel's own output (independent coupling).
+    time: Option<&'a [f32; 1024]>,
+}
+
+impl Couple<'_> {
+    /// Adds the coupling channel's spectrum, by its gain in each band it codes, in the
+    /// bands the target codes (`target`: its `max_sfb`).
+    fn add_spectrum(&self, coef: &mut [f32; 1024], rate: usize, short_frame: bool, target: usize) {
+        let info = self.src.info;
+        let (long, short) = bands(rate, short_frame);
+        let swb = if info.short() { short } else { long };
+        let mut w0 = 0;
+        for g in 0..info.num_groups {
+            let len = info.groups[g] as usize;
+            for b in 0..info.max_sfb.min(target) {
+                if self.src.cb[g][b] == ZERO_HCB {
+                    continue;
+                }
+                let gain = self.gains[g * 64 + b];
+                let lo = if b == 0 { 0 } else { swb[b - 1] as usize };
+                let hi = swb[b] as usize;
+                for w in w0..w0 + len {
+                    for k in w * 128 + lo..w * 128 + hi {
+                        coef[k] += gain * self.src.coef[k];
+                    }
+                }
+            }
+            w0 += len;
+        }
+    }
+}
+
+/// Main's predictors: a line's state — the last two reconstructed values seen through
+/// the lattice (`r`), the correlations and energies of its two stages.
+struct Predictors {
+    r0: [f32; 1024],
+    r1: [f32; 1024],
+    cor0: [f32; 1024],
+    cor1: [f32; 1024],
+    var0: [f32; 1024],
+    var1: [f32; 1024],
+}
+
+/// The standard's rounding of the predictors' values to 16 bits (sign, exponent and the
+/// mantissa's top 7 bits): to nearest, to nearest even, toward zero.
+fn round16(x: f32) -> f32 {
+    f32::from_bits(x.to_bits().wrapping_add(0x8000) & 0xFFFF_0000)
+}
+
+fn even16(x: f32) -> f32 {
+    let b = x.to_bits();
+    f32::from_bits(b.wrapping_add(0x7FFF + (b >> 16 & 1)) & 0xFFFF_0000)
+}
+
+fn trunc16(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() & 0xFFFF_0000)
+}
+
+impl Predictors {
+    #[inline(never)]
+    fn new() -> Self {
+        let mut p = Self {
+            r0: [0.0; 1024],
+            r1: [0.0; 1024],
+            cor0: [0.0; 1024],
+            cor1: [0.0; 1024],
+            var0: [0.0; 1024],
+            var1: [0.0; 1024],
+        };
+        p.reset(0);
+        p
+    }
+
+    /// Resets the predictors of group `g` (every 30th line from `g − 1`), all with 0.
+    fn reset(&mut self, g: u8) {
+        let (start, step) = if g == 0 { (0, 1) } else { (g as usize - 1, 30) };
+        for k in (start..1024).step_by(step) {
+            self.r0[k] = 0.0;
+            self.r1[k] = 0.0;
+            self.cor0[k] = 0.0;
+            self.cor1[k] = 0.0;
+            self.var0[k] = 1.0;
+            self.var1[k] = 1.0;
+        }
+    }
+
+    /// One line: the estimate added to `x` if `on`, then the state updated with it.
+    fn line(&mut self, k: usize, x: &mut f32, on: bool) {
+        const A: f32 = 0.953_125;
+        const ALPHA: f32 = 0.906_25;
+        let (r0, r1) = (self.r0[k], self.r1[k]);
+        let (cor0, cor1) = (self.cor0[k], self.cor1[k]);
+        let (var0, var1) = (self.var0[k], self.var1[k]);
+        let k1 = if var0 > 1.0 {
+            cor0 * even16(A / var0)
+        } else {
+            0.0
+        };
+        let k2 = if var1 > 1.0 {
+            cor1 * even16(A / var1)
+        } else {
+            0.0
+        };
+        if on {
+            *x += round16(k1 * r0 + k2 * r1);
+        }
+        let e0 = *x;
+        let e1 = e0 - k1 * r0;
+        self.cor1[k] = trunc16(ALPHA * cor1 + r1 * e1);
+        self.var1[k] = trunc16(ALPHA * var1 + 0.5 * (r1 * r1 + e1 * e1));
+        self.cor0[k] = trunc16(ALPHA * cor0 + r0 * e0);
+        self.var0[k] = trunc16(ALPHA * var0 + 0.5 * (r0 * r0 + e0 * e0));
+        self.r1[k] = trunc16(A * (r0 - k1 * e0));
+        self.r0[k] = trunc16(A * e0);
     }
 }
 
@@ -323,6 +549,8 @@ impl Default for Ics {
 struct Channel {
     overlap: [f32; 1024],
     shape: u8,
+    /// LTP: the output of the last two blocks and the overlap of the last.
+    ltp: Option<Box<[f32; 3072]>>,
 }
 
 impl Default for Channel {
@@ -330,37 +558,98 @@ impl Default for Channel {
         Self {
             overlap: [0.0; 1024],
             shape: 0,
+            ltp: None,
         }
     }
 }
 
 /// A complex FFT of a power-of-two size (its twiddles e^{+2πi jk/n}).
 pub(crate) struct Fft {
-    n: usize,
+    /// n = p·m: p a power of two, m odd (15 for the 960-sample frames' 480 and 60)
+    p: usize,
+    m: usize,
     twiddle: Vec<(f32, f32)>,
     rev: Vec<u16>,
+    /// m > 1: the m-point DFT's e^{2πi t/m}, and the twiddles e^{2πi j·k/n} between
+    /// the two steps (k < m, j < p: `[k * p + j]`).
+    dft: Vec<(f32, f32)>,
+    tw: Vec<(f32, f32)>,
 }
+
+/// The largest FFT that is not of a power of two.
+const MIXED_MAX: usize = 512;
 
 impl Fft {
     #[inline(never)]
     pub(crate) fn new(n: usize) -> Self {
-        let bits = n.trailing_zeros();
+        let p = 1 << n.trailing_zeros();
+        let m = n / p;
+        assert!(m == 1 || n <= MIXED_MAX);
+        let bits = p.trailing_zeros();
+        let e = |num: usize, den: usize| {
+            let a = 2.0 * PI * num as f64 / den as f64;
+            (a.cos() as f32, a.sin() as f32)
+        };
         Self {
-            n,
-            twiddle: (0..n / 2)
-                .map(|k| {
-                    let a = 2.0 * PI * k as f64 / n as f64;
-                    (a.cos() as f32, a.sin() as f32)
+            p,
+            m,
+            twiddle: (0..p / 2).map(|k| e(k, p)).collect(),
+            rev: (0..p)
+                .map(|i| {
+                    ((i as u32)
+                        .reverse_bits()
+                        .checked_shr(32 - bits)
+                        .unwrap_or(0)) as u16
                 })
                 .collect(),
-            rev: (0..n)
-                .map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as u16)
-                .collect(),
+            dft: if m > 1 {
+                (0..m).map(|t| e(t, m)).collect()
+            } else {
+                Vec::new()
+            },
+            tw: if m > 1 {
+                (0..m * p).map(|i| e((i / p) * (i % p), n)).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
     pub(crate) fn run(&self, re: &mut [f32], im: &mut [f32]) {
-        let n = self.n;
+        if self.m == 1 {
+            self.pow2(re, im);
+            return;
+        }
+        // n = m·p: x[p·j1 + j2] → an m-point DFT over j1 for each j2, a twiddle, then a
+        // p-point FFT over j2 for each k1: X[k1 + m·k2]
+        let (m, p) = (self.m, self.p);
+        let (mut br, mut bi) = ([0f32; MIXED_MAX], [0f32; MIXED_MAX]);
+        for j2 in 0..p {
+            for k1 in 0..m {
+                let (mut sr, mut si) = (0f32, 0f32);
+                for j1 in 0..m {
+                    let (c, s) = self.dft[(j1 * k1) % m];
+                    let (xr, xi) = (re[p * j1 + j2], im[p * j1 + j2]);
+                    sr += xr * c - xi * s;
+                    si += xr * s + xi * c;
+                }
+                let (c, s) = self.tw[k1 * p + j2];
+                br[k1 * p + j2] = sr * c - si * s;
+                bi[k1 * p + j2] = sr * s + si * c;
+            }
+        }
+        for k1 in 0..m {
+            let (r, i) = (&mut br[k1 * p..k1 * p + p], &mut bi[k1 * p..k1 * p + p]);
+            self.pow2(r, i);
+            for k2 in 0..p {
+                re[k1 + m * k2] = r[k2];
+                im[k1 + m * k2] = i[k2];
+            }
+        }
+    }
+
+    fn pow2(&self, re: &mut [f32], im: &mut [f32]) {
+        let n = self.p;
         for (i, &j) in self.rev.iter().enumerate().take(n) {
             let j = j as usize;
             if j > i {
@@ -449,6 +738,25 @@ impl Imdct {
     }
 }
 
+/// The forward MDCT of `x` (n values) into `out` (n/2) through `m`, an IMDCT of n:
+/// X[k] = Σ x[i] cos(2π/n (i + n0)(k + 1/2)), times the IMDCT's scale — the block folded
+/// into a DCT-IV, (a, b, c, d) → (−c reversed − d, a − b reversed), which the IMDCT
+/// computes too (its output's last quarter negated, and its first).
+fn mdct(m: &mut Imdct, x: &[f32], out: &mut [f32], y: &mut [f32]) {
+    let n = x.len();
+    let (h, q) = (n / 2, n / 4);
+    let mut u = [0f32; 1024];
+    for i in 0..q {
+        u[i] = -x[3 * q - 1 - i] - x[3 * q + i];
+        u[q + i] = x[i] - x[h - 1 - i];
+    }
+    m.run(&u[..h], &mut y[..n]);
+    for i in 0..q {
+        out[i] = -y[3 * q + i];
+        out[q + i] = y[i];
+    }
+}
+
 /// The rising halves of the windows: sine and Kaiser-Bessel-derived (alpha 4 long, 6
 /// short), of a long block (1024 values) and a short one (128).
 struct Windows {
@@ -501,6 +809,10 @@ pub struct Decoder {
     mode: Option<bool>,
     /// Each channel's core output, before SBR.
     core: Box<[[f32; 1024]; 2]>,
+    /// Coupling channel elements, in their order in the block: their streams (and Main's
+    /// predictors), the output of the independent ones.
+    cce: [Box<Ics>; 4],
+    cce_time: Box<[[f32; 1024]; 2]>,
 }
 
 /// What reading the channel streams needs.
@@ -514,12 +826,18 @@ struct Tools {
 
 /// The filter bank: windows, transforms, each output channel's overlap.
 struct Bank {
+    /// The frame's length: 1024, or 960.
+    n: usize,
     windows: Windows,
     long: Imdct,
     short: Imdct,
-    channels: [Channel; 2],
+    /// The two channels played, then the coupling channels' own (independent coupling).
+    channels: [Channel; 4],
     block: Vec<f32>,
     tmp: Vec<f32>,
+    /// LTP: the forward MDCT (a long IMDCT run on the folded block), made when first
+    /// needed.
+    mdct: Option<Box<Imdct>>,
 }
 
 /// x^(4/3) for 0..8192: x times its cube root (Newton's method, in f64).
@@ -544,6 +862,7 @@ const SCALE: f64 = 1.0 / 32768.0;
 
 impl Decoder {
     pub fn new(cfg: Config) -> Self {
+        let n = if cfg.short_frame { 960 } else { 1024 };
         Self {
             tools: Tools {
                 cfg,
@@ -553,15 +872,17 @@ impl Decoder {
                 random: 0x1F2E_3D4C,
             },
             bank: Bank {
+                n,
                 windows: Windows {
-                    long: [sine(2048), kbd(2048, 4.0)],
-                    short: [sine(256), kbd(256, 6.0)],
+                    long: [sine(2 * n), kbd(2 * n, 4.0)],
+                    short: [sine(n / 4), kbd(n / 4, 6.0)],
                 },
-                long: Imdct::new(2048, 2.0 / 2048.0 * SCALE),
-                short: Imdct::new(256, 2.0 / 256.0 * SCALE),
-                channels: [Channel::default(), Channel::default()],
+                long: Imdct::new(2 * n, 2.0 / (2 * n) as f64 * SCALE),
+                short: Imdct::new(n / 4, 2.0 / (n / 4) as f64 * SCALE),
+                channels: std::array::from_fn(|_| Channel::default()),
                 block: vec![0.0; 2048],
                 tmp: vec![0.0; 256],
+                mdct: None,
             },
             pair: [Box::default(), Box::default()],
             mono: [Box::default(), Box::default()],
@@ -571,6 +892,8 @@ impl Decoder {
             sbr: [None, None, None],
             mode: cfg.sbr.then_some(true),
             core: Box::new([[0.0; 1024]; 2]),
+            cce: std::array::from_fn(|_| Box::default()),
+            cce_time: Box::new([[0.0; 1024]; 2]),
         }
     }
 
@@ -586,7 +909,7 @@ impl Decoder {
 
     /// The frames of a block's output.
     pub fn frames(&self) -> usize {
-        if self.sbr() { 2048 } else { 1024 }
+        self.bank.n * if self.sbr() { 2 } else { 1 }
     }
 
     /// The output's rate.
@@ -616,6 +939,10 @@ impl Decoder {
         let mut pairs_seen = 0u8;
         // single channels kept: the first (mono), and a second (with it, a stereo pair)
         let mut singles = 0;
+        // the tags of the pair and of the single channels played (coupling targets them)
+        let mut pair_tag = 0u8;
+        let mut mono_tags = [0u8; 2];
+        let mut cces: Vec<Cce> = Vec::new();
         loop {
             let id = r.read(3);
             if r.over {
@@ -637,8 +964,12 @@ impl Decoder {
                         _ => &mut self.spare[0],
                     };
                     self.tools.ics_stream(&mut r, ics, None)?;
+                    if id == 0 && slot > 0 {
+                        self.tools.predict(ics);
+                    }
                     last = (slot > 0).then_some((slot, false));
                     if slot > 0 {
+                        mono_tags[slot - 1] = tag;
                         singles += 1;
                     }
                 }
@@ -658,14 +989,27 @@ impl Decoder {
                     } else {
                         let [a, b] = &mut self.pair;
                         self.tools.pair(&mut r, a, b)?;
+                        pair_tag = tag;
                         pair = true;
                         last = Some((0, true));
                     }
                 }
-                // a coupling channel: not decoded; past the channels played, the rest
-                // of the block is let go
-                2 if pair || singles > 0 => break,
-                2 => return Err(()),
+                // a coupling channel: its stream and gains, applied once all are read
+                2 => {
+                    r.skip(4);
+                    let n = cces.len();
+                    let ics = if n < 4 {
+                        &mut self.cce[n]
+                    } else {
+                        &mut self.spare[0]
+                    };
+                    let c = self.tools.cce(&mut r, ics)?;
+                    if n < 4 {
+                        self.tools.predict(ics);
+                        cces.push(c);
+                    }
+                    last = None;
+                }
                 // data stream
                 4 => {
                     r.skip(4);
@@ -694,8 +1038,8 @@ impl Decoder {
                     {
                         r.skip(4);
                         sbr_seen = true;
-                        let rate = self.tools.cfg.rate;
-                        let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(rate)));
+                        let (rate, sf) = (self.tools.cfg.rate, self.tools.cfg.short_frame);
+                        let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(rate, sf)));
                         s.read(&mut r, end, two, kind == 14);
                     }
                     r.seek(end);
@@ -713,16 +1057,93 @@ impl Decoder {
         let rate = self.tools.cfg.rate_index;
         let core = &mut self.core;
         let two = if pair { Some(&self.pair) } else { None };
+        // a dependent coupling channel's spectrum is added after its own TNS
+        for (i, c) in cces.iter().enumerate() {
+            if c.point != 3 {
+                let ics = &mut self.cce[i];
+                let mut coef = ics.coef;
+                tns(ics, rate, self.tools.cfg.short_frame, &mut coef, false);
+                ics.coef = coef;
+            }
+        }
+        // the independent coupling channels' own output
+        let mut free = 2;
+        for (i, c) in cces.iter().enumerate() {
+            if c.point == 3 && free < 4 {
+                let t = &mut self.cce_time[free - 2];
+                self.bank.synth(free, &self.cce[i], rate, t, &[]);
+                free += 1;
+            }
+        }
+        // the couplings of a channel: of the pair (`cpe`, `tag`) its `side`
+        let (cce_ics, cce_time) = (&self.cce, &self.cce_time);
+        let couplings = |cpe: bool, tag: u8, side: usize| -> Vec<Couple<'_>> {
+            let mut v = Vec::new();
+            let mut free = 0;
+            for (i, c) in cces.iter().enumerate() {
+                let time = (c.point == 3).then(|| {
+                    free += 1;
+                    cce_time.get(free - 1)
+                });
+                let mut index = 0;
+                for &(tcpe, ttag, l, rr) in &c.targets[..c.count] {
+                    let sel = u8::from(l) << 1 | u8::from(rr);
+                    if tcpe != cpe || ttag != tag {
+                        index += 1 + usize::from(sel == 3);
+                        continue;
+                    }
+                    let mut at = None;
+                    if sel != 1 {
+                        if side == 0 {
+                            at = Some(index);
+                        }
+                        if sel != 0 {
+                            index += 1;
+                        }
+                    }
+                    if sel != 2 {
+                        if side == 1 {
+                            at = Some(index);
+                        }
+                        index += 1;
+                    }
+                    if let Some(gains) = at.and_then(|at| c.gains.get(at)) {
+                        if c.point == 3 && time.flatten().is_none() {
+                            continue;
+                        }
+                        v.push(Couple {
+                            point: c.point,
+                            src: &cce_ics[i],
+                            gains,
+                            time: time.flatten(),
+                        });
+                    }
+                }
+            }
+            v
+        };
         // each channel played: its element's SBR and its channel there
         let mut played: [Option<(usize, usize)>; 2] = [None, None];
         if let Some(two) = two.or((singles == 2).then_some(&self.mono)) {
             for (c, ics) in two.iter().enumerate() {
-                self.bank.synth(c, ics, rate, &mut core[c]);
+                let cp = if pair {
+                    couplings(true, pair_tag, c)
+                } else {
+                    couplings(false, mono_tags[c], 0)
+                };
+                self.bank.synth(c, ics, rate, &mut core[c], &cp);
+                if self.tools.cfg.object == 4 {
+                    self.bank.ltp_update(c, &core[c]);
+                }
                 played[c] = Some(if pair { (0, c) } else { (1 + c, 0) });
             }
             self.stereo = true;
         } else if singles == 1 {
-            self.bank.synth(0, &self.mono[0], rate, &mut core[0]);
+            let cp = couplings(false, mono_tags[0], 0);
+            self.bank.synth(0, &self.mono[0], rate, &mut core[0], &cp);
+            if self.tools.cfg.object == 4 {
+                self.bank.ltp_update(0, &core[0]);
+            }
             played[0] = Some((1, 0));
             self.stereo = false;
         }
@@ -732,11 +1153,12 @@ impl Decoder {
             if sbr {
                 let qmf = self.qmf.get_or_insert_with(|| Box::new(Qmf::new()));
                 let core_rate = self.tools.cfg.rate;
-                let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(core_rate)));
+                let sf = self.tools.cfg.short_frame;
+                let s = self.sbr[e].get_or_insert_with(|| Box::new(Sbr::new(core_rate, sf)));
                 s.process(ch, qmf, &core[c], out, side);
                 self.stereo |= s.parametric();
             } else {
-                for (i, &v) in core[c].iter().enumerate() {
+                for (i, &v) in core[c][..self.bank.n].iter().enumerate() {
                     match side {
                         Some(s) => out[2 * i + s] = v,
                         None => {
@@ -764,7 +1186,7 @@ impl Tools {
         let mut ms_present = 0;
         let mut info = None;
         if common {
-            let i = self.ics_info(r)?;
+            let i = self.ics_info(r, true)?;
             ms_present = r.read(2);
             if ms_present == 1 {
                 for g in ms.iter_mut().take(i.num_groups) {
@@ -780,47 +1202,59 @@ impl Tools {
         self.ics_stream(r, a, info)?;
         self.ics_stream(r, b, info)?;
         if !common {
+            self.predict(a);
+            self.predict(b);
             return Ok(());
         }
+        // the second channel's LTP, when the window is common
+        b.info.ltp = [b.info.ltp[1], None];
         let info = a.info;
-        let (long, short) = bands(self.cfg.rate_index);
+        let (long, short) = bands(self.cfg.rate_index, self.cfg.short_frame);
         let swb = if info.short() { short } else { long };
-        let mut w0 = 0;
-        for g in 0..info.num_groups {
-            let len = info.groups[g] as usize;
-            for sfb in 0..info.max_sfb {
-                let lo = if sfb == 0 { 0 } else { swb[sfb - 1] as usize };
-                let hi = swb[sfb] as usize;
-                let used = ms_present == 2 || ms[g][sfb];
-                let (ca, cb) = (a.cb[g][sfb], b.cb[g][sfb]);
-                let is = cb == INTENSITY_HCB || cb == INTENSITY_HCB2;
-                for w in w0..w0 + len {
-                    let (x, y) = (&mut a.coef[w * 128..], &mut b.coef[w * 128..]);
-                    if is {
-                        let mut sign = if cb == INTENSITY_HCB { 1.0 } else { -1.0 };
-                        if used {
-                            sign = -sign;
-                        }
-                        let scale = sign * pow2(-b.sf[g][sfb], 0);
-                        for k in lo..hi {
-                            y[k] = x[k] * scale;
-                        }
-                    } else if used && ca != NOISE_HCB && cb != NOISE_HCB {
-                        for k in lo..hi {
-                            let (m, s) = (x[k], y[k]);
-                            x[k] = m + s;
-                            y[k] = m - s;
+        // mid/side, then Main's prediction, then intensity (the standard's order)
+        for pass in 0..2 {
+            if pass == 1 {
+                self.predict(a);
+                self.predict(b);
+            }
+            let mut w0 = 0;
+            for g in 0..info.num_groups {
+                let len = info.groups[g] as usize;
+                for sfb in 0..info.max_sfb {
+                    let lo = if sfb == 0 { 0 } else { swb[sfb - 1] as usize };
+                    let hi = swb[sfb] as usize;
+                    let used = ms_present == 2 || ms[g][sfb];
+                    let (ca, cb) = (a.cb[g][sfb], b.cb[g][sfb]);
+                    let is = cb == INTENSITY_HCB || cb == INTENSITY_HCB2;
+                    for w in w0..w0 + len {
+                        let (x, y) = (&mut a.coef[w * 128..], &mut b.coef[w * 128..]);
+                        if is && pass == 1 {
+                            let mut sign = if cb == INTENSITY_HCB { 1.0 } else { -1.0 };
+                            if used {
+                                sign = -sign;
+                            }
+                            let scale = sign * pow2(-b.sf[g][sfb], 0);
+                            for k in lo..hi {
+                                y[k] = x[k] * scale;
+                            }
+                        } else if !is && pass == 0 && used && ca != NOISE_HCB && cb != NOISE_HCB {
+                            for k in lo..hi {
+                                let (m, s) = (x[k], y[k]);
+                                x[k] = m + s;
+                                y[k] = m - s;
+                            }
                         }
                     }
                 }
+                w0 += len;
             }
-            w0 += len;
         }
         Ok(())
     }
 
+    /// `common`: of a channel pair's common window (LTP: data of the second channel too).
     #[inline(never)]
-    fn ics_info(&self, r: &mut Bits) -> Result<IcsInfo, ()> {
+    fn ics_info(&self, r: &mut Bits, common: bool) -> Result<IcsInfo, ()> {
         r.skip(1);
         let seq = r.read(2) as u8;
         let shape = r.read(1) as u8;
@@ -829,7 +1263,7 @@ impl Tools {
             shape,
             ..IcsInfo::default()
         };
-        let (long, short) = bands(self.cfg.rate_index);
+        let (long, short) = bands(self.cfg.rate_index, self.cfg.short_frame);
         if seq == EIGHT_SHORT {
             i.max_sfb = r.read(4) as usize;
             let grouping = r.read(7);
@@ -850,12 +1284,145 @@ impl Tools {
             i.max_sfb = r.read(6) as usize;
             i.groups[0] = 1;
             i.num_groups = 1;
-            // prediction: not in LC
-            if r.bit() || i.max_sfb > long.len() {
+            if i.max_sfb > long.len() {
                 return Err(());
+            }
+            if r.bit() {
+                match self.cfg.object {
+                    // Main: the backward-adaptive predictors
+                    1 => {
+                        i.pred = true;
+                        if r.bit() {
+                            i.pred_reset = r.read(5) as u8;
+                        }
+                        let bands = i.max_sfb.min(PRED_SFB_MAX[self.cfg.rate_index]);
+                        for b in 0..bands {
+                            i.pred_used |= u64::from(r.bit()) << b;
+                        }
+                    }
+                    // LTP: of the first channel, and of the second sharing the window
+                    4 => {
+                        if r.bit() {
+                            i.ltp[0] = Some(self.ltp_data(r, i.max_sfb));
+                        }
+                        if common && r.bit() {
+                            i.ltp[1] = Some(self.ltp_data(r, i.max_sfb));
+                        }
+                    }
+                    _ => return Err(()),
+                }
             }
         }
         Ok(i)
+    }
+
+    /// Main's backward-adaptive prediction of a channel's spectrum (ISO/IEC 14496-3,
+    /// 4.6.7): each line of the bands it reaches has a second-order lattice predictor fed
+    /// with the line's values block after block; in the bands marked its estimate is added.
+    /// A short block resets them all.
+    fn predict(&self, ics: &mut Ics) {
+        if self.cfg.object != 1 {
+            return;
+        }
+        let p = ics.pred.get_or_insert_with(|| Box::new(Predictors::new()));
+        let info = ics.info;
+        if info.short() {
+            p.reset(0);
+            return;
+        }
+        let (long, _) = bands(self.cfg.rate_index, self.cfg.short_frame);
+        let bands = PRED_SFB_MAX[self.cfg.rate_index];
+        let mut lo = 0;
+        for (b, &hi) in long.iter().enumerate().take(bands) {
+            let on = info.pred && info.pred_used >> b & 1 == 1;
+            for (k, x) in ics.coef.iter_mut().enumerate().take(hi as usize).skip(lo) {
+                p.line(k, x, on);
+            }
+            lo = hi as usize;
+        }
+        if info.pred && info.pred_reset > 0 {
+            p.reset(info.pred_reset);
+        }
+    }
+
+    /// A coupling channel element after its tag: its targets, its stream (into `ics`),
+    /// its gain lists (ISO/IEC 14496-3, 4.6.8.3).
+    #[inline(never)]
+    fn cce(&mut self, r: &mut Bits, ics: &mut Ics) -> Result<Cce, ()> {
+        let independent = r.bit();
+        let count = r.read(3) as usize + 1;
+        let mut targets = [(false, 0, false, false); 8];
+        let mut lists = 0;
+        for t in targets.iter_mut().take(count) {
+            let cpe = r.bit();
+            let tag = r.read(4) as u8;
+            let (l, rr) = if cpe {
+                (r.bit(), r.bit())
+            } else {
+                (true, false)
+            };
+            lists += 1 + usize::from(cpe && l && rr);
+            *t = (cpe, tag, l, rr);
+        }
+        let domain = r.bit();
+        let point = if independent { 3 } else { u8::from(domain) };
+        let signed = r.bit();
+        // 2^(1/8), 2^(1/4), 2^(1/2), 2: the step of a gain element
+        let step = 2f32.powf(1.0 / f32::from(8u8 >> r.read(2)));
+        self.ics_stream(r, ics, None)?;
+        let info = ics.info;
+        let mut gains = vec![[1.0f32; 512]; lists];
+        // the first list is the element's own (gain 1)
+        for list in gains.iter_mut().skip(1) {
+            let common = independent || r.bit();
+            if common {
+                let g = self.scalefactors.decode(r) as i32 - 60;
+                list.fill(step.powi(-g));
+                continue;
+            }
+            // a gain per band, coded as differences
+            let (mut acc, mut gain) = (0i32, 1.0f32);
+            for g in 0..info.num_groups {
+                for b in 0..info.max_sfb {
+                    if ics.cb[g][b] == ZERO_HCB {
+                        continue;
+                    }
+                    let d = self.scalefactors.decode(r) as i32 - 60;
+                    if d != 0 {
+                        acc += d;
+                        let (mut t, mut sign) = (acc, 1.0);
+                        if signed {
+                            if t & 1 == 1 {
+                                sign = -1.0;
+                            }
+                            t >>= 1;
+                        }
+                        gain = sign * step.powi(-t);
+                    }
+                    list[g * 64 + b] = gain;
+                }
+            }
+        }
+        if r.over {
+            return Err(());
+        }
+        Ok(Cce {
+            point,
+            targets,
+            count,
+            gains,
+        })
+    }
+
+    /// LTP's data of a long block.
+    fn ltp_data(&self, r: &mut Bits, max_sfb: usize) -> Ltp {
+        let lag = r.read(11) as u16;
+        let coef = LTP_COEF[r.read(3) as usize];
+        let mut used = 0;
+        for b in 0..max_sfb.min(LTP_MAX_SFB) {
+            used |= u64::from(r.bit()) << b;
+        }
+        Ltp { lag, coef, used }
     }
 
     /// An individual channel stream, decoded to its spectrum (`ics.coef`).
@@ -869,10 +1436,10 @@ impl Tools {
         let global = r.read(8) as i32;
         ics.info = match common {
             Some(i) => i,
-            None => self.ics_info(r)?,
+            None => self.ics_info(r, false)?,
         };
         let info = ics.info;
-        let (long, short) = bands(self.cfg.rate_index);
+        let (long, short) = bands(self.cfg.rate_index, self.cfg.short_frame);
         let swb = if info.short() { short } else { long };
         // sections
         let (bits, esc) = if info.short() { (3, 7) } else { (5, 31) };
@@ -1094,7 +1661,7 @@ impl Tools {
         let (windows, nbits, lbits, obits, max_order) = if short {
             (8, 1, 4, 3, 7)
         } else {
-            (1, 2, 6, 5, 12)
+            (1, 2, 6, 5, if self.cfg.object == 1 { 20 } else { 12 })
         };
         for w in 0..windows {
             let n = r.read(nbits) as usize;
@@ -1116,7 +1683,7 @@ impl Tools {
                 let bits = res - r.read(1);
                 let iq = ((1 << (res - 1)) as f64 - 0.5) / (PI / 2.0);
                 let iqm = ((1 << (res - 1)) as f64 + 0.5) / (PI / 2.0);
-                let mut parcor = [0f64; 12];
+                let mut parcor = [0f64; 20];
                 for p in parcor.iter_mut().take(filt.order as usize) {
                     let c = r.read(bits) as i32;
                     // sign-extended from `bits`
@@ -1129,7 +1696,7 @@ impl Tools {
                 }
                 // reflection coefficients to LPC
                 let order = filt.order as usize;
-                let mut a = [0f64; 13];
+                let mut a = [0f64; 21];
                 a[0] = 1.0;
                 for m in 1..=order {
                     let mut b = a;
@@ -1151,95 +1718,158 @@ impl Tools {
 impl Bank {
     /// TNS (if any), the filter bank and the overlap of channel `c`, into `out` (1024).
     #[inline(never)]
-    fn synth(&mut self, c: usize, ics: &Ics, rate: usize, out: &mut [f32]) {
-        let info = ics.info;
-        let mut coef = ics.coef;
-        let (long, short) = bands(rate);
-        let (tl, ts) = TNS_MAX_BANDS[rate];
-        let (swb, max_bands, windows) = if info.short() {
-            (short, ts, 8)
-        } else {
-            (long, tl, 1)
+    /// LTP's prediction of a long block (ISO/IEC 14496-3, 4.6.6): the signal `lag`
+    /// samples back, times the gain, windowed as this block and transformed; added in the
+    /// bands marked.
+    fn ltp(&mut self, c: usize, ics: &Ics, ltp: Ltp, rate: usize, coef: &mut [f32; 1024]) {
+        let Some(state) = self.channels[c].ltp.as_deref() else {
+            return;
         };
-        let reach = (max_bands as usize).min(info.max_sfb);
-        let offset = |b: usize| if b == 0 { 0 } else { swb[b - 1] as usize };
-        for w in 0..windows {
-            let mut top = swb.len();
-            for &filt in ics.tns[w].iter().take(ics.tns_count[w] as usize) {
-                let bottom = top.saturating_sub(filt.length as usize);
-                let (start, end) = (offset(bottom.min(reach)), offset(top.min(reach)));
-                top = bottom;
-                let order = filt.order as usize;
-                if order == 0 || end <= start {
-                    continue;
-                }
-                let spec = &mut coef[w * 128..];
-                let mut state = [0f32; 12];
-                let size = end - start;
-                for m in 0..size {
-                    let k = if filt.down { end - 1 - m } else { start + m };
-                    let mut y = spec[k];
-                    for j in 0..order {
-                        y -= state[j] * filt.lpc[j];
-                    }
-                    state.copy_within(0..order - 1, 1);
-                    state[0] = y;
-                    spec[k] = y;
-                }
+        let (n, sh) = (self.n, self.n / 8);
+        let (start, end) = ((n - sh) / 2, (n + sh) / 2);
+        let info = ics.info;
+        let (prev, cur) = (self.channels[c].shape as usize, info.shape as usize);
+        let lag = ltp.lag as usize;
+        let mut x = [0f32; 2048];
+        let len = if lag < n { lag + n } else { 2 * n };
+        for (i, v) in x.iter_mut().enumerate().take(len) {
+            *v = state[i + 2 * n - lag] * ltp.coef;
+        }
+        let w = &self.windows;
+        if info.seq == LONG_STOP {
+            x[..start].fill(0.0);
+            for i in 0..sh {
+                x[start + i] *= w.short[prev][i];
+            }
+        } else {
+            for i in 0..n {
+                x[i] *= w.long[prev][i];
             }
         }
+        if info.seq == LONG_START {
+            for i in 0..sh {
+                x[n + start + i] *= w.short[cur][sh - 1 - i];
+            }
+            x[n + end..2 * n].fill(0.0);
+        } else {
+            for i in 0..n {
+                x[n + i] *= w.long[cur][n - 1 - i];
+            }
+        }
+        let mut est = [0f32; 1024];
+        self.mdct(&x[..2 * n], &mut est[..n]);
+        tns(ics, rate, self.short_frame(), &mut est, true);
+        let (long, _) = bands(rate, self.short_frame());
+        let mut lo = 0;
+        for (b, &hi) in long.iter().enumerate().take(info.max_sfb.min(LTP_MAX_SFB)) {
+            if ltp.used >> b & 1 == 1 {
+                for k in lo..hi as usize {
+                    coef[k] += est[k];
+                }
+            }
+            lo = hi as usize;
+        }
+    }
+
+    fn short_frame(&self) -> bool {
+        self.n == 960
+    }
+
+    /// The forward MDCT of a long block (the spectrum's scale).
+    fn mdct(&mut self, x: &[f32], out: &mut [f32]) {
+        let n = self.n;
+        let m = self
+            .mdct
+            .get_or_insert_with(|| Box::new(Imdct::new(2 * n, 2.0 / SCALE)));
+        mdct(m, x, out, &mut self.block);
+    }
+
+    /// LTP: the state after a block, its output `out` and the channel's overlap.
+    fn ltp_update(&mut self, c: usize, out: &[f32]) {
+        let n = self.n;
+        let ch = &mut self.channels[c];
+        let st = ch.ltp.get_or_insert_with(|| Box::new([0.0; 3072]));
+        st.copy_within(n..2 * n, 0);
+        st[n..2 * n].copy_from_slice(&out[..n]);
+        st[2 * n..3 * n].copy_from_slice(&ch.overlap[..n]);
+    }
+
+    fn synth(&mut self, c: usize, ics: &Ics, rate: usize, out: &mut [f32], couple: &[Couple]) {
+        let (n, sh) = (self.n, self.n / 8);
+        let (start, end) = ((n - sh) / 2, (n + sh) / 2);
+        let sf = self.short_frame();
+        let info = ics.info;
+        let mut coef = ics.coef;
+        let dependent = |coef: &mut [f32; 1024], point: u8| {
+            for cp in couple.iter().filter(|cp| cp.point == point) {
+                cp.add_spectrum(coef, rate, sf, info.max_sfb);
+            }
+        };
+        dependent(&mut coef, 0);
+        if let Some(ltp) = info.ltp[0].filter(|_| !info.short()) {
+            self.ltp(c, ics, ltp, rate, &mut coef);
+        }
+        tns(ics, rate, sf, &mut coef, false);
+        dependent(&mut coef, 1);
         let ch = &mut self.channels[c];
         let prev = ch.shape as usize;
         let cur = info.shape as usize;
-        let block = &mut self.block;
+        let block = &mut self.block[..2 * n];
         let w = &self.windows;
         if info.short() {
             block.fill(0.0);
             for k in 0..8 {
-                self.short.run(&coef[k * 128..k * 128 + 128], &mut self.tmp);
+                self.short.run(&coef[k * 128..k * 128 + sh], &mut self.tmp);
                 let rise = &w.short[if k == 0 { prev } else { cur }];
                 let fall = &w.short[cur];
-                let at = 448 + 128 * k;
-                for i in 0..128 {
+                let at = start + sh * k;
+                for i in 0..sh {
                     block[at + i] += self.tmp[i] * rise[i];
-                    block[at + 128 + i] += self.tmp[128 + i] * fall[127 - i];
+                    block[at + sh + i] += self.tmp[sh + i] * fall[sh - 1 - i];
                 }
             }
         } else {
-            self.long.run(&coef, block);
-            let fall_long = &w.long[cur];
+            self.long.run(&coef[..n], block);
             match info.seq {
                 LONG_STOP => {
-                    block[..448].fill(0.0);
+                    block[..start].fill(0.0);
                     let rise = &w.short[prev];
-                    for i in 0..128 {
-                        block[448 + i] *= rise[i];
+                    for i in 0..sh {
+                        block[start + i] *= rise[i];
                     }
                 }
                 _ => {
                     let rise = &w.long[prev];
-                    for i in 0..1024 {
+                    for i in 0..n {
                         block[i] *= rise[i];
                     }
                 }
             }
             if info.seq == LONG_START {
                 let fall = &w.short[cur];
-                for i in 0..128 {
-                    block[1472 + i] *= fall[127 - i];
+                for i in 0..sh {
+                    block[n + start + i] *= fall[sh - 1 - i];
                 }
-                block[1600..].fill(0.0);
+                block[n + end..].fill(0.0);
             } else {
-                for i in 0..1024 {
-                    block[1024 + i] *= fall_long[1023 - i];
+                let fall = &w.long[cur];
+                for i in 0..n {
+                    block[n + i] *= fall[n - 1 - i];
                 }
             }
         }
-        for i in 0..1024 {
+        for i in 0..n {
             out[i] = block[i] + ch.overlap[i];
         }
-        ch.overlap.copy_from_slice(&block[1024..]);
+        ch.overlap[..n].copy_from_slice(&block[n..]);
         ch.shape = info.shape;
+        for cp in couple.iter().filter(|cp| cp.point == 3) {
+            if let Some(time) = cp.time {
+                for (o, &t) in out.iter_mut().zip(time.iter()).take(n) {
+                    *o += cp.gains[0] * t;
+                }
+            }
+        }
     }
 }
 
@@ -1309,7 +1939,7 @@ pub fn adts(b: &[u8]) -> Option<(usize, usize, usize, Config)> {
     r.skip(11);
     let blocks = r.read(2) as usize + 1;
     let head = if crc { 9 } else { 7 };
-    if object != 2 || rate_index >= RATES.len() || len <= head {
+    if !matches!(object, 1 | 2 | 4) || rate_index >= RATES.len() || len <= head {
         return None;
     }
     Some((
@@ -1318,6 +1948,7 @@ pub fn adts(b: &[u8]) -> Option<(usize, usize, usize, Config)> {
         blocks,
         Config {
             object,
+            short_frame: false,
             rate_index,
             rate: RATES[rate_index],
             channels,
@@ -1331,8 +1962,10 @@ pub fn adts(b: &[u8]) -> Option<(usize, usize, usize, Config)> {
     ))
 }
 
-/// The frames decoded before a seek's with SBR: its header comes about once a second,
-/// and the envelopes are coded against the last frame's.
+/// The frames decoded before a seek's with SBR (its header comes about once a second, and
+/// the envelopes are coded against the last frame's), Main (the predictors learn from the
+/// frames before; an encoder resets their 30 groups in turn) or LTP (it predicts from the
+/// output before).
 const PREROLL: usize = 48;
 
 /// The bytes skipped while waiting rather than asked for anew (`want`).
@@ -1635,12 +2268,16 @@ impl AacPush {
                                     continue;
                                 }
                                 self.preroll = None;
-                            } else if sbr && self.target > 0 && self.located && !self.prerolled {
-                                // SBR: its header and the envelopes come from frames before;
+                            } else if (sbr || cfg.remembers())
+                                && self.target > 0
+                                && self.located
+                                && !self.prerolled
+                            {
+                                // SBR, Main's prediction, LTP: they need the frames before;
                                 // the bytes of about PREROLL frames before are asked for
                                 self.prerolled = true;
                                 let per = self.ahead.0 / self.ahead.1.max(1);
-                                let from = frame_at.saturating_sub(PREROLL as u64 * per);
+                                let from = frame_at.saturating_sub(cfg.preroll() as u64 * per);
                                 if from < frame_at {
                                     self.preroll = Some(frame_at);
                                     self.want = Some(from);
@@ -1810,8 +2447,12 @@ impl AacPush {
         let target = self.target.min(self.total.unwrap_or(0));
         let media = delay + target * ts / rate;
         let (n, _) = t.sample_at(media);
-        // one sample before (the overlap); with SBR more, to its next header
-        self.next = n.saturating_sub(if cfg.sbr { 1 + PREROLL } else { 1 });
+        // one sample before (the overlap); with SBR, Main or LTP more (`PREROLL`)
+        self.next = n.saturating_sub(if cfg.sbr || cfg.remembers() {
+            1 + cfg.preroll()
+        } else {
+            1
+        });
         let next_start = sample_start(&t, self.next);
         self.at = (next_start * rate / ts) as i64 - (delay * rate / ts) as i64;
         self.skip = (target as i64 - self.at.max(0)).max(0) as u64;
@@ -1888,7 +2529,8 @@ mod tests {
 
     #[test]
     fn imdct_matches_its_definition() {
-        for n in [256usize, 2048] {
+        // 240 and 1920: the 960-sample frames' (mixed-radix FFT)
+        for n in [240usize, 256, 1920, 2048] {
             let mut m = Imdct::new(n, 1.0);
             let x: Vec<f32> = (0..n / 2)
                 .map(|k| ((k * 7919) % 97) as f32 / 50.0 - 1.0)
@@ -1901,6 +2543,30 @@ mod tests {
                 let want: f64 = (0..n / 2)
                     .map(|k| {
                         f64::from(x[k])
+                            * (2.0 * PI / n as f64 * (i as f64 + n0) * (k as f64 + 0.5)).cos()
+                    })
+                    .sum();
+                worst = worst.max((want - f64::from(got)).abs());
+            }
+            assert!(worst < 1e-3 * n as f64 / 256.0, "n {n}: off by {worst}");
+        }
+    }
+
+    #[test]
+    fn mdct_matches_its_definition() {
+        for n in [240usize, 256, 1920, 2048] {
+            let mut m = Imdct::new(n, 1.0);
+            let x: Vec<f32> = (0..n)
+                .map(|i| ((i * 7919) % 101) as f32 / 50.0 - 1.0)
+                .collect();
+            let (mut out, mut y) = (vec![0.0; n / 2], vec![0.0; n]);
+            mdct(&mut m, &x, &mut out, &mut y);
+            let n0 = (n as f64 / 2.0 + 1.0) / 2.0;
+            let mut worst = 0f64;
+            for (k, &got) in out.iter().enumerate() {
+                let want: f64 = (0..n)
+                    .map(|i| {
+                        f64::from(x[i])
                             * (2.0 * PI / n as f64 * (i as f64 + n0) * (k as f64 + 0.5)).cos()
                     })
                     .sum();

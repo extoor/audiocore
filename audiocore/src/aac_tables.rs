@@ -224,8 +224,41 @@ pub(crate) const RATES: [u32; 12] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000,
 ];
 
-/// The bands of a long and of a short window at the rate of this index.
-pub(crate) fn bands(index: usize) -> (&'static [u16], &'static [u16]) {
+// The bands of the 960-sample frames (DAB+): the same bands up to 960 (120 short).
+const SWB_48_960: [u16; 49] = [
+    4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 160, 176,
+    196, 216, 240, 264, 292, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608, 640, 672, 704, 736,
+    768, 800, 832, 864, 896, 928, 960,
+];
+const SWB_64_960: [u16; 46] = [
+    4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 100, 112, 124, 140, 156,
+    172, 192, 216, 240, 268, 304, 344, 384, 424, 464, 504, 544, 584, 624, 664, 704, 744, 784, 824,
+    864, 904, 944, 960,
+];
+const SWB_8_960: [u16; 40] = [
+    12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 144, 156, 172, 188, 204, 220, 236, 252, 268,
+    288, 308, 328, 348, 372, 396, 420, 448, 476, 508, 544, 580, 620, 664, 712, 764, 820, 880, 944,
+    960,
+];
+const SHORT_64_120: [u16; 12] = [4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 92, 120];
+const SHORT_48_120: [u16; 14] = [4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 120];
+const SHORT_24_120: [u16; 15] = [4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 64, 76, 92, 108, 120];
+const SHORT_16_120: [u16; 15] = [4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 60, 72, 88, 108, 120];
+const SHORT_8_120: [u16; 15] = [4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 120];
+
+/// The bands of a long and of a short window at the rate of this index, of 1024-sample
+/// frames or (`short_frame`) of 960.
+pub(crate) fn bands(index: usize, short_frame: bool) -> (&'static [u16], &'static [u16]) {
+    if short_frame {
+        return match index {
+            0 | 1 => (&SWB_96[..40], &SHORT_64_120),
+            2 => (&SWB_64_960, &SHORT_64_120),
+            3..=5 => (&SWB_48_960, &SHORT_48_120),
+            6 | 7 => (&SWB_24[..46], &SHORT_24_120),
+            8..=10 => (&SWB_16[..42], &SHORT_16_120),
+            _ => (&SWB_8_960, &SHORT_8_120),
+        };
+    }
     match index {
         0 | 1 => (&SWB_96, &SHORT_64),
         2 => (&SWB_64, &SHORT_64),
@@ -252,3 +285,21 @@ pub(crate) const TNS_MAX_BANDS: [(u8, u8); 12] = [
     (42, 14),
     (39, 14),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands_cover_the_frame() {
+        for index in 0..12 {
+            for (short_frame, long_len, short_len) in [(false, 1024, 128), (true, 960, 120)] {
+                let (long, short) = bands(index, short_frame);
+                for (swb, len) in [(long, long_len), (short, short_len)] {
+                    assert_eq!(swb.last(), Some(&len), "index {index}, {long_len}");
+                    assert!(swb.windows(2).all(|w| w[0] < w[1]), "index {index}");
+                }
+            }
+        }
+    }
+}

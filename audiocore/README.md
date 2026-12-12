@@ -113,7 +113,9 @@ Besides the formats:
   differences (IPD/OPD, smoothed over three frames) come. SBR needs earlier
   frames (its header comes about once a second, envelopes are coded against the last
   frame's): a seek starts 48 frames before the time, an ADTS one asks for those bytes
-  too (`aac_want`). Not played: Main, SSR, LTP, 960-sample frames, coupling channels.
+  too (`aac_want`). AAC Main (prediction; a seek decodes 256 frames first, then it is
+  bit for bit), LTP, 960-sample frames (DAB+; with SBR and PS too) and coupling channels
+  (CCE: before and after TNS, and on the output) are played. Not played: SSR.
 - **MIDI** (`mod_*` and `midi_*`; `midi::MidiStream`, `sf2`): Standard MIDI Files 0 and
   1 read here (tempo map, a seek applies controllers and programs), played on a SoundFont
   by rustysynth. Of the SoundFont only the parts the notes need: `midi_need` asks for
@@ -462,7 +464,10 @@ HE-AAC: 127.9–129.7 dB, the same length; after a seek the same samples but whe
 noise (its generators run on from the start). HE-AAC v2 (phases, 20 and 34 bands, a switch
 between them): 131.6–132.5 dB, the same length. AAC adds 140 KB to the module (61 KB
 gzipped), SBR and PS 85 KB of it; decoding speed (WebAssembly): AAC-LC 287–403 times real
-time (5.1 225), HE-AAC 103–115, HE-AAC v2 128–209. Every file
+time (5.1 225), HE-AAC 103–115, HE-AAC v2 128–209. Against the reference waveforms of
+the MPEG-4 conformance streams (ISO/IEC 14496-26), as FFmpeg: AAC-LC 108–131 dB, Main
+103.8–132.8 dB (at all 12 rates), LTP 123.5–129.7 dB, 960-sample frames 121.8–123.1 dB
+(12 rates), coupling channels 112.8–116.1 dB, SBR and PS 95.9–127.5 dB. Every file
 and number: [RESULTS.md](RESULTS.md).
 
 ## Versions

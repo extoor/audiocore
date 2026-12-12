@@ -5,7 +5,8 @@
 //! it: stereo, a mono file doubled, of more channels the first two. FFmpeg decodes the
 //! same file (`-f f32le`, the same channels taken); the two are aligned (a lag search
 //! around the middle of the file) and compared: length, lag, largest difference, the
-//! signal-to-noise ratio and how many samples are equal bit for bit. Lossless formats
+//! signal-to-noise ratio, how many samples are equal bit for bit, and how many times
+//! faster than real time ours decoded the whole file (native, not WebAssembly). Lossless formats
 //! should match exactly; MP3 decoders round differently, so there it is the noise level.
 //!
 //! Then the seeks, done the way the page does them (the bytes from an offset into a new
@@ -16,6 +17,14 @@
 //! bytes of the sample before the time (`want`), ADTS — the byte for the time. For MP3
 //! and ADTS the place a seek lands is only as exact as the bitrate is constant: the line
 //! gives how far it is from the time asked.
+//!
+//! With `$AUDIOCORE_REF_WAV` (a folder) the decoder's own reference output is compared
+//! too, ours and FFmpeg's against it: `<name>.wav`, or of more channels the files of the
+//! front left and right, `<name>_f01.wav` and `<name>_f02.wav` (the reference waveforms of
+//! the MPEG-4 Audio conformance bitstreams, ISO/IEC 14496-26, are named so; another pair
+//! with `$AUDIOCORE_REF_PAIR`, such as `f13,f14`).
+//!
+//! `$AUDIOCORE_DUMP` (a folder) keeps our output there, `<name>.f32` (stereo f32).
 //!
 //! cargo run --release -p audiocore --example ffmpeg_compare -- <file>...
 //! (needs `ffmpeg` and `ffprobe` in PATH)
@@ -495,6 +504,62 @@ fn lag_at(full: &[f32], part: &[f32], guess: i64, range: i64) -> i64 {
     best.1
 }
 
+/// A WAV file as f32 frames of `channels` (FFmpeg converts).
+fn wav_f32(path: &std::path::Path, channels: u32) -> Option<Vec<f32>> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-f", "f32le", "-ac", &channels.to_string(), "-"])
+        .output()
+        .ok()?;
+    out.status.success().then(|| {
+        out.stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect()
+    })
+}
+
+/// The reference waveform of `path` from `$AUDIOCORE_REF_WAV`, as stereo frames.
+fn reference(path: &str) -> Option<Vec<f32>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("AUDIOCORE_REF_WAV")?);
+    let stem = std::path::Path::new(path)
+        .file_stem()?
+        .to_string_lossy()
+        .into_owned();
+    let one = dir.join(format!("{stem}.wav"));
+    if one.exists() {
+        // a mono file doubled, as the engine plays it
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=channels",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&one)
+            .output()
+            .ok()?;
+        let ch: u32 = String::from_utf8_lossy(&probe.stdout).trim().parse().ok()?;
+        let v = wav_f32(&one, ch.min(2))?;
+        return Some(if ch == 1 {
+            v.iter().flat_map(|&x| [x, x]).collect()
+        } else {
+            v
+        });
+    }
+    // `$AUDIOCORE_REF_PAIR`: other channels' files ("f13,f14")
+    let pair = std::env::var("AUDIOCORE_REF_PAIR").unwrap_or_else(|_| "f01,f02".into());
+    let (a, b) = pair.split_once(',')?;
+    let l = wav_f32(&dir.join(format!("{stem}_{a}.wav")), 1)?;
+    let r = wav_f32(&dir.join(format!("{stem}_{b}.wav")), 1)?;
+    Some(l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect())
+}
+
 fn main() -> ExitCode {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
@@ -515,6 +580,7 @@ fn main() -> ExitCode {
                 continue;
             }
         };
+        let started = std::time::Instant::now();
         let (ours, dec) = if matches!(kind, "aac" | "m4a" | "mp4" | "m4b") {
             let (o, s) = run_aac(AacPush::new(), &data, 0);
             if s.errors > 0 {
@@ -524,6 +590,15 @@ fn main() -> ExitCode {
         } else {
             run(new_dec(kind), &[&data])
         };
+        let took = started.elapsed().as_secs_f64();
+        // `$AUDIOCORE_DUMP` (a folder): our output there, `<name>.f32` (stereo f32)
+        if let Some(dir) = std::env::var_os("AUDIOCORE_DUMP") {
+            let bytes: Vec<u8> = ours.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.f32")),
+                bytes,
+            );
+        }
         let (theirs, rate) = match ffmpeg(path, None) {
             Ok(v) => v,
             Err(e) => {
@@ -557,7 +632,7 @@ fn main() -> ExitCode {
             .collect();
         println!(
             "{} {name} [{kind} {rate} Hz {secs:.1}s] length {lo} vs {lt} ({:+}){}, lag {l}, \
-             max {:.2e}, {}, bit-exact {:.2}% ({} frames) | seeks: {}",
+             max {:.2e}, {}, bit-exact {:.2}% ({} frames), ours ×{:.0} real time | seeks: {}",
             if ok { "ok  " } else { "DIFF" },
             lo as i64 - lt as i64,
             edit.map_or(String::new(), |e| format!(", the file's {e}")),
@@ -565,11 +640,25 @@ fn main() -> ExitCode {
             db(d.snr),
             d.exact,
             d.frames,
+            secs / took.max(1e-9),
             seeks.join("; ")
         );
         // Vorbis: Xiph's reference decoder too: a program of `$VORBIS_REF` (libvorbisfile's
         // ov_read_float, interleaved stereo f32 on stdout, as the engine gives it), else
         // FFmpeg's wrapper of libvorbis (16-bit, its 5.1 channels not in our order)
+        if let Some(reference) = reference(path) {
+            for (who, x) in [("ours", &ours), ("FFmpeg", &theirs)] {
+                let l = lag(&reference, x, 4096);
+                let d = diff(&reference, x, l);
+                println!(
+                    "     {name}: {who} against the reference: length {} vs {}, lag {l}, max {:.2e}, {}",
+                    x.len() / 2,
+                    reference.len() / 2,
+                    d.max,
+                    db(d.snr)
+                );
+            }
+        }
         if kind == "ogg" || kind == "oga" {
             let reference = match std::env::var("VORBIS_REF") {
                 Ok(prog) => Command::new(prog)

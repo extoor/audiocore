@@ -6,6 +6,30 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.13.0
+
+- AAC Main: backward-adaptive prediction (the lattice predictors of every line, rounded
+  as the standard asks, reset groups, the TNS of order 20), and a seek decodes 256 frames
+  first: the predictors forget slowly, then the samples are the same as from the start.
+- AAC LTP: long-term prediction from the last frames' output (a forward MDCT of the
+  windowed prediction, TNS on it, the bands the stream picks), a seek starts 48 frames
+  before.
+- 960-sample frames (`frameLengthFlag`, DAB+): their band tables, windows and the
+  IMDCT/MDCT of 1920 and 240 (a mixed-radix FFT), SBR of 30 QMF slots (15 time slots, the
+  envelope borders rounded) and parametric stereo over them.
+- Coupling channels (CCE): dependent ones before or after TNS (their own TNS applied),
+  independent ones on the output, the gains common or per band; to the played pair and
+  single channels.
+- SBR: the low band above the last frame's kx is no longer kept into the next frame, and
+  the noise starts over when the band tables change (a stream whose header changes every
+  frame: 44.5 → 127.5 dB against the reference).
+- Checked against the reference waveforms of the MPEG-4 conformance streams (ISO/IEC
+  14496-26) at all rates, as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960-sample
+  frames 121.8–123.1, CCE 112.8–116.1. Not played: SSR.
+- `ffmpeg_compare`: `$AUDIOCORE_REF_WAV` (the decoder's reference output, ours and
+  FFmpeg's against it; a pair of files for more channels, `$AUDIOCORE_REF_PAIR`),
+  `$AUDIOCORE_DUMP`, and the speed of ours.
+
 ## 0.12.0
 
 - AAC-LC (`aac::AacPush`, exported as `aac_new`, `aac_want`, `aac_jump`, played with the

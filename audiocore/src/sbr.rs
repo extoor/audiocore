@@ -19,7 +19,7 @@ use crate::sbr_tables::{
 };
 use std::f64::consts::PI;
 
-/// QMF slots in a frame: 1024 core samples, 32 of 32.
+/// QMF slots in a frame: 1024 core samples, 32 of 32 (960: 30, `Sbr::slots`).
 const SLOTS: usize = 32;
 /// The slots of the last frame the high band is made from too (t_HFGen), and how far
 /// the envelopes' slots are from the low band's (t_HFAdj).
@@ -529,7 +529,8 @@ fn pointer_bits(envs: usize) -> u32 {
 }
 
 impl Grid {
-    fn read(r: &mut Bits, amp_res: bool) -> Result<Self, ()> {
+    /// `ts`: the frame's time slots (16, or 15).
+    fn read(r: &mut Bits, amp_res: bool, ts: usize) -> Result<Self, ()> {
         let mut g = Self {
             amp_res,
             ..Self::default()
@@ -550,10 +551,12 @@ impl Grid {
                 if g.envs == 1 {
                     g.amp_res = false;
                 }
-                (lead, trail, pointer) = (0, 16, 0);
+                (lead, trail, pointer) = (0, ts, 0);
                 rel0 = g.envs - 1;
                 rel1 = 0;
-                bord0.iter_mut().for_each(|b| *b = 16 / g.envs);
+                bord0
+                    .iter_mut()
+                    .for_each(|b| *b = (ts + g.envs / 2) / g.envs);
             }
             // FIXVAR, VARFIX, VARVAR
             _ => {
@@ -597,7 +600,7 @@ impl Grid {
                     g.res[at] = r.bit();
                 }
                 lead = var0;
-                trail = if class & 1 != 0 { 16 + var1 } else { 16 };
+                trail = if class & 1 != 0 { ts + var1 } else { ts };
             }
         }
         let n = g.envs;
@@ -609,7 +612,7 @@ impl Grid {
         for i in 0..rel1 {
             g.t_e[n - 1 - i] = g.t_e[n - i].checked_sub(bord1[i]).ok_or(())?;
         }
-        if g.t_e[..=n].windows(2).any(|w| w[0] >= w[1]) || trail > 19 {
+        if g.t_e[..=n].windows(2).any(|w| w[0] >= w[1]) || trail > ts + 3 {
             return Err(());
         }
         g.l_a = match class {
@@ -695,7 +698,7 @@ struct Channel {
 }
 
 impl Channel {
-    fn new() -> Self {
+    fn new(ts: usize) -> Self {
         Self {
             ana: [0.0; 320],
             syn: [0.0; 1280],
@@ -717,7 +720,7 @@ impl Channel {
             last_noise: [0; 5],
             last_invf: [0; 5],
             bw: [0.0; 5],
-            last_trail: 16,
+            last_trail: ts,
             last_kx: 32,
             last_m: 0,
             transient_at_end: false,
@@ -860,7 +863,7 @@ fn new_bw(mode: u8, last: u8) -> f32 {
     }
 }
 
-/// The second-order predictor of a low band (its 40 slots): alpha0, alpha1.
+/// The second-order predictor of a low band (its 40 slots, or 38): alpha0, alpha1.
 fn predictor(x: &[C]) -> (C, C) {
     let mul_conj = |a: C, b: C| {
         (
@@ -870,7 +873,7 @@ fn predictor(x: &[C]) -> (C, C) {
     };
     let (mut p01, mut p02, mut p12) = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
     let (mut p11, mut p22) = (0.0, 0.0);
-    for n in 0..LOW - 2 {
+    for n in 0..x.len() - 2 {
         let (x0, x1, x2) = (x[n + 2], x[n + 1], x[n]);
         let a = mul_conj(x0, x1);
         let b = mul_conj(x0, x2);
@@ -910,6 +913,8 @@ fn predictor(x: &[C]) -> (C, C) {
 pub struct Sbr {
     /// The SBR's rate: twice the core's.
     rate: u32,
+    /// QMF slots of a frame: 32, or 30 (960-sample frames).
+    slots: usize,
     header: Option<Header>,
     tables: Option<Tables>,
     ch: Vec<Box<Channel>>,
@@ -928,10 +933,12 @@ pub struct Sbr {
 }
 
 impl Sbr {
-    /// The SBR of a core at `core_rate`.
-    pub fn new(core_rate: u32) -> Self {
+    /// The SBR of a core at `core_rate`, of frames of 1024 samples or (`short_frame`)
+    /// of 960.
+    pub fn new(core_rate: u32, short_frame: bool) -> Self {
         Self {
             rate: core_rate * 2,
+            slots: if short_frame { 30 } else { SLOTS },
             header: None,
             tables: None,
             ch: Vec::new(),
@@ -947,7 +954,7 @@ impl Sbr {
 
     fn channels(&mut self, n: usize) {
         while self.ch.len() < n {
-            self.ch.push(Box::new(Channel::new()));
+            self.ch.push(Box::new(Channel::new(self.slots / 2)));
         }
     }
 
@@ -969,6 +976,10 @@ impl Sbr {
             if old != Some(h) {
                 if old.map(|o| o.bands()) != Some(h.bands()) {
                     self.reset = true;
+                    // new tables start the noise over
+                    for c in &mut self.ch {
+                        c.index_noise = 0;
+                    }
                 }
                 if old.map(|o| (o.bands(), o.limiter_bands)) != Some((h.bands(), h.limiter_bands)) {
                     self.tables = Tables::new(&h, self.rate);
@@ -988,7 +999,7 @@ impl Sbr {
             let [a, b] = &mut self.ch[..2] else {
                 return Err(());
             };
-            a.grid = Grid::read(r, h.amp_res)?;
+            a.grid = Grid::read(r, h.amp_res, self.slots / 2)?;
             if self.coupling {
                 b.grid = a.grid;
                 a.dtdf(r);
@@ -1000,7 +1011,7 @@ impl Sbr {
                 b.envelope(r, t, true)?;
                 b.noise(r, t, true)?;
             } else {
-                b.grid = Grid::read(r, h.amp_res)?;
+                b.grid = Grid::read(r, h.amp_res, self.slots / 2)?;
                 a.dtdf(r);
                 b.dtdf(r);
                 a.invf(r, n_q);
@@ -1024,7 +1035,7 @@ impl Sbr {
             }
             self.coupling = false;
             let c = &mut self.ch[0];
-            c.grid = Grid::read(r, h.amp_res)?;
+            c.grid = Grid::read(r, h.amp_res, self.slots / 2)?;
             c.dtdf(r);
             c.invf(r, n_q);
             c.envelope(r, t, false)?;
@@ -1043,7 +1054,12 @@ impl Sbr {
                 if r.read(2) != 2 || pair {
                     break;
                 }
-                let ps = self.ps.get_or_insert_with(|| Box::new(Ps::new()));
+                let slots = self.slots;
+                let ps = self.ps.get_or_insert_with(|| {
+                    let mut ps = Box::new(Ps::new());
+                    ps.slots = slots;
+                    ps
+                });
                 ps.read(r, end - r.pos);
             }
             r.seek(end);
@@ -1062,18 +1078,25 @@ impl Sbr {
         side: Option<usize>,
     ) {
         self.channels(c + 1);
+        let slots = self.slots;
         let ready = self.ready && self.tables.is_some();
         let reset = self.reset;
         let h = self.header;
         let (Some(ch), high) = (self.ch.get_mut(c), &mut self.high) else {
             return;
         };
-        // the analysis: the last frame's last 8 slots, then this frame's 32
+        // the analysis: the last frame's last 8 slots, then this frame's 32 (or 30)
+        // (of the bands below the last frame's kx: above it the low band was not kept)
         for k in 0..32 {
-            ch.low.copy_within(k * LOW + SLOTS..k * LOW + LOW, k * LOW);
+            if k < ch.last_kx {
+                ch.low
+                    .copy_within(k * LOW + slots..k * LOW + slots + GEN, k * LOW);
+            } else {
+                ch.low[k * LOW..k * LOW + GEN].fill([0.0; 2]);
+            }
         }
         let mut bands = [[0f32; 2]; 32];
-        for l in 0..SLOTS {
+        for l in 0..slots {
             qmf.analysis(&mut ch.ana, &core[32 * l..32 * l + 32], &mut bands);
             for (k, b) in bands.iter().enumerate() {
                 ch.low[k * LOW + GEN + l] = *b;
@@ -1081,16 +1104,16 @@ impl Sbr {
         }
         let (kx, m) = match (ready, self.tables.as_ref(), h) {
             (true, Some(t), Some(h)) => {
-                adjust(ch, t, &h, reset, high);
+                adjust(ch, t, &h, reset, high, slots);
                 (t.kx, t.m)
             }
             _ => (32, 0),
         };
         // the synthesis: the slots the last frame's envelopes reach, then this frame's
-        let i_temp = (2 * ch.last_trail).saturating_sub(SLOTS);
-        for (l, x) in self.x.iter_mut().enumerate() {
+        let i_temp = (2 * ch.last_trail).saturating_sub(slots);
+        for (l, x) in self.x.iter_mut().enumerate().take(slots) {
             let (lkx, lm, y, at) = if l < i_temp {
-                (ch.last_kx, ch.last_m, &ch.y[1 - ch.cur], l + SLOTS)
+                (ch.last_kx, ch.last_m, &ch.y[1 - ch.cur], l + slots)
             } else {
                 (kx, m, &ch.y[ch.cur], l)
             };
@@ -1116,14 +1139,14 @@ impl Sbr {
                 let tail: [[C; 6]; SPLIT] = std::array::from_fn(|k| {
                     std::array::from_fn(|j| {
                         if k < kx {
-                            ch.low[k * LOW + SLOTS + j + ADJ]
+                            ch.low[k * LOW + slots + j + ADJ]
                         } else {
                             [0.0; 2]
                         }
                     })
                 });
                 ps.apply(&mut self.x, &tail, kx + m, &mut self.xr);
-                for l in 0..SLOTS {
+                for l in 0..slots {
                     qmf.synthesis(&mut ch.syn, &self.x[l], &mut pcm);
                     for (j, &s) in pcm.iter().enumerate() {
                         out[2 * (64 * l + j)] = s;
@@ -1138,7 +1161,7 @@ impl Sbr {
                 if let Some(ps) = self.ps.as_mut() {
                     ps.running = false;
                 }
-                for l in 0..SLOTS {
+                for l in 0..slots {
                     qmf.synthesis(&mut ch.syn, &self.x[l], &mut pcm);
                     for (j, &s) in pcm.iter().enumerate() {
                         let i = 64 * l + j;
@@ -1155,7 +1178,11 @@ impl Sbr {
         }
         ch.last_kx = kx;
         ch.last_m = m;
-        ch.last_trail = if ready { ch.grid.t_e[ch.grid.envs] } else { 16 };
+        ch.last_trail = if ready {
+            ch.grid.t_e[ch.grid.envs]
+        } else {
+            slots / 2
+        };
         ch.cur ^= 1;
     }
 
@@ -1208,7 +1235,7 @@ const LIMIT: [f32; 4] = [0.707_95, 1.0, 1.412_54, 1e10];
 
 /// Makes the high band of a frame (4.6.18.6) and adjusts it to the envelopes (4.6.18.7)
 /// into the channel's `y`.
-fn adjust(ch: &mut Channel, t: &Tables, h: &Header, reset: bool, high: &mut [C]) {
+fn adjust(ch: &mut Channel, t: &Tables, h: &Header, reset: bool, high: &mut [C], slots: usize) {
     let g = ch.grid;
     let (kx, m, n_q) = (t.kx, t.m, t.n_q());
     let (from, to) = (2 * g.t_e[0], 2 * g.t_e[g.envs]);
@@ -1216,7 +1243,7 @@ fn adjust(ch: &mut Channel, t: &Tables, h: &Header, reset: bool, high: &mut [C])
     let mut a0 = [[0f32; 2]; 32];
     let mut a1 = [[0f32; 2]; 32];
     for p in 1..t.k0.min(32) {
-        (a0[p], a1[p]) = predictor(&ch.low[p * LOW..p * LOW + LOW]);
+        (a0[p], a1[p]) = predictor(&ch.low[p * LOW..p * LOW + GEN + slots]);
     }
     // the chirp factors
     let mut bw = [0f32; 5];
@@ -1552,7 +1579,7 @@ mod tests {
         // a tone through the analysis and synthesis, no high band: the same tone at
         // twice the rate, after the banks' delay
         let qmf = Qmf::new();
-        let mut sbr = Sbr::new(24000);
+        let mut sbr = Sbr::new(24000, false);
         let f = 1000.0 / 24000.0;
         let mut out = vec![0f32; 4096 * 8];
         for frame in 0..8 {

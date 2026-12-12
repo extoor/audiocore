@@ -1,6 +1,7 @@
 //! AY music (Pro Tracker 3 with TurboSound, Pro Tracker 2 and 1, Sound Tracker and its
-//! Sound Tracker 3 compilation, Sound Tracker Pro, SQ-Tracker): the replayers of `pt3`,
-//! `pt2`, `pt1`, `stc`, `stp`, `sqt` driving emulated
+//! Sound Tracker 3 compilation, Sound Tracker Pro, SQ-Tracker, ASC Sound Master, and PSG
+//! register dumps): the replayers of `pt3`, `pt2`, `pt1`, `stc`, `stp`, `sqt`, `asc`
+//! and `regdump` driving emulated
 //! AY-3-8910 chips (the `psg` crate, a port of Peter Sovietov's Ayumi), at the clock and
 //! frame rate of a machine (`Machine`: a module does not say which it was written on),
 //! rendered as stereo at the output's rate. The chip (`Chip`: AY or YM) and the stereo
@@ -89,6 +90,27 @@ impl Tune for crate::asc::Song {
     }
 }
 
+impl Tune for crate::regdump::Song {
+    fn restart(&mut self) {
+        crate::regdump::Song::restart(self);
+    }
+    fn tick(&mut self) {
+        crate::regdump::Song::tick(self);
+    }
+    fn regs(&self) -> [u8; 14] {
+        self.regs
+    }
+    fn struck(&self, c: usize) -> bool {
+        crate::regdump::Song::struck(self, c)
+    }
+    fn started(&self) -> Option<(usize, usize)> {
+        None
+    }
+    fn positions(&self) -> crate::aypattern::Positions {
+        Vec::new()
+    }
+}
+
 impl<S: Synth + Send> Tune for Player<S> {
     fn restart(&mut self) {
         Player::restart(self);
@@ -122,6 +144,8 @@ pub enum Format {
     Pt1,
     Sqt,
     Asc,
+    /// A dump of the registers (`regdump`).
+    Psg,
 }
 
 impl Format {
@@ -136,6 +160,7 @@ impl Format {
             "pt1" => Some(Self::Pt1),
             "sqt" => Some(Self::Sqt),
             "asc" => Some(Self::Asc),
+            "psg" => Some(Self::Psg),
             _ => None,
         }
     }
@@ -151,6 +176,7 @@ impl Format {
             Self::Pt1 => "PT1",
             Self::Sqt => "SQT",
             Self::Asc => "ASC",
+            Self::Psg => "PSG",
         }
     }
 
@@ -165,10 +191,12 @@ impl Format {
             Self::Pt1 => crate::pt1::title(bytes).unwrap_or_default(),
             Self::Sqt => String::new(),
             Self::Asc => crate::asc::title_author(bytes).0,
+            Self::Psg => String::new(),
         }
     }
 
-    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT, 7 ASC; else PT3).
+    /// From its number in the WebAssembly interface (1 PT2, 2 STC, 3 STP, 4 ST3, 5 PT1, 6 SQT,
+    /// 7 ASC, 9 PSG; else PT3).
     pub fn from_index(i: u32) -> Self {
         match i {
             1 => Self::Pt2,
@@ -178,6 +206,7 @@ impl Format {
             5 => Self::Pt1,
             6 => Self::Sqt,
             7 => Self::Asc,
+            9 => Self::Psg,
             _ => Self::Pt3,
         }
     }
@@ -261,6 +290,10 @@ pub fn load(bytes: &[u8], format: Format) -> Option<(Vec<Box<dyn Tune>>, u64)> {
             let s = crate::asc::Song::parse(bytes)?;
             let frames = s.frames();
             Some((vec![Box::new(s)], frames))
+        }
+        Format::Psg => {
+            let s = crate::regdump::Song::parse(bytes)?;
+            Some((vec![Box::new(s)], crate::regdump::Song::frames(bytes)))
         }
     }
 }
@@ -412,8 +445,14 @@ impl AyStream {
         Self::with_format(bytes, rate, machine, Format::Pt3)
     }
 
-    /// The same for a piece of `format` (PT3 is always tried first: it says what it is).
+    /// The same for a piece of `format` (PT3 and PSG are always tried first: they say what
+    /// they are).
     pub fn with_format(bytes: &[u8], rate: u32, machine: Machine, format: Format) -> Option<Self> {
+        let format = if bytes.starts_with(b"PSG\x1a") {
+            Format::Psg
+        } else {
+            format
+        };
         let (tunes, total) = load(bytes, Format::Pt3).or_else(|| match format {
             Format::Pt3 => None,
             f => load(bytes, f),

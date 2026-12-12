@@ -32,9 +32,22 @@ item); until then each format's section is filled by its own tools.
 | AY: STP, PT2, PT1, ST3, SQT, ASC | register dumps of a reference player | every file of the library matches | to a frame | — | — |
 | AY: PT3 | the same | 447 of 452 files match | to a frame | — | — |
 | AY: STC | the same | 145 of 146 files match | to a frame | — | — |
+| AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
+
+## PSG (0.13.0, 12.12.2026)
+
+A dump is played by the engine's own AY chain, so it is checked against the modules it can
+be made of: `psg_plays_as_its_source` (tests/ay.rs, `AUDIOCORE_AY`) takes every frame's
+registers of a module, writes them as a PSG dump (runs of frames without writes as 0xFE),
+reads the dump back with the reader of the reference players' dumps (`psg_frames`) and
+with `regdump`, and plays dump and module side by side. Every one-chip module of the library
+— 821 (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC; the 943 TurboSound files are left out: a
+dump holds one chip) — the same samples bit for bit, from the start and after a seek to a
+third of the piece; the length to the frame. A dump with `PSG` at its start plays whatever
+its name says.
 
 ## DST (0.13.0, 12.12.2026)
 

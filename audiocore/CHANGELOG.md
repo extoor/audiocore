@@ -51,6 +51,10 @@ file starts with it and that a change to the crate raises it.
   from the file's `DSTI` index. `dsd::Info::packed`: the `DST ` chunk's size.
 - `examples/dst_compare.rs`: the conformance streams against their references, then as
   DSDIFF files (DST and plain) through the DSD stream, from the start and after seeks.
+- PSG register dumps (`.psg`, `regdump`): the writes of an AY frame by frame, played on
+  the same chip emulation as the AY formats (`ay_format` 9, or by the `PSG` signature);
+  the registers and the channels' views, no patterns. A dump made of a module's registers
+  plays as the module bit for bit, from the start and after a seek.
 
 ## 0.12.0
 

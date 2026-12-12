@@ -57,7 +57,7 @@ Besides the formats:
   small) and rendered at the output's own rate. One pass of the song, no loops, so the
   next track can follow it. A module with several subsongs plays the first one.
 - **AY music** of the ZX Spectrum: Pro Tracker 3 modules (PT3), TurboSound (two or three
-  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC), on emulated
+  AY chips) too, Pro Tracker 2 and 1 (PT2, PT1), Sound Tracker (STC, and ST3, its compilation by KSA) and Sound Tracker Pro (STP), SQ-Tracker (SQT, TurboSound too) and ASC Sound Master (ASC), and PSG register dumps (`regdump`), on emulated
   AY-3-8910s (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; the older ones on the row machinery of `rows`; their format
   from the file's name, `ay_format`), ABC stereo, as on a machine: the
   Pentagon (48.83 Hz, the AY at 1.75 MHz) or the Spectrum 128 (the default: 50 Hz,
@@ -174,7 +174,7 @@ sets it itself.
 ### Formats in a build
 
 Each format is a Cargo feature, all of them on by default: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
+`ogg`, `opus` (Opus in Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG),
 `vgm`, `tfc`, `saa`, `midi`. A smaller module takes only some:
 
 ```sh
@@ -417,7 +417,9 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   length on the Pentagon (`p`) or the Spectrum 128 (`s`) must be that (zxart.ee's);
   `matches_psg_dumps`: the registers of every frame match a reference dump
   (`AUDIOCORE_AY_PSG`, a list of `module=dump.psg`, the dumps by `zxtune123 --convert mode=psg,filename=a.psg a.stp`;
-  `cargo run --release -p audiocore --example ay_regs -- a.stp` prints ours).
+  `cargo run --release -p audiocore --example ay_regs -- a.stp` prints ours);
+  `psg_plays_as_its_source`: each one-chip module of `AUDIOCORE_AY` made into a PSG dump
+  plays as the module, bit for bit.
 - `wav`: pushed in 64 KB chunks, every frame of the data comes out; a seek the player's
   way (the head, then the bytes from a frame) gives the same samples.
 - `dsd`: every frame comes out, the length is the one the head gives; seeks the player's

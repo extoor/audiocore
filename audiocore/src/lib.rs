@@ -65,6 +65,8 @@ pub mod pt1;
 pub mod pt2;
 #[cfg(feature = "ay")]
 pub mod pt3;
+#[cfg(feature = "ay")]
+pub mod regdump;
 pub mod resample;
 #[cfg(feature = "ay")]
 pub mod rows;

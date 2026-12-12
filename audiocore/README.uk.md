@@ -54,7 +54,7 @@ AY-музика й модулі маленькі, а їхні пісні стр�
   звучить на частоті виводу. Один прохід пісні без повторів, щоб за нею міг іти
   наступний трек. У модуля з кількома піснями (subsong) грає перша.
 - **AY-музика** ZX Spectrum: модулі Pro Tracker 3 (PT3), зокрема TurboSound (два-три
-  чипи AY), Pro Tracker 2 і 1 (PT2, PT1), Sound Tracker (STC, а також ST3 — його компіляція від KSA) і Sound Tracker Pro (STP), SQ-Tracker (SQT, зокрема TurboSound) і ASC Sound Master (ASC), на емульованих
+  чипи AY), Pro Tracker 2 і 1 (PT2, PT1), Sound Tracker (STC, а також ST3 — його компіляція від KSA) і Sound Tracker Pro (STP), SQ-Tracker (SQT, зокрема TurboSound), ASC Sound Master (ASC), а також дампи регістрів PSG (`regdump`), на емульованих
   AY-3-8910 (`ay`, `pt3`, `pt2`, `stc`, `stp`, `sqt`, `asc`; старі — на спільній порядковій частині `rows`; їхній формат — за ім'ям
   файлу, `ay_format`), стерео ABC, як на машині: Pentagon
   (48,83 Гц, AY на 1,75 МГц) або Spectrum 128 (типово: 50 Гц, 1,7734 МГц) — вибір через
@@ -169,7 +169,7 @@ gzip). `sitegen --engine <audiocore.wasm>` (або `$AUDIOCORE_WASM`) кладе
 ### Формати у збірці
 
 Кожен формат — feature Cargo, усі ввімкнені за замовчуванням: `mp3`, `flac`, `wav`, `dsd`,
-`ogg`, `opus` (Opus в Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC),
+`ogg`, `opus` (Opus в Ogg), `aac`, `modules` (MOD, XM, S3M, IT), `ay` (PT3, PT2, PT1, STC, ST3, STP, SQT, ASC, PSG),
 `vgm`, `tfc`, `saa`, `midi`. Менший модуль бере лише деякі:
 
 ```sh
@@ -411,7 +411,8 @@ AUDIOCORE_SF2=$PWD/a.sf2 AUDIOCORE_MIDI=$PWD/a.mid cargo test --release -p audio
   (як на zxart.ee); `matches_psg_dumps`: регістри кожного кадру збігаються з еталонним
   дампом (`AUDIOCORE_AY_PSG`, список `модуль=дамп.psg`, дампи — `zxtune123 --convert
   mode=psg,filename=a.psg a.stp`; наші друкує `cargo run --release -p audiocore --example
-  ay_regs -- a.stp`).
+  ay_regs -- a.stp`); `psg_plays_as_its_source`: кожен одночиповий модуль з
+  `AUDIOCORE_AY`, перетворений на дамп PSG, грає як модуль, біт у біт.
 - `wav`: шматками по 64 КБ виходять усі кадри даних; перемотування так, як його робить плеєр
   (заголовок, потім байти з кадру), дає ті самі семпли.
 - `dsd`: виходять усі кадри, довжина — та, що в заголовку; перемотування так, як його

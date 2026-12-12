@@ -309,3 +309,123 @@ fn matches_psg_dumps() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// A PSG dump of `frames` (one chip's registers each frame, 13 = 0xFF: not written): only
+/// the registers that changed; runs of unchanged frames as 0xFE (4 frames a count), the
+/// rest as 0xFF.
+fn psg_dump(frames: &[[u8; 14]]) -> Vec<u8> {
+    let mut b = b"PSG\x1a\x0a\x32".to_vec();
+    b.resize(16, 0);
+    let mut last: Option<[u8; 14]> = None;
+    let mut i = 0;
+    while i < frames.len() {
+        let f = frames[i];
+        let quiet = |g: &[u8; 14]| g[13] == 0xFF && last.is_some_and(|l| l[..13] == g[..13]);
+        // a run of frames without writes: the mark of this one and the frames after it
+        let run = frames[i..].iter().take_while(|g| quiet(g)).count();
+        if run >= 4 && i > 0 {
+            let n = (run / 4).min(255);
+            b.extend_from_slice(&[0xFE, n as u8]);
+            i += 4 * n;
+            continue;
+        }
+        b.push(0xFF);
+        for r in 0..14 {
+            if (r == 13 && f[13] != 0xFF) || (r < 13 && last.is_none_or(|l| l[r] != f[r])) {
+                b.extend_from_slice(&[r as u8, f[r]]);
+            }
+        }
+        last = Some(f);
+        i += 1;
+    }
+    b.push(0xFD);
+    b
+}
+
+fn read_all(s: &mut AyStream) -> Vec<f32> {
+    let (mut out, mut buf) = (Vec::new(), vec![0f32; 8192]);
+    loop {
+        let n = s.read(&mut buf);
+        out.extend_from_slice(&buf[..n]);
+        if n < buf.len() {
+            return out;
+        }
+    }
+}
+
+/// A PSG dump plays as the piece it was taken from: the registers of every frame of each
+/// one-chip module in AUDIOCORE_AY made into a dump (runs of quiet frames as 0xFE), read
+/// back as the reference dumps are read (`psg_frames`) and by `regdump`, and played: the
+/// same samples as the module bit for bit, from the start and after a seek. Without
+/// AUDIOCORE_AY, a made-up piece's dump is only read back.
+#[test]
+fn psg_plays_as_its_source() {
+    let made: Vec<[u8; 14]> = (0..400u32)
+        .map(|i| {
+            let mut f = [0u8; 14];
+            f[0] = (i / 7) as u8;
+            f[7] = 0x38;
+            f[8] = if (i / 50) % 2 == 0 { 15 } else { 0x10 };
+            f[11] = 40;
+            f[13] = if i % 50 == 0 { 0x0E } else { 0xFF };
+            f
+        })
+        .collect();
+    let read_back = |name: &str, frames: &[[u8; 14]]| {
+        let dump = psg_dump(frames);
+        assert_eq!(psg_frames(&dump), frames, "{name}: the dump read back");
+        assert_eq!(
+            audiocore::regdump::Song::frames(&dump),
+            frames.len() as u64,
+            "{name}: frames"
+        );
+        dump
+    };
+    let dump = read_back("made-up", &made);
+    // it plays (no patterns: an empty view) to its end, by the signature whatever the
+    // format asked
+    let mut s = AyStream::with_format(&dump, RATE, Machine::Pentagon, Format::Stc).unwrap();
+    assert!((s.duration() - 400.0 / Machine::Pentagon.frame_rate()).abs() < 1e-9);
+    let samples = read_all(&mut s);
+    assert!(s.ended() && samples.iter().any(|&x| x != 0.0));
+    let Ok(list) = std::env::var("AUDIOCORE_AY") else {
+        return;
+    };
+    let (mut same, mut total) = (0, 0);
+    for path in list.split(':').filter(|p| !p.is_empty()) {
+        let path = path.split('=').next().unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let format = path
+            .rsplit_once('.')
+            .and_then(|(_, e)| Format::from_extension(e))
+            .unwrap_or(Format::Pt3);
+        let (mut tunes, frames) = load(&bytes, Format::Pt3)
+            .or_else(|| load(&bytes, format))
+            .unwrap_or_else(|| panic!("{path}: not loaded"));
+        if tunes.len() > 1 {
+            continue;
+        }
+        total += 1;
+        let regs: Vec<[u8; 14]> = (0..frames)
+            .map(|_| {
+                tunes[0].tick();
+                tunes[0].regs()
+            })
+            .collect();
+        let dump = read_back(path, &regs);
+        let open = |b: &[u8], f| AyStream::with_format(b, RATE, Machine::Pentagon, f).unwrap();
+        let start = read_all(&mut open(&dump, Format::Psg)) == read_all(&mut open(&bytes, format));
+        let t = (frames / 3) as f64 / Machine::Pentagon.frame_rate();
+        let (mut a, mut b) = (open(&dump, Format::Psg), open(&bytes, format));
+        a.seek(t);
+        b.seek(t);
+        let seek = read_all(&mut a) == read_all(&mut b);
+        if start && seek {
+            same += 1;
+        } else {
+            eprintln!("{path}: from the start {start}, after a seek {seek}");
+        }
+    }
+    eprintln!("PSG: {same} of {total} bit for bit");
+    assert_eq!(same, total);
+}

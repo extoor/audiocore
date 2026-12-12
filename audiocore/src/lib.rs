@@ -36,6 +36,8 @@ pub mod ay;
 pub mod aypattern;
 #[cfg(feature = "dsd")]
 pub mod dsd;
+#[cfg(feature = "dsd")]
+pub mod dst;
 #[cfg(feature = "saa")]
 pub mod etracker;
 pub mod events;

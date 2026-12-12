@@ -15,6 +15,7 @@ track to the next on the very next sample.
 | FLAC | `.flac` | as it downloads | from a seek point, to the sample | FFmpeg bit for bit |
 | WAV (PCM 8–32 bits, float) | `.wav` | as it downloads | the bytes from the frame | FFmpeg bit for bit |
 | DSD (DSD64–DSD512) | `.dsf`, `.dff` | as it downloads | from a seek unit, to the sample | an exact f64 reference 122–124 dB (FFmpeg, mpv 107–110) |
+| DST (compressed DSDIFF) | `.dff` | as it downloads | from a frame (by the file's index), to the sample | the ISO reference outputs bit for bit (FFmpeg: 12 of 21 streams) |
 | Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~4 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
 | Ogg Opus (SILK, CELT, hybrid; up to 5.1) | `.opus` | as it downloads | as Vorbis | libopus 71–84 dB, SILK bit for bit |
 | AAC: LC, HE-AAC, HE-AAC v2 (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
@@ -44,7 +45,7 @@ Besides the formats:
 - **Safe on any bytes**: `unsafe` is denied in the crate (allowed only in the WebAssembly
   interface and where a module stream lets its module go); a damaged or hostile file ends
   the stream, it does not panic (the tests feed damaged and cut copies).
-- **Small**: about 1.40 MB, 546 KB gzipped, with every format; no imports, no JavaScript
+- **Small**: about 1.65 MB, 647 KB gzipped, with every format; no imports, no JavaScript
   glue: the worklet calls plain exported functions.
 
 ## Formats in detail
@@ -76,7 +77,7 @@ Besides the formats:
 - **WAV**, streaming the same way (`wav_new`, then `flac_*`; `wav::WavPush`): integer
   PCM of 8 to 32 bits, float of 32 and 64, also in an extensible head; never the whole
   file in memory. A seek needs no index: the head, then the bytes from the frame.
-- **DSD** (DSF and DSDIFF, `.dsf`, `.dff`; DST-compressed DSDIFF is not played), streaming
+- **DSD** (DSF and DSDIFF, `.dsf`, `.dff`; DSDIFF compressed by DST too), streaming
   the same way (`dsd_new`, then `flac_*`; `dsd::DsdPush`), any DSD rate (DSD64 to DSD512,
   the 48 kHz family too). The bits become PCM at 88.2 kHz (96 kHz) by our own linear-phase
   filters: eight bits to a sample by tables (a byte and eight taps give one sum, looked
@@ -84,6 +85,15 @@ Besides the formats:
   that band; full-scale DSD is 1.0. The worklet then converts to the device's rate. A
   seek: the head, then the bytes from a seek unit a little before the time; the filters'
   warm-up is dropped, the samples are those of the decode from the start, bit for bit.
+- **DST** (Direct Stream Transfer, ISO/IEC 14496-3 subpart 10: SACD's lossless
+  compression, in DSDIFF rips), our own decoder (`dst::Dst`): each frame (1/75 s) on its
+  own, its channels split into segments with their own prediction filter (up to 128 taps
+  over the last bits) and probability table, the residual bits arithmetic coded; all of
+  the standard's segmentation and mapping, frames stored plain. The bits then go to the
+  DSD filters. A frame is decoded in pieces of 512 bytes a channel, as the reads ask: one
+  read is never a whole frame's work. A seek: the bytes from anywhere before a frame (the
+  page takes its place from the file's `DSTI` index, else guesses it from the average
+  frame), the stream reads on to the next frame.
 - **Ogg Vorbis**, streaming the same way (`ogg_new`, then `flac_*`; `ogg::OggPush`): our
   own reader of Ogg pages (CRC checked, packets across pages, found again after a seek
   or damage) and lewton's packet decoder. The granule positions give the length (the
@@ -156,7 +166,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown -p audiocore
 ```
 
-The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.40 MB, 546 KB
+The result is `target/wasm32-unknown-unknown/release/audiocore.wasm` (about 1.65 MB, 647 KB
 gzipped). `sitegen --engine <audiocore.wasm>` (or `$AUDIOCORE_WASM`) puts it on the site
 as `player/audiocore.<hash>.wasm`, next to the worklet; the `generator` image builds and
 sets it itself.
@@ -180,14 +190,15 @@ skipped. Sizes (wasm32, release; gzip -9):
 
 | Formats | bytes | gzip |
 |---|---|---|
-| all | 1,620,015 | 636,259 |
+| all | 1,654,283 | 646,869 |
 | none (the frame: buffers, sample-rate converter) | 39,724 | 14,855 |
 | `mp3` | 94,628 | 41,878 |
 | `aac` | 207,731 | 86,277 |
 | `opus` | 247,378 | 101,643 |
 | `mp3,aac` | 262,475 | 113,575 |
 | `mp3,flac,wav,ogg,aac` | 397,932 | 167,837 |
-| `mp3,flac,wav,dsd,ogg,opus,aac` | 611,090 | 255,973 |
+| `dsd` (with DST) | 91,022 | 32,880 |
+| `mp3,flac,wav,dsd,ogg,opus,aac` | 645,358 | 266,755 |
 | `modules,ay,vgm,tfc,saa,midi` | 1,067,825 | 401,822 |
 
 CI builds without any, with each alone and with a few together (clippy, `-D warnings`).
@@ -251,7 +262,7 @@ the stream drops the frames itself):
 | Function | |
 |----------|-|
 | `dsd_new(first, skip) -> h` | a DSD stream; after a seek, `first` is the frame of the seek unit the bytes after its head start at, `skip` the frames dropped from there (at least `dsd_warmup`) |
-| `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them |
+| `dsd_granule(h) -> f64` | frames in a seek unit (0 until the head is read); `wav_block` gives its bytes: the unit `k` starts at `flac_audio_start` plus `k` times them (DST: a DST frame, its bytes on average: the bytes may start anywhere before the frame, the stream finds it) |
 | `dsd_warmup(h) -> f64` | the frames a seek drops at least (the filters' reach) |
 
 Ogg Vorbis and Opus (`ogg::OggPush`) too (no seek points, no skip: the stream finds its place
@@ -483,6 +494,23 @@ a little: −0.00025 dB at 15 kHz), the same gain; ours against FFmpeg 107–110
 length is the same to the frame. Decoding speed (native, one core): DSD64 36 times real
 time, DSD128 25.
 
+DST is checked against the reference outputs of the MPEG-4 conformance streams
+(ISO/IEC 14496-26: 21 streams of 1 to 6 channels, DSD64, with every segmentation and
+mapping, frames stored plain among them; each as MP4 of DST frames and of the frames
+decoded):
+
+```sh
+cargo run --release -p audiocore --example dst_compare -- <DST mp4 folder> <reference folder> [<out folder>]
+```
+
+Every frame of all 21 bit for bit; then each stream as a DSDIFF file (DST, with a `DSTI`
+index) and its reference as plain DSDIFF through the DSD stream: the same PCM bit for bit,
+from the start and after seeks from the index and from 100 bytes before a frame. FFmpeg
+decodes 12 of the streams to the reference (not the segmented ones). Speed: 7 times real
+time in stereo in WebAssembly, 6 channels 2 (native 9 and 3); a read of 128 frames under
+1 ms. DST adds 34 KB to the module (gzip 10.5 KB). Every number:
+[RESULTS.md](RESULTS.md).
+
 AAC is checked the same way against FFmpeg's own decoder: music by FFmpeg's encoder
 (64–256 kbit/s, 22–48 kHz, mono, 5.1, PNS, intensity and M/S forced, `moov` first and
 last) and the conformance streams of FFmpeg's tests: 136.8–138.0 dB with no lag (the
@@ -493,7 +521,7 @@ noise (its generators run on from the start). HE-AAC v2 (phases, 20 and 34 bands
 between them): 131.6–132.5 dB, the same length. AAC adds 140 KB to the module (61 KB
 gzipped), SBR and PS 85 KB of it; decoding speed (WebAssembly): AAC-LC 287–403 times real
 time (5.1 225), HE-AAC 103–115, HE-AAC v2 128–209. Against the reference waveforms of
-the MPEG-4 conformance streams (ISO/IEC 14496-26), as FFmpeg: AAC-LC 108–131 dB, Main
+the MPEG-4 conformance streams (ISO/IEC 14496-26), on a par with FFmpeg: AAC-LC 108–131 dB, Main
 103.8–132.8 dB (at all 12 rates), LTP 123.5–129.7 dB, 960-sample frames 121.8–123.1 dB
 (12 rates), coupling channels 112.8–116.1 dB, SBR and PS 95.9–127.5 dB. Every file
 and number: [RESULTS.md](RESULTS.md).

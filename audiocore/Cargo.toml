@@ -87,6 +87,10 @@ name = "dsd_compare"
 required-features = ["dsd", "wav"]
 
 [[example]]
+name = "dst_compare"
+required-features = ["dsd"]
+
+[[example]]
 name = "dsd_encode"
 required-features = ["dsd"]
 

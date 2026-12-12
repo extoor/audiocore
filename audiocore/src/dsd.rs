@@ -1,5 +1,5 @@
 //! DSD (Direct Stream Digital, 1-bit audio): DSF (`.dsf`, Sony) and DSDIFF (`.dff`,
-//! Philips; uncompressed only, DST is not played), decoded as the bytes download (the
+//! Philips; plain or DST-compressed: `crate::dst`), decoded as the bytes download (the
 //! player's WAV way). Any DSD rate (DSD64, 2.8224 MHz, and its multiples; the 48 kHz
 //! family too); stereo out: mono doubled, more channels than two give their first two.
 //!
@@ -20,8 +20,12 @@
 //! Seeking needs no index: the page sends the head, then the bytes from a seek unit (DSF:
 //! a group of blocks, DFF: any frame) a little before the time, and says which frame they
 //! start at and how many frames to drop (at least `Info::warmup`: the filters' reach), so
-//! what comes out is the same, bit for bit, as reading from the start.
+//! what comes out is the same, bit for bit, as reading from the start. DST frames have
+//! no fixed size: the bytes after the head may start anywhere before a frame (the page
+//! knows its place from the file's index, `DSTI`, or guesses it from the average size),
+//! and the stream reads on to the next `DSTF` chunk, taken to be the seek unit asked.
 
+use crate::dst::Dst;
 use crate::resample::bessel_i0;
 
 /// The stream's format and the samples' place.
@@ -38,8 +42,11 @@ pub struct Info {
     pub samples: u64,
     /// Where the samples start in the file.
     pub start: usize,
-    /// DSF: bytes per channel in a block; DFF: those of one output frame (a seek unit).
+    /// DSF: bytes per channel in a block; DFF: those of one output frame (a seek unit);
+    /// DST: those of a DST frame decoded.
     pub block: u32,
+    /// DST: the bytes of its `DST ` chunk (0: not compressed).
+    pub packed: u64,
 }
 
 /// Up to this output rate the halving stops (88.2 or 96 kHz).
@@ -97,9 +104,13 @@ impl Info {
         }
     }
 
-    /// Bytes of the file in a seek unit, all channels.
+    /// Bytes of the file in a seek unit, all channels (DST: on average).
     pub fn granule_bytes(&self) -> u64 {
-        u64::from(self.block) * u64::from(self.channels)
+        if self.packed > 0 {
+            self.packed / (self.channel_bytes() / u64::from(self.block)).max(1)
+        } else {
+            u64::from(self.block) * u64::from(self.channels)
+        }
     }
 
     /// Frames after a seek's start the filters still reach before it: to be dropped.
@@ -214,6 +225,7 @@ fn dsf(bytes: &[u8]) -> Head {
                     samples,
                     start: at + 12,
                     block,
+                    packed: 0,
                 });
             }
             _ => {}
@@ -231,7 +243,8 @@ fn dff(bytes: &[u8]) -> Head {
     if &form[12..16] != b"DSD " {
         return Head::NotDsd;
     }
-    let (mut rate, mut channels, mut dsd) = (0u32, 0u32, true);
+    // the compression: plain DSD, DST, or another
+    let (mut rate, mut channels, mut cmpr) = (0u32, 0u32, *b"DSD ");
     let mut at = 16usize;
     loop {
         let Some(chunk) = bytes.get(at..at + 12) else {
@@ -260,14 +273,14 @@ fn dff(bytes: &[u8]) -> Head {
                         b"CHNL" if b.len() >= 2 => {
                             channels = u32::from(b[0]) << 8 | u32::from(b[1])
                         }
-                        b"CMPR" if b.len() >= 4 => dsd = &b[..4] == b"DSD ",
+                        b"CMPR" if b.len() >= 4 => cmpr = [b[0], b[1], b[2], b[3]],
                         _ => {}
                     }
                     p += 12 + l + (l & 1);
                 }
             }
             b"DSD " => {
-                if !dsd || !rate_ok(rate) || !(1..=8).contains(&channels) {
+                if &cmpr != b"DSD " || !rate_ok(rate) || !(1..=8).contains(&channels) {
                     return Head::NotDsd;
                 }
                 let mut info = Info {
@@ -278,13 +291,42 @@ fn dff(bytes: &[u8]) -> Head {
                     samples: (len / channels as usize) as u64 * 8,
                     start: body,
                     block: 1,
+                    packed: 0,
                 };
                 // a seek unit: one output frame
                 info.block = info.decimation() / 8;
                 return Head::Done(info);
             }
-            // compressed (DST): not played
-            b"DST " => return Head::NotDsd,
+            // DST: `FRTE` (the frames, their rate) first, then a `DSTF` chunk a frame
+            b"DST " => {
+                let Some(dst) = Dst::new(channels as usize, rate) else {
+                    return Head::NotDsd;
+                };
+                if &cmpr != b"DST " || !rate_ok(rate) || len < 12 {
+                    return Head::NotDsd;
+                }
+                let Some(frte) = bytes.get(body..body + 18) else {
+                    return Head::More;
+                };
+                let frte_len = u64be(frte, 4);
+                if &frte[..4] != b"FRTE" || !(6..=64).contains(&frte_len) {
+                    return Head::NotDsd;
+                }
+                let frames =
+                    u64::from(u32::from_be_bytes([frte[12], frte[13], frte[14], frte[15]]));
+                let block = dst.frame_bytes() as u64;
+                return Head::Done(Info {
+                    dff: true,
+                    dsd_rate: rate,
+                    channels,
+                    lsb_first: false,
+                    samples: frames * block * 8,
+                    // the head: up to the chunk after `FRTE`
+                    start: body + 12 + frte_len as usize + (frte_len & 1) as usize,
+                    block: block as u32,
+                    packed: len as u64,
+                });
+            }
             _ => {}
         }
         at = body.saturating_add(len).saturating_add(len & 1);
@@ -578,6 +620,68 @@ const REVERSED: [u8; 256] = reversed();
 /// Bytes of a channel decoded at once at most (a bound on the work of one read).
 const STEP: u64 = 16 * 1024;
 
+/// Bytes of a channel of a DST frame decoded at once (an eighth of a DSD64 frame).
+const DST_STEP: usize = 512;
+
+/// What the bytes of a DST stream start with.
+enum Chunk {
+    /// A frame: its bytes at `.0`, `.1` of them; the next chunk at `.2`.
+    Frame(usize, usize, usize),
+    /// Bytes to go past (another chunk, or bytes before the next frame).
+    Skip(usize),
+    /// Not enough bytes yet.
+    More,
+}
+
+/// The next chunk of a DST stream's bytes (frames of `n` bytes decoded, all channels):
+/// `FRTE` and `DSTC` are passed, a `DSTF` read; anything else is bytes up to the next
+/// `DSTF` (a seek starts anywhere before one).
+fn dst_chunk(data: &[u8], n: usize, finished: bool) -> Chunk {
+    let Some(h) = data.get(..12) else {
+        // the stream's last bytes: nothing more to come
+        return if finished {
+            Chunk::Skip(data.len())
+        } else {
+            Chunk::More
+        };
+    };
+    let len = u64be(h, 4);
+    // a frame holds at most its bytes decoded and one more (a frame stored plain)
+    let fits = |len: u64| len >= 1 && len <= n as u64 + 1;
+    match &h[..4] {
+        b"DSTF" if fits(len) => {
+            let len = len as usize;
+            match data.get(12..12 + len) {
+                Some(_) => Chunk::Frame(12, len, (12 + len + (len & 1)).min(data.len())),
+                None if finished => Chunk::Skip(data.len()),
+                None => Chunk::More,
+            }
+        }
+        b"FRTE" | b"DSTC" if len <= 1 << 16 => {
+            let next = 12 + len as usize + (len & 1) as usize;
+            if data.len() >= next || finished {
+                Chunk::Skip(next.min(data.len()))
+            } else {
+                Chunk::More
+            }
+        }
+        _ => {
+            // to the next `DSTF` header that may be one (keeping a header's worth that
+            // may yet become one)
+            let from = data
+                .windows(12)
+                .skip(1)
+                .position(|w| &w[..4] == b"DSTF" && fits(u64be(w, 4)))
+                .map(|p| p + 1);
+            match from {
+                Some(p) => Chunk::Skip(p),
+                None if finished => Chunk::Skip(data.len()),
+                None => Chunk::Skip(data.len().saturating_sub(11)),
+            }
+        }
+    }
+}
+
 /// A DSF or DFF file as it downloads: bytes pushed as they come, PCM read out. From the
 /// file's start, or (after a seek) its head and then the bytes from a seek unit.
 #[derive(Default)]
@@ -601,6 +705,11 @@ pub struct DsdPush {
     out_at: usize,
     done: bool,
     ended: bool,
+    /// DST: the decoder, the frame decoded (interleaved), and the bytes of a channel of it
+    /// fed to the filters.
+    dst: Option<Box<Dst>>,
+    frame: Vec<u8>,
+    frame_at: usize,
 }
 
 impl DsdPush {
@@ -656,6 +765,9 @@ impl DsdPush {
                     self.info = Some(i);
                     self.pos = i.start;
                     self.dec = Some(Decimator::new(&i));
+                    if i.packed > 0 {
+                        self.dst = Dst::new(i.channels as usize, i.dsd_rate).map(Box::new);
+                    }
                     i
                 }
                 Head::More if !self.finished => return false,
@@ -686,7 +798,48 @@ impl DsdPush {
         };
         let data = &self.buf[self.pos..];
         let mut took = 0u64;
-        if info.dff {
+        let (at, mut empty) = (self.pos, false);
+        if info.packed > 0 {
+            let n = ch * info.block as usize;
+            if self.frame_at * ch >= self.frame.len() {
+                self.frame.clear();
+                self.frame_at = 0;
+                if let Some(d) = self.dst.as_mut() {
+                    if d.left() == 0 {
+                        // the next frame: its chunk whole (the stream at a seek may start
+                        // anywhere before one: on to the next `DSTF`); a damaged frame is
+                        // silence
+                        match dst_chunk(data, n, self.finished) {
+                            Chunk::Frame(at, len, next) => {
+                                let _ = d.start(&data[at..at + len]);
+                                self.pos += next;
+                            }
+                            Chunk::Skip(next) => self.pos += next,
+                            Chunk::More => {}
+                        }
+                    }
+                    // a piece of it (the work of one read stays small)
+                    if d.left() > 0 {
+                        self.frame.resize(DST_STEP * ch, 0);
+                        let k = d.next(&mut self.frame);
+                        self.frame.truncate(k * ch);
+                    }
+                }
+            }
+            let k = ((self.frame.len() / ch - self.frame_at) as u64)
+                .min(left)
+                .min(STEP);
+            let from = self.frame_at * ch;
+            for f in self.frame[from..].chunks_exact(ch).take(k as usize) {
+                dec.push(f[0], f[second]);
+            }
+            took = k;
+            self.frame_at += k as usize;
+            // all bytes read and no frame left in them
+            empty = self.frame.is_empty()
+                && self.pos == self.buf.len()
+                && self.dst.as_ref().is_none_or(|d| d.left() == 0);
+        } else if info.dff {
             let n = ((data.len() / ch) as u64).min(left).min(STEP);
             for f in data.chunks_exact(ch).take(n as usize) {
                 dec.push(f[0], f[second]);
@@ -721,7 +874,7 @@ impl DsdPush {
             }
         }
         self.fed += took;
-        let all_in = left == took || (self.finished && took == 0);
+        let all_in = left == took || (self.finished && took == 0 && (info.packed == 0 || empty));
         if all_in {
             dec.finish();
             self.done = true;
@@ -733,7 +886,7 @@ impl DsdPush {
             self.buf.drain(..self.pos);
             self.pos = 0;
         }
-        took > 0 || self.out.len() > before || all_in
+        took > 0 || self.out.len() > before || all_in || self.pos != at
     }
 
     /// Moves up to `dst.len()` interleaved stereo samples into `dst`; returns how many.
@@ -871,6 +1024,44 @@ mod tests {
         chunk(b"FRM8", &form)
     }
 
+    /// The same bits as a DST DSDIFF of frames stored plain (a flags byte of zero, then
+    /// the frame's DSD bytes; each frame with a `DSTC` after it); and its frames' places.
+    /// The bits: whole frames.
+    fn dst_file(channels: &[Vec<bool>], rate: u32) -> (Vec<u8>, Vec<usize>) {
+        let plain = dff_file(channels, rate);
+        let info = parse(&plain).unwrap();
+        let data = &plain[info.start..info.start + info.channel_bytes() as usize * channels.len()];
+        let frame = (rate / 75 / 8) as usize * channels.len();
+        assert_eq!(data.len() % frame, 0);
+        let head = plain.windows(4).position(|w| w == b"DSD ").unwrap();
+        let chunk = |id: &[u8], body: &[u8]| {
+            let mut c = id.to_vec();
+            c.extend_from_slice(&(body.len() as u64).to_be_bytes());
+            c.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                c.push(0);
+            }
+            c
+        };
+        // the form up to its samples, the compression another
+        let mut form = plain[head..info.start - 12].to_vec();
+        let at = form.windows(4).position(|w| w == b"CMPR").unwrap();
+        form[at + 12..at + 16].copy_from_slice(b"DST ");
+        let mut body = chunk(b"FRTE", &[0, 0, 0, (data.len() / frame) as u8, 0, 75]);
+        let mut places = Vec::new();
+        let base = 12 + form.len() + 12;
+        for f in data.chunks(frame) {
+            places.push(base + body.len());
+            let mut d = vec![0u8];
+            d.extend_from_slice(f);
+            body.extend(chunk(b"DSTF", &d));
+            body.extend(chunk(b"DSTC", &[1, 2, 3, 4]));
+        }
+        form.extend(chunk(b"DST ", &body));
+        form.extend(chunk(b"DIIN", &chunk(b"DITI", b"\0\0\0\x05title")));
+        (chunk(b"FRM8", &form), places)
+    }
+
     pub(crate) fn play(s: &mut DsdPush, file: &[u8], chunk: usize) -> Vec<f32> {
         let mut out = Vec::new();
         let mut buf = vec![0f32; 1000];
@@ -939,6 +1130,7 @@ mod tests {
                 samples: 1000,
                 start: 0,
                 block: 4096,
+                packed: 0,
             };
             assert_eq!((info.rate(), info.decimation()), (out, d), "{rate}");
             assert_eq!(info.frames(), 1000u64.div_ceil(u64::from(d)));
@@ -1050,6 +1242,72 @@ mod tests {
         }
     }
 
+    /// DST frames (stored plain) play as the same bits uncompressed, in any pieces, and
+    /// seek to the same frames: from a frame's chunk or from bytes before it.
+    #[test]
+    fn dst_plays_and_seeks_as_plain() {
+        let bits = 12 * (DSD64 as usize / 75);
+        let l = modulate(440.0, 0.5, DSD64, bits, 0.0);
+        let r = modulate(7000.0, 0.3, DSD64, bits, 2.0);
+        let plain = dff_file(&[l.clone(), r.clone()], DSD64);
+        let (dst, places) = dst_file(&[l, r], DSD64);
+        let info = parse(&dst).unwrap();
+        assert_eq!(info.frames(), parse(&plain).unwrap().frames());
+        let all = play(&mut DsdPush::new(), &plain, 65_536);
+        for chunk in [1, 13, 4096, 1 << 20] {
+            assert_eq!(
+                play(&mut DsdPush::new(), &dst, chunk),
+                all,
+                "pieces of {chunk}"
+            );
+        }
+        let g = info.granule();
+        assert_eq!(g, 1176);
+        for (unit, back) in [(1, 0), (3, 1), (5, 5000), (11, 9)] {
+            let first = unit as u64 * g;
+            let target = first + info.warmup() + 3;
+            let mut s = DsdPush::starting_at(first, target - first);
+            s.push(&dst[..info.start]);
+            let rest = play(&mut s, &dst[places[unit] - back..], 7000);
+            assert_eq!(s.first_sample(), Some(target));
+            assert_eq!(
+                rest,
+                all[2 * target as usize..],
+                "frame {unit}, {back} bytes before"
+            );
+        }
+    }
+
+    /// Damaged DST bytes: no panic, the stream ends.
+    #[test]
+    fn damaged_dst_does_not_panic() {
+        let bits = modulate(1000.0, 0.5, DSD64, 4 * (DSD64 as usize / 75), 0.0);
+        let (file, places) = dst_file(&[bits.clone(), bits], DSD64);
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..300 {
+            let mut f = file.clone();
+            for _ in 0..1 + next() % 6 {
+                // in the head, a chunk's head, a frame's first bytes (its flags: coded)
+                let at = match next() % 3 {
+                    0 => (next() % 200) as usize,
+                    1 => places[(next() % 4) as usize] + (next() % 12) as usize,
+                    _ => places[(next() % 4) as usize] + 12 + (next() % 40) as usize,
+                };
+                f[at] = next() as u8;
+            }
+            let mut s = DsdPush::new();
+            let out = play(&mut s, &f, 1 + (next() % 9000) as usize);
+            assert!(s.ended(), "round {round}");
+            assert!(out.iter().all(|v| v.is_finite()), "round {round}");
+        }
+    }
+
     #[test]
     fn not_dsd() {
         let mut s = DsdPush::new();
@@ -1059,7 +1317,7 @@ mod tests {
         // rates whose filters would have no room: odd above 100 kHz after the first step
         assert!(parse(&dff_file(&[vec![true; 64]], 1_000_008)).is_none());
         assert!(parse(&dsf_file(&[vec![true; 64]], 2 * 100_001 * 8 + 16)).is_some());
-        // DST-compressed DSDIFF
+        // a DST compression with samples not compressed
         let mut f = dff_file(&[vec![true; 64]], DSD64);
         let at = f.windows(4).position(|w| w == b"CMPR").unwrap();
         f[at + 12..at + 16].copy_from_slice(b"DST ");

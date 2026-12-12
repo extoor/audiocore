@@ -16,11 +16,12 @@ item); until then each format's section is filled by its own tools.
 |---|---|---|---|---|---|
 | AAC-LC (ADTS, MP4) | FFmpeg | 136.8–138.0 dB, lag 0; MP4 length = the edit's | MP4: to the sample, bit for bit; ADTS: ±1 s | 225–1070× | 0.12.0, 06.12.2026 |
 | HE-AAC (SBR) | FFmpeg | 127.9–129.7 dB, the same length | MP4: to the sample, bit for bit but for SBR's noise; ADTS: ±0.1 s | 105–115× | 0.12.0, 06.12.2026 |
-| AAC Main, LTP, 960, CCE | ISO/IEC 14496-26 reference waveforms; FFmpeg | as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960 121.8–123.1, CCE 112.8–116.1 | MP4: to the sample, bit for bit | 137–458× (native) | 0.13.0, 12.12.2026 |
+| AAC Main, LTP, 960, CCE | ISO/IEC 14496-26 reference waveforms; FFmpeg | on a par with FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960 121.8–123.1, CCE 112.8–116.1 | MP4: to the sample, bit for bit | 137–458× (native) | 0.13.0, 12.12.2026 |
 | HE-AAC v2 (parametric stereo) | FFmpeg | 131.6–132.5 dB, lag 0, the same length; phases (IPD/OPD), 20 and 34 bands | as HE-AAC | 128–209× | 0.12.0, 06.12.2026 |
 | Ogg Vorbis | FFmpeg, libvorbis | 131 dB (FFmpeg and mpv against libvorbis 136 dB) | to the sample, bit for bit | 112–255× | 0.11.0, 06.12.2026 |
 | Ogg Opus (SILK, CELT, hybrid), chained Ogg | libopus; FFmpeg | 71.5–84.4 dB, SILK bit for bit (FFmpeg's own 17–74); the same length | to the sample (SILK 70 dB) | 58–474× | 0.13.0, 12.12.2026 |
 | DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
+| DST (compressed DSDIFF) | ISO/IEC 14496-26 reference outputs; FFmpeg | all 21 streams bit for bit (FFmpeg 12) | by the index, to the sample, bit for bit | stereo 7×, 6 channels 2× | 0.13.0, 12.12.2026 |
 | FLAC | FFmpeg | bit for bit | to the sample | — | — |
 | WAV (8–32 bits, float) | FFmpeg | bit for bit | to the frame | — | — |
 | MP3 | FFmpeg; `nanomp3::decode_all` | above 120 dB, the same length; bit for bit with `decode_all` | by the bitrate, end by the LAME tag | — | — |
@@ -34,6 +35,36 @@ item); until then each format's section is filled by its own tools.
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
 A dash: not measured or not recorded; to be filled by the full run.
+
+## DST (0.13.0, 12.12.2026)
+
+`examples/dst_compare.rs` against the reference outputs of the MPEG-4 conformance
+streams (ISO/IEC 14496-26, `DST_*_064`: DSD64, the DST frames in MP4, and the same frames
+decoded); FFmpeg 7.1.6 on the same streams as DSDIFF files.
+
+| streams | channels | frames | ours | FFmpeg |
+|---|---|---|---|---|
+| `DST_00_*` | 1, 2, 3, 4, 5, 6 | 400 | bit for bit | bit for bit |
+| `DST_01_*` (segments) | 2, 5, 6 | 200, 100, 100 | bit for bit | differs, no error |
+| `DST_02_*` (segments) | 2, 5, 6 | 600 | bit for bit | 95% of frames "not yet implemented" |
+| `DST_03_*` | 2, 5, 6 | 300 | bit for bit | bit for bit |
+| `DST_04_*` | 2, 5, 6 | 400 | bit for bit | bit for bit |
+| `DST_06_*` (frames stored plain among them) | 2, 5, 6 | 500 | bit for bit | 1–2 frames rejected |
+
+Then each stream as a DSDIFF file (`FRTE`, a `DSTF` chunk a frame, a `DSTI` index) and its
+reference as plain DSDIFF, both through the engine's DSD stream: the same PCM bit for bit,
+from the start and after seeks to three frames — from the index's place, from 100 bytes
+before it (the stream finds the frame) — and the length to the frame. Without an index
+the place is guessed by the average frame: in these streams 25 frames (0.3 s) off at most,
+2 s in `DST_06` (long silence stored plain); the time shown is off as much. In headless Chromium (player 0.24.0):
+the format line `DFF DSD64 2.8224 MHz Stereo DST`, the length from `FRTE`, seeks through
+the index (one request of 12 bytes) and without one.
+
+Speed (one core of a Xeon E5-2687W, 3.1 GHz): native 9–19 times real time for 1–2
+channels, 3–5 for 5–6; WebAssembly (the whole stream to 88.2 kHz) 7 in stereo, 2 for 6
+channels (plain DSD 41). A frame is decoded in pieces of 512 bytes a channel: the
+worklet's read of 128 frames takes under 1 ms (99.9%), 6 channels too. The module grew by
+34 KB (gzip 10.5 KB).
 
 ## Ogg Opus and chained Ogg files (0.13.0, 12.12.2026)
 
@@ -165,7 +196,7 @@ test suite (FATE, `al*`, `am00`, `ct_faac`, `foo`, `id3v2`, `sbr_edit_end`; `cm4
   envelopes need them), so the samples are the same as from the start but where SBR adds
   noise (as PNS). FFmpeg's `sbr_edit_end` is 128 frames off ours and 566 longer (it does
   not trim the end); ours is the edit's length exactly.
-- HE-AAC v2: the full parametric stereo, as FFmpeg decodes it: 20 and 34 stereo bands
+- HE-AAC v2: the full parametric stereo, checked against FFmpeg: 20 and 34 stereo bands
   (the hybrid filters split the QMF bands 0–2 into 10 bands, or 0–4 into 32), parameters
   of another count mapped onto them, the band set switched mid-stream (`al_sbr_ps_06`:
   10 bands, then 34), the phase differences (IPD/OPD) smoothed over three frames. The

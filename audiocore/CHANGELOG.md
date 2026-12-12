@@ -24,7 +24,7 @@ file starts with it and that a change to the crate raises it.
   the noise starts over when the band tables change (a stream whose header changes every
   frame: 44.5 → 127.5 dB against the reference).
 - Checked against the reference waveforms of the MPEG-4 conformance streams (ISO/IEC
-  14496-26) at all rates, as FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960-sample
+  14496-26) at all rates, on a par with FFmpeg: Main 103.8–132.8 dB, LTP 123.5–129.7, 960-sample
   frames 121.8–123.1, CCE 112.8–116.1. Not played: SSR.
 - Opus in Ogg (`.opus`; RFC 7845), a feature of its own (`opus`): opus-pure's decoder (a
   port of libopus, BSD-3-Clause) through the same page reader as Vorbis (`ogg_new`): SILK,
@@ -40,6 +40,17 @@ file starts with it and that a change to the crate raises it.
 - `ffmpeg_compare`: `$AUDIOCORE_REF_WAV` (the decoder's reference output, ours and
   FFmpeg's against it; a pair of files for more channels, `$AUDIOCORE_REF_PAIR`),
   `$AUDIOCORE_DUMP`, and the speed of ours.
+- DST (DSDIFF compressed by Direct Stream Transfer, ISO/IEC 14496-3 subpart 10; SACD
+  rips), our own decoder (`dst`): the segments of each channel, the filters' and
+  probability tables' mapping, the coefficients coded or not, the half probability, frames
+  stored plain; bit for bit with the reference outputs of all 21 conformance streams
+  (FFmpeg: 12, it lacks segmentation). A frame is decoded in pieces of 512 bytes a channel
+  as the stream reads: no read of the worklet's waits for a whole frame (1/75 s).
+- DST seeks: the bytes from anywhere before a frame, the stream reads on to the next
+  `DSTF` chunk; `wav_block` is the average frame (a guess), the page takes the exact place
+  from the file's `DSTI` index. `dsd::Info::packed`: the `DST ` chunk's size.
+- `examples/dst_compare.rs`: the conformance streams against their references, then as
+  DSDIFF files (DST and plain) through the DSD stream, from the start and after seeks.
 
 ## 0.12.0
 

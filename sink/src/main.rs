@@ -30,6 +30,7 @@ quasar-sink — звук плеера прямо на ЦАП, бит в бит
       играет файл: PCM — на его частоте и разрядности, DSD — как есть;
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
+  quasar-sink --version
 ";
 
 /// The device's buffer and its periods.
@@ -48,6 +49,10 @@ fn run() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("caps") => caps(args.get(1).map_or("hw:0,0", String::as_str)),
         Some("play") => play(&args[1..]),
+        Some("--version" | "version") => {
+            println!("quasar-sink {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         _ => {
             print!("{USAGE}");
             Ok(())

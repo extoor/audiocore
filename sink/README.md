@@ -25,6 +25,7 @@ quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
   a resampling. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`
   at the DSD rate / 8 / bytes), then DoP (DSD rate / 16 in `S32_LE`, `S24_LE`,
   `S24_3LE`); `--dsd` picks one.
+- `--version` prints the version.
 - `--dump` writes what would go to the device into a file (the device is not opened):
   the check that the output is bit for bit.
 

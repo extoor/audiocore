@@ -710,6 +710,12 @@ pub struct DsdPush {
     dst: Option<Box<Dst>>,
     frame: Vec<u8>,
     frame_at: usize,
+    /// DSD as it is (`raw`): the first two channels' bytes, interleaved, the first bit in
+    /// time the highest (DSDIFF's order), not read yet from `raw_at`; `skip` counts bytes
+    /// of a channel then.
+    raw: bool,
+    raw_out: Vec<u8>,
+    raw_at: usize,
 }
 
 impl DsdPush {
@@ -728,6 +734,30 @@ impl DsdPush {
         }
     }
 
+    /// DSD as it is, for a player that sends it on bit for bit (native DSD or DoP): the
+    /// bytes of the first two channels interleaved (left, right), the first bit in time a
+    /// byte's highest, read by [`Self::read_raw`] at `Info::dsd_rate / 8` bytes a second a
+    /// channel; no filters (a DST stream decoded, a DSF's blocks and bit order undone).
+    pub fn raw() -> Self {
+        Self {
+            raw: true,
+            ..Self::default()
+        }
+    }
+
+    /// [`Self::raw`] after a seek: the bytes after the head start at frame `first` (a
+    /// multiple of `Info::granule`, as for PCM), and the first `skip` bytes of a channel are
+    /// dropped (no filters to warm up: a seek is exact to 8 bits).
+    pub fn raw_starting_at(first: u64, skip: u64) -> Self {
+        Self {
+            first,
+            skip,
+            skipped: skip,
+            raw: true,
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
@@ -742,9 +772,17 @@ impl DsdPush {
     }
 
     /// The frame the samples given start at: where a seek landed (`first` and the skip);
-    /// `None` until the head is read.
+    /// `None` until the head is read. As it is (`raw`): the same frames (of the PCM rate),
+    /// the bytes skipped counted in them.
     pub fn first_sample(&self) -> Option<u64> {
-        self.info.map(|_| self.first + self.skipped)
+        self.info.map(|i| {
+            let skipped = if self.raw {
+                self.skipped * 8 / u64::from(i.decimation())
+            } else {
+                self.skipped
+            };
+            self.first + skipped
+        })
     }
 
     /// Bytes pushed and not decoded yet.
@@ -783,6 +821,17 @@ impl DsdPush {
         if self.done {
             return false;
         }
+        // a frame of the first two channels: to the filters, or as it is
+        let raw = self.raw;
+        let raw_out = &mut self.raw_out;
+        let raw_before = raw_out.len();
+        let mut put = |a: u8, b: u8| {
+            if raw {
+                raw_out.extend_from_slice(&[a, b]);
+            } else {
+                dec.push(a, b);
+            }
+        };
         let ch = info.channels as usize;
         let second = usize::from(ch > 1);
         // bytes of a channel still to come
@@ -831,7 +880,7 @@ impl DsdPush {
                 .min(STEP);
             let from = self.frame_at * ch;
             for f in self.frame[from..].chunks_exact(ch).take(k as usize) {
-                dec.push(f[0], f[second]);
+                put(f[0], f[second]);
             }
             took = k;
             self.frame_at += k as usize;
@@ -842,7 +891,7 @@ impl DsdPush {
         } else if info.dff {
             let n = ((data.len() / ch) as u64).min(left).min(STEP);
             for f in data.chunks_exact(ch).take(n as usize) {
-                dec.push(f[0], f[second]);
+                put(f[0], f[second]);
             }
             took = n;
             self.pos += n as usize * ch;
@@ -867,7 +916,7 @@ impl DsdPush {
                     break;
                 }
                 for i in 0..n {
-                    dec.push(rev(rest[i]), rev(rest[second * block + i]));
+                    put(rev(rest[i]), rev(rest[second * block + i]));
                 }
                 took += n as u64;
                 self.pos += group.min(rest.len());
@@ -875,18 +924,62 @@ impl DsdPush {
         }
         self.fed += took;
         let all_in = left == took || (self.finished && took == 0 && (info.packed == 0 || empty));
-        if all_in {
-            dec.finish();
-            self.done = true;
-        }
         let before = self.out.len();
-        dec.run(&mut self.out);
+        if raw {
+            self.done |= all_in;
+        } else if let Some(dec) = self.dec.as_mut() {
+            if all_in {
+                dec.finish();
+                self.done = true;
+            }
+            dec.run(&mut self.out);
+        }
         // let go of what is decoded, now and then
         if self.pos > 1 << 20 {
             self.buf.drain(..self.pos);
             self.pos = 0;
         }
-        took > 0 || self.out.len() > before || all_in || self.pos != at
+        took > 0
+            || self.out.len() > before
+            || self.raw_out.len() > raw_before
+            || all_in
+            || self.pos != at
+    }
+
+    /// As it is ([`Self::raw`]): moves up to `dst.len()` bytes (whole pairs, left and
+    /// right) into `dst`; returns how many. Fewer than asked: waiting for bytes, or the end
+    /// (`ended`).
+    pub fn read_raw(&mut self, dst: &mut [u8]) -> usize {
+        let want = dst.len() / 2 * 2;
+        let mut n = 0;
+        while n < want {
+            let have = self.raw_out.len() - self.raw_at;
+            if have == 0 {
+                if self.raw_at > 0 {
+                    self.raw_out.clear();
+                    self.raw_at = 0;
+                }
+                if !self.decode() {
+                    break;
+                }
+                continue;
+            }
+            // the bytes a seek drops
+            if self.skip > 0 {
+                let d = (have / 2).min(usize::try_from(self.skip).unwrap_or(usize::MAX));
+                self.raw_at += 2 * d;
+                self.skip -= d as u64;
+                continue;
+            }
+            let k = have.min(want - n);
+            dst[n..n + k].copy_from_slice(&self.raw_out[self.raw_at..self.raw_at + k]);
+            self.raw_at += k;
+            n += k;
+        }
+        if self.done && self.raw_out.len() == self.raw_at {
+            self.ended = true;
+        }
+        n
     }
 
     /// Moves up to `dst.len()` interleaved stereo samples into `dst`; returns how many.
@@ -1275,6 +1368,78 @@ mod tests {
                 all[2 * target as usize..],
                 "frame {unit}, {back} bytes before"
             );
+        }
+    }
+
+    fn play_raw(s: &mut DsdPush, file: &[u8], chunk: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 1001];
+        let mut drain = |s: &mut DsdPush| loop {
+            let n = s.read_raw(&mut buf);
+            out.extend_from_slice(&buf[..n]);
+            if n < buf.len() - 1 {
+                break;
+            }
+        };
+        for part in file.chunks(chunk) {
+            s.push(part);
+            drain(s);
+        }
+        s.finish();
+        drain(s);
+        assert!(s.ended());
+        out
+    }
+
+    /// DSD as it is: DSF, DSDIFF and DST give the very bits encoded, the first bit in time
+    /// a byte's highest, left and right interleaved, in pieces of any size; a seek from a
+    /// seek unit and a byte count lands on that byte exactly.
+    #[test]
+    fn as_it_is_bit_for_bit() {
+        let bits = 12 * (DSD64 as usize / 75);
+        let l = modulate(440.0, 0.5, DSD64, bits, 0.0);
+        let r = modulate(7000.0, 0.3, DSD64, bits, 2.0);
+        let want: Vec<u8> = pack(&l, false)
+            .into_iter()
+            .zip(pack(&r, false))
+            .flat_map(|(a, b)| [a, b])
+            .collect();
+        let dsf = dsf_file(&[l.clone(), r.clone()], DSD64);
+        let dff = dff_file(&[l.clone(), r.clone()], DSD64);
+        let (dst, places) = dst_file(&[l, r], DSD64);
+        for (name, file) in [("dsf", &dsf), ("dff", &dff), ("dst", &dst)] {
+            for chunk in [1, 13, 4096, 1 << 20] {
+                let got = play_raw(&mut DsdPush::raw(), file, chunk);
+                assert!(
+                    got == want,
+                    "{name}, pieces of {chunk}: not the bits encoded"
+                );
+            }
+            let info = parse(file).unwrap();
+            let (g, per) = (info.granule(), u64::from(info.decimation()) / 8);
+            for (unit, skip) in [(0u64, 0u64), (1, 3), (5, 1000), (11, 17)] {
+                let first = unit * g;
+                if first >= info.frames() {
+                    continue;
+                }
+                let mut s = DsdPush::raw_starting_at(first, skip);
+                s.push(&file[..info.start]);
+                let from = if name == "dst" {
+                    places[unit as usize]
+                } else {
+                    info.start + (first / g * info.granule_bytes()) as usize
+                };
+                let rest = play_raw(&mut s, &file[from..], 7000);
+                let at = 2 * (first * per + skip) as usize;
+                assert!(
+                    rest == want[at..],
+                    "{name}: from unit {unit}, {skip} bytes on"
+                );
+                assert_eq!(
+                    s.first_sample(),
+                    Some(first + skip * 8 / u64::from(info.decimation()))
+                );
+            }
         }
     }
 

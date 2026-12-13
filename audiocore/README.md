@@ -99,6 +99,12 @@ Besides the formats:
   that band; full-scale DSD is 1.0. The worklet then converts to the device's rate. A
   seek: the head, then the bytes from a seek unit a little before the time; the filters'
   warm-up is dropped, the samples are those of the decode from the start, bit for bit.
+  As it is (`DsdPush::raw`, `read_raw`; not in WebAssembly yet), for an output that sends
+  DSD on bit for bit (native DSD or DoP): no filters, the bits of the first two channels,
+  a byte's highest bit first, left and right interleaved — a DSF's blocks and bit order
+  undone, DST decoded; a seek is exact to the byte (checked: our DSF, DSDIFF and DST in
+  pieces of any size, and real DSF from DSD64 to DSD512 against a reader of our own in
+  Python, the same bytes).
 - **DST** (Direct Stream Transfer, ISO/IEC 14496-3 subpart 10: SACD's lossless
   compression, in DSDIFF rips), our own decoder (`dst::Dst`): each frame (1/75 s) on its
   own, its channels split into segments with their own prediction filter (up to 128 taps

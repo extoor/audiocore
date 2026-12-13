@@ -6,6 +6,16 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.14.0
+
+- DSD as it is (`dsd::DsdPush::raw`, `raw_starting_at`, `read_raw`), for an output that
+  sends DSD on bit for bit (native DSD or DoP): no filters, the first two channels' bytes
+  interleaved, a byte's highest bit first (DSF blocks and bit order undone, DST decoded);
+  a seek from a seek unit and a byte count is exact to the byte. Native only for now (the
+  coming `quasar-sink`); the WebAssembly functions are unchanged. Checked: DSF, DSDIFF
+  and DST in pieces of any size and with seeks (`as_it_is_bit_for_bit`), and real DSF from
+  DSD64 to DSD512 against an independent reader: the same bytes.
+
 ## 0.13.4
 
 - Tracker modules, in our copy of xmrs (`bc95f27`): loading takes less memory again — IT

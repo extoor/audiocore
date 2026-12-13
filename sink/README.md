@@ -124,7 +124,10 @@ the local network (mixed content); the extension's own frame may.
   /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
   mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
   browser's permission for it and registers the content script there (HTTPS sites, and
-  `http://localhost` for development).
+  `http://localhost` for development). The browser may drop such a registration when the
+  extension is reloaded or updated (the site still listed, its pages getting nothing), so
+  the extension registers it again at each start (`background.js`) and when its window
+  opens (`sites.js`, extension 0.3.1).
 - On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
   answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
   only, never an address or a token; `connect` — a hidden frame of the extension

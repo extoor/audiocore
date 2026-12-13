@@ -2,7 +2,7 @@
 // `quasar-sink token --new` wrote on the device) and the sites whose pages may use them.
 // Kept in chrome.storage.local: "devices" [{ id, name, url, token }], "names" [{ id, name }]
 // (what pages are told), "sites" [origin]. A site allowed: the browser's permission for
-// it and the content script registered there.
+// it and the content script registered there (again at each start: sites.js).
 "use strict";
 const t = (k, ...a) => chrome.i18n.getMessage(k, a.map(String)) || k;
 const $ = (s) => document.querySelector(s);
@@ -129,7 +129,6 @@ async function show() {
   allow.onclick = () => permit(origin, tab.id);
 }
 
-const scriptId = (origin) => `site:${origin}`;
 async function permit(origin, tabId) {
   // asked in the click itself: the browser shows its own question
   const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
@@ -173,5 +172,6 @@ form.onsubmit = async (e) => {
   await show();
   check(d);
 };
-// nothing known yet: look at once
+// the sites' scripts as they should be (sites.js); nothing known yet: look at once
+syncSites().catch(() => {});
 show().then(() => load()).then(({ devices }) => { if (!devices.length) find(); });

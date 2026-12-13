@@ -3,6 +3,14 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.1
+
+- The allowed sites keep working after the extension is reloaded or updated: the browser
+  may drop the content scripts registered for them, while the window still lists the
+  sites (the player then showed no devices). A background worker (`background.js`)
+  registers them again at each start of the extension, and so does opening its window
+  (`sites.js`); a site whose permission was taken away gets none.
+
 ## 0.3.0
 
 - The device is told the page's site (`site` in `hello`): quasar-sink 0.4.0 downloads a

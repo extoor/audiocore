@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "quasar-sink",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -16,6 +16,9 @@
   "action": {
     "default_popup": "popup.html",
     "default_title": "quasar-sink"
+  },
+  "background": {
+    "service_worker": "background.js"
   },
   "web_accessible_resources": [
     {

@@ -68,6 +68,45 @@ Checked (13.12.2026): FLAC 16/44.1 and 24/96, AAC in MP4 (`moov` at the end too)
 DSF, DSDIFF and DST through `serve --dump` give the same bytes as `play --dump`, with a
 pause too; a wrong token and a web page's `Origin` are refused.
 
+## Install (Linux service)
+
+One line, as root (a Raspberry Pi with GentooPlayer, or any Linux with OpenRC or systemd):
+
+```
+curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
+```
+
+(or `wget -qO- … | sh`). Options go after `sh -s --`, e.g.
+`… | sh -s -- --enable --device hw:CARD=DAC,DEV=0`:
+
+- `--enable` — start at boot, and now; without it the service is installed but not started;
+- `--device <ALSA device>`, `--dsd native|dop|auto`, `--port <port>` (7700);
+- `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
+  `--dry-run` — print the plan only.
+
+To read it first: download, read, run —
+`curl -fsSLO https://github.com/extoor/audiocore/releases/latest/download/install.sh`,
+then `less install.sh`, then `sh install.sh`.
+
+What it does (printed before it does it): the program to `/usr/local/bin/quasar-sink` (the
+previous one kept as `quasar-sink.prev`), the user `quasar` in the group `audio`, the
+settings `/etc/conf.d/quasar-sink` (OpenRC) or `/etc/default/quasar-sink` (systemd) —
+kept on upgrades, only what an option names is changed —, a pairing token
+`/etc/quasar-sink/token` (0600, kept), the service under `supervise-daemon` (OpenRC, log
+`/var/log/quasar-sink.log`) or systemd (the journal). Other players and their files are not
+touched. The program comes only from this repository's releases, over HTTPS, and only with
+the SHA-256 the release wrote into the script; the whole script is one function called on
+its last line, so a download cut short runs nothing. Running again upgrades (the service
+restarts if it was running).
+
+The service runs as `quasar` with real-time priority for its audio thread (`rc_ulimit`,
+`LimitRTPRIO`), listens on all addresses (port 7700) and opens the device only while it
+plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
+
+Releases: the tag `sink-v<version>` (the version in `sink/Cargo.toml`) — the workflow
+`sink-release` builds the static programs for arm64 and amd64, writes their sums into
+`install.sh` and publishes them as the latest release.
+
 ## Checks
 
 Checked (13.12.2026): the dump of FLAC and WAV (16 and 24 bits, synthetic and real

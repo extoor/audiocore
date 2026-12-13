@@ -54,6 +54,8 @@ const REPORT: Duration = Duration::from_millis(100);
 /// before its bitrate is known — the worklet's numbers.
 const PRIME: f64 = 3.0;
 const PRIME_UNKNOWN: u64 = 100_000;
+/// The audio thread's real-time priority (`SCHED_FIFO`).
+const REALTIME: i32 = 45;
 /// Sound written at once: a fiftieth of a second (a pause or a switch waits for no more).
 const CHUNKS_A_SECOND: u32 = 50;
 
@@ -140,26 +142,36 @@ enum Cmd {
 }
 
 pub fn serve(o: Options) -> Result<()> {
-    let path = match &o.dump {
-        Some(_) => String::new(),
-        None => alsa::device_path(&o.device)?,
-    };
     let listener =
         TcpListener::bind(&o.listen).with_context(|| format!("{}: не слушается", o.listen))?;
     match &o.dump {
         Some(d) => qlog::info!("слушаю {}; звук — в файл {d}", o.listen),
-        None => qlog::info!(
-            "слушаю {}; устройство {} ({path}), DSD: {:?}",
-            o.listen,
-            o.device,
-            o.mode
-        ),
+        // looked up again at each opening: a DAC switched on later, or plugged in anew
+        None => match alsa::device_path(&o.device) {
+            Ok(path) => qlog::info!(
+                "слушаю {}; устройство {} ({path}), DSD: {:?}",
+                o.listen,
+                o.device,
+                o.mode
+            ),
+            Err(e) => qlog::warn!(
+                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {:?}",
+                o.listen,
+                o.device,
+                o.mode
+            ),
+        },
     }
     let (tx, rx) = mpsc::sync_channel(256);
-    let mut player = Player::new(path, o.mode, o.dump.clone())?;
+    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone())?;
+    let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
         .spawn(move || {
+            // below the kernel's interrupt threads (50), above every ordinary program
+            if dump.is_none() && !alsa::realtime(REALTIME) {
+                qlog::warn!("поток звука — без приоритета реального времени (нужен RLIMIT_RTPRIO {REALTIME})");
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player.run(&rx)));
             // no sound without it: the service starts over (its supervisor restarts it)
             qlog::error!(
@@ -271,7 +283,14 @@ fn pump(
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+            // gone, with or without a closing handshake (a tab closed, a program stopped)
+            Err(
+                tungstenite::Error::ConnectionClosed
+                | tungstenite::Error::AlreadyClosed
+                | tungstenite::Error::Protocol(
+                    tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                ),
+            ) => {
                 return Ok(());
             }
             Err(e) => return Err(e.into()),
@@ -455,7 +474,8 @@ impl Dev {
 }
 
 struct Player {
-    /// The device's file (empty with `dump`).
+    /// The device as named (`hw:CARD=DAC,DEV=0`), and its file when last opened.
+    spec: String,
     path: String,
     mode: DsdMode,
     dump: Option<String>,
@@ -483,9 +503,10 @@ struct Player {
 }
 
 impl Player {
-    fn new(path: String, mode: DsdMode, dump: Option<String>) -> Result<Self> {
+    fn new(spec: String, mode: DsdMode, dump: Option<String>) -> Result<Self> {
         Ok(Self {
-            path,
+            spec,
+            path: String::new(),
             mode,
             dump,
             ctl: None,
@@ -911,6 +932,14 @@ impl Player {
 
     /// The device opened for `kind` (as it is, or anew: another format plays out first).
     fn device(&mut self, kind: Kind) -> Result<Out> {
+        if self.dump.is_none() {
+            let path = alsa::device_path(&self.spec)?;
+            // another card under the name: what it takes is asked anew
+            if path != self.path {
+                self.memo.clear();
+                self.path = path;
+            }
+        }
         let out = match self.memo.get(&kind) {
             Some(&o) => o,
             None => {

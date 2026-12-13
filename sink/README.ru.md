@@ -69,6 +69,46 @@ quasar-sink play <файл> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
 DSDIFF и DST через `serve --dump` дают те же байты, что и `play --dump`, и с паузой;
 чужой токен и `Origin` веб-страницы — отказ.
 
+## Установка (служба Linux)
+
+Одной строкой, от root (Raspberry Pi с GentooPlayer или любой Linux с OpenRC или systemd):
+
+```
+curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
+```
+
+(или `wget -qO- … | sh`). Ключи — после `sh -s --`, например
+`… | sh -s -- --enable --device hw:CARD=DAC,DEV=0`:
+
+- `--enable` — запуск при загрузке системы и сейчас; без него служба установлена, но не
+  запущена;
+- `--device <устройство ALSA>`, `--dsd native|dop|auto`, `--port <порт>` (7700);
+- `--version <x.y.z>` — другой выпуск; `--uninstall` — убрать всё установленное;
+  `--dry-run` — только напечатать план.
+
+Чтобы сначала прочитать: скачать, прочитать, запустить —
+`curl -fsSLO https://github.com/extoor/audiocore/releases/latest/download/install.sh`,
+потом `less install.sh`, потом `sh install.sh`.
+
+Что он делает (печатает, прежде чем сделать): программу — в `/usr/local/bin/quasar-sink`
+(прежняя остаётся как `quasar-sink.prev`), пользователя `quasar` в группе `audio`,
+настройки `/etc/conf.d/quasar-sink` (OpenRC) или `/etc/default/quasar-sink` (systemd) —
+сохраняются при обновлении, меняется только то, что названо ключом, — токен спаривания
+`/etc/quasar-sink/token` (0600, сохраняется), службу под `supervise-daemon` (OpenRC, журнал
+`/var/log/quasar-sink.log`) или systemd (journal). Других плееров и их файлов не трогает.
+Программа — только из выпусков этого репозитория, только по HTTPS и только с SHA-256,
+которую выпуск вписал в скрипт; весь скрипт — одна функция, вызванная последней строкой, так
+что оборванная загрузка ничего не выполнит. Повторный запуск — обновление (служба
+перезапускается, если работала).
+
+Служба работает от `quasar` с приоритетом реального времени для потока звука (`rc_ulimit`,
+`LimitRTPRIO`), слушает все адреса (порт 7700) и открывает устройство только пока играет.
+Её токен для плеера: `cat /etc/quasar-sink/token` от root.
+
+Выпуски: тег `sink-v<версия>` (версия из `sink/Cargo.toml`) — workflow `sink-release`
+собирает статические программы для arm64 и amd64, вписывает их суммы в `install.sh` и
+публикует их как последний выпуск.
+
 ## Проверки
 
 Сверено (13.12.2026): дамп FLAC и WAV (16 и 24 бита, синтетические и настоящие файлы)

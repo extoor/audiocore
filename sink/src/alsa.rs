@@ -282,6 +282,19 @@ fn ioctl<T>(fd: c_int, req: c_ulong, arg: *mut T) -> std::io::Result<()> {
     }
 }
 
+/// Raises the calling thread to real-time scheduling (`SCHED_FIFO`, priority `prio`):
+/// its writes to the device come in time on a busy machine. False: not allowed (its
+/// `RLIMIT_RTPRIO` is lower; the service's sets it).
+pub fn realtime(prio: i32) -> bool {
+    // SAFETY: a plain C struct (some libcs have more fields: zero), then the calling
+    // thread's own handle
+    unsafe {
+        let mut p: libc::sched_param = std::mem::zeroed();
+        p.sched_priority = prio;
+        libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0
+    }
+}
+
 /// The device is held by another program (its name and pid, when /proc tells).
 #[derive(Debug)]
 pub struct Busy(pub Option<String>);

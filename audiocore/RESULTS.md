@@ -32,7 +32,7 @@ older sections are each format's own checks, kept for their detail.
 | MIDI (SoundFont) | FluidSynth, the same SoundFont | the loudness follows at 0.95 (200 ms: 0.985), the wave 0.81; 11 real pieces 0.94–0.99 (200 ms: 0.96–1.00); octaves ~1 dB | the controllers, no notes | 85× (native) | 0.13.1, 13.12.2026 |
 | Tracker modules (MOD, XM, S3M, IT) | reference renders | 328 (the library's and 30 S3M, IT, XM from elsewhere): the length to 0.05 s in 211, within 2% in 314; the loudness follows at a median of 0.88 (200 ms: 0.96); 3 end at once, some IT 2–3 times louder (see *Full run*) | inside the module | 30–276× (native) | 0.13.1, 13.12.2026 |
 | AY: PT2, PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX, AYC | register dumps of a reference player | every file (PT2 124, PT1 6, ST3 6, the rest 1–3) | to a frame | 29–75× (native) | 0.13.1, 13.12.2026 |
-| AY: STP | the same | 80 of 89 files match (the others: an ornament's phase, 5–538 frames) | to a frame | — | 0.13.1, 13.12.2026 |
+| AY: STP | the same | 88 of 89 files match (after the run; were 80: an ornament set without a note, a sample of 33 lines; `KSA-27.stp` 5 frames off) | to a frame | — | 0.13.1, 13.12.2026 |
 | AY: PT3 | the same | 454 of 456 files match | to a frame | — | 0.13.1, 13.12.2026 |
 | AY: STC | the same | 147 of 148 files match | to a frame | — | 0.13.1, 13.12.2026 |
 | AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
@@ -69,9 +69,9 @@ of the reference are by zxtune123 as built on 12.12.2026. Speeds are native (x86
   PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX and AYC; PT3 454 of 456 (16 frames), STC 147 of
   148, STP 80 of 89 (1 034 frames: an ornament of two steps a frame out of phase where a
   row restarts it, e.g. `Spec19-5.stp` frames 4518–4523 — these dumps are of a newer build
-  of the reference than the 05.12.2026 check; two rules tried after the run — a new
-  ornament without a note from its second step, or from the next frame — each breaks files
-  that match: still to be looked at). `.ay` and TurboSound: the reference makes
+  of the reference than the 05.12.2026 check; after the run 88 of 89: an ornament set
+  without a note goes on from the old one's step, and a sample's 33rd line plays — the one
+  left, `KSA-27.stp`, 5 frames where a sample is set without a note beside an envelope). `.ay` and TurboSound: the reference makes
   no dumps, their renders below.
 - **AY renders** (the reference's 29 test files, Spectrum 128, AY): the lengths to the frame
   (`WeBberTS.pt3`, a Vortex TurboSound module, played its first chip's 66.1 s against
@@ -403,5 +403,5 @@ level of rounding (above 120 dB); the streaming decoder is bit for bit with
 
 Frame by frame, the registers against reference dumps (`matches_psg_dumps`,
 `AUDIOCORE_AY_PSG`): STP, PT2, PT1, ST3, SQT and ASC — every file of the library; PT3 —
-447 of 452; STC — 145 of 146 (05.12.2026; the full run of 13.12.2026, on dumps of a newer build of the reference: STP 80 of 89, PT3 454 of 456, STC 147 of 148). Lengths against zxart.ee to a hundredth of a second: 12 PT3
+447 of 452; STC — 145 of 146 (05.12.2026; the full run of 13.12.2026, on dumps of a newer build of the reference: STP 80 of 89 — 88 after the fixes that followed it, PT3 454 of 456, STC 147 of 148). Lengths against zxart.ee to a hundredth of a second: 12 PT3
 files (6 TurboSound) and 16 of the other formats.

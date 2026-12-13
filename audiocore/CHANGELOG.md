@@ -19,6 +19,10 @@ file starts with it and that a change to the crate raises it.
   second chip's). `02TS`/`03TS` files keep the first chip's, as the reference plays them
   (checked on the library's 940 TurboSound modules: the 36 whose chips differ in length,
   4 of Vortex's form, all now as the reference).
+- STP: an ornament set without a note goes on from the old one's step instead of starting
+  over (a step beyond a shorter new ornament's end adds nothing, then its loop), and a
+  sample of 33 lines or more plays its 33rd line (the cursor reaches 128, which counted as a
+  silent channel): against the reference's register dumps 88 of 89 files match (were 80).
 - VGM: OPL and OPL2 at twice ymfm's output scale (their output is shifted down a bit more
   than the OPL3's): an OPL2 piece played at half the reference render's level, now 0.99;
   the chip's samples are still ymfm's bit for bit (`matches_ymfm_bit_for_bit` scales back).

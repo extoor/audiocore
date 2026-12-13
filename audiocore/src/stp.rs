@@ -21,6 +21,9 @@ use crate::stc::NOTES;
 
 const HEADER: usize = 10;
 
+/// A channel's sample cursor when it is silent (the cursor of a playing sample is below).
+const SILENT: u8 = 0xFC;
+
 /// The ornament an envelope command sets: one step, no offset.
 const NO_ORNAMENT: u8 = 0xFF;
 
@@ -28,7 +31,8 @@ const NO_ORNAMENT: u8 = 0xFF;
 struct Channel {
     note: u8,
     /// The sample's offset in the module (its loop byte), the cursor in bytes (4 a line;
-    /// a value with bit 7 set once one is added: silent), the loop and the end in bytes.
+    /// `SILENT` and above: silent — a sample of 33 lines or more reaches 128), the loop
+    /// and the end in bytes.
     sample: usize,
     position: u8,
     sample_loop: u8,
@@ -99,7 +103,7 @@ impl StpSynth {
 impl Synth for StpSynth {
     fn reset(&mut self) {
         self.channels = [Channel {
-            position: 0xFC,
+            position: SILENT,
             ornament_len: 1,
             mask: 0x0F,
             ..Channel::default()
@@ -115,13 +119,14 @@ impl Synth for StpSynth {
     fn cell(&mut self, c: usize, cell: &Cell, _regs: &mut [u8; 14]) {
         if let Some(s) = cell.sample {
             self.set_sample(c, s);
-            if self.channels[c].position & 0x80 == 0 {
+            if self.channels[c].position < SILENT {
                 self.channels[c].position = 0;
             }
         }
+        // a new ornament without a note goes on from the old one's step (a note starts
+        // it over); checked against the reference's dumps: 8 more files match
         if let Some(o) = cell.ornament {
             self.set_ornament(c, o);
-            self.channels[c].ornament_position = 0;
         }
         let ch = &mut self.channels[c];
         if let Some(v) = cell.volume {
@@ -155,7 +160,7 @@ impl Synth for StpSynth {
                 ch.ornament_position = 0;
                 ch.slid = 0;
             }
-            Some(false) => ch.position = 0xFC,
+            Some(false) => ch.position = SILENT,
             None => {}
         }
     }
@@ -164,12 +169,16 @@ impl Synth for StpSynth {
         let mut mixer = 0u8;
         for c in 0..3 {
             let ch = self.channels[c];
-            // the ornament steps on even when the channel is silent
-            let offset = ch.ornament.map_or(0, |at| {
-                self.byte(at + 2 + usize::from(ch.ornament_position))
-            });
+            // the ornament steps on even when the channel is silent; a step beyond a
+            // shorter new ornament's end adds nothing and goes back to its loop
+            let offset = ch
+                .ornament
+                .filter(|_| ch.ornament_position < ch.ornament_len)
+                .map_or(0, |at| {
+                    self.byte(at + 2 + usize::from(ch.ornament_position))
+                });
             let mut next = ch.ornament_position.wrapping_add(1);
-            if next == ch.ornament_len {
+            if next >= ch.ornament_len {
                 next = ch.ornament_loop;
             }
             self.channels[c].ornament_position = next;
@@ -180,7 +189,7 @@ impl Synth for StpSynth {
                 .wrapping_add(offset)
                 & 0x7F;
             let base = NOTES.get(usize::from(index)).copied().unwrap_or(0);
-            if ch.position.wrapping_add(1) & 0x80 != 0 {
+            if ch.position >= SILENT {
                 regs[8 + c] = 0;
                 mixer |= 9 << c;
                 continue;

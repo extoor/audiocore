@@ -15,6 +15,8 @@ static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 mod alsa;
 mod client;
 mod device;
+mod mdns;
+mod net;
 mod out;
 mod serve;
 mod source;
@@ -37,12 +39,13 @@ quasar-sink — звук плеера прямо на ЦАП, бит в бит
       играет файл: PCM — на его частоте и разрядности, DSD — как есть;
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
-  quasar-sink serve [--listen 0.0.0.0:7700] [--device hw:0,0] [--dsd native|dop|auto]
-                    [--token-file /etc/quasar-sink/token] [--dump <файл>]
-      служба: играет то, что шлёт плеер сайта по сети (WebSocket); ЦАП занимает,
-      только пока играет; --dump — звук в файл вместо ЦАП (проверка)
+  quasar-sink serve [--listen [::]:7700] [--device hw:0,0] [--dsd native|dop|auto]
+                    [--token-file /etc/quasar-sink/token] [--mdns <имя>|auto|off] [--dump <файл>]
+      служба: играет то, что шлёт плеер сайта по сети (WebSocket, IPv6 и IPv4); ЦАП
+      занимает, только пока играет; по mDNS отвечает как <имя>.local (по умолчанию
+      quasar-<хост>); --dump — звук в файл вместо ЦАП (проверка)
   quasar-sink token --new <файл>
-      новый токен спаривания в файл (только владельцу, 0600); печатает его
+      новый токен спаривания в файл (только владельцу, 0600)
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink --version
@@ -64,7 +67,9 @@ fn run() -> Result<()> {
         Some("send") => send(&args[1..]),
         Some("token") => match args.get(1..).unwrap_or_default() {
             [flag, file] if flag == "--new" => {
-                println!("{}", serve::write_token(file)?);
+                // not printed: a terminal's history and logs keep what is shown
+                serve::write_token(file)?;
+                println!("новый токен — в {file} (показать: cat {file})");
                 Ok(())
             }
             _ => bail!("quasar-sink token --new <файл>"),
@@ -262,11 +267,12 @@ const TOKEN_FILE: &str = "/etc/quasar-sink/token";
 
 fn serve(args: &[String]) -> Result<()> {
     let mut o = serve::Options {
-        listen: format!("0.0.0.0:{}", serve::PORT),
+        listen: format!("[::]:{}", serve::PORT),
         device: "hw:0,0".into(),
         mode: DsdMode::Auto,
         token: String::new(),
         dump: None,
+        mdns: Some(mdns::default_label()),
     };
     let mut token_file = TOKEN_FILE.to_string();
     let mut it = args.iter();
@@ -278,6 +284,14 @@ fn serve(args: &[String]) -> Result<()> {
             "--dsd" => o.mode = DsdMode::parse(value()?)?,
             "--token-file" => token_file = value()?.clone(),
             "--dump" => o.dump = Some(value()?.clone()),
+            "--mdns" => {
+                o.mdns = match value()?.as_str() {
+                    "off" => None,
+                    "auto" => Some(mdns::default_label()),
+                    l if mdns::valid_label(l) => Some(l.to_string()),
+                    l => bail!("--mdns: имя из a–z, 0–9 и «-» (до 63), не «{l}»"),
+                }
+            }
             f => bail!("лишний аргумент: {f}"),
         }
     }

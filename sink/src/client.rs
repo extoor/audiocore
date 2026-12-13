@@ -148,7 +148,11 @@ pub fn send(o: &Options) -> Result<()> {
                     let _ = ws.close(None);
                     return Ok(());
                 }
-                "error" | "denied" | "unsupported" => bail!("{m}"),
+                "error" | "denied" | "unsupported" => {
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    bail!("{m}")
+                }
                 _ => println!("{m}"),
             }
         }

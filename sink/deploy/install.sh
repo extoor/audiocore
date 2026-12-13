@@ -5,7 +5,7 @@
 #   curl -fsSL …/install.sh | sh -s -- --enable --device hw:CARD=DAC,DEV=0
 #
 # Options: --enable (start at boot, and now), --device <ALSA device>, --dsd native|dop|auto,
-# --port <port>, --version <x.y.z> (another release), --uninstall, --dry-run (the plan only).
+# --port <port>, --name <mDNS name> (<name>.local; auto: quasar-<host>; off), --version <x.y.z> (another release), --uninstall, --dry-run (the plan only).
 #
 # What it does, as root: the program to /usr/local/bin/quasar-sink (the one there kept as
 # quasar-sink.prev), the user `quasar` (group `audio`), the settings /etc/conf.d/quasar-sink
@@ -39,6 +39,7 @@ main() {
     device=""
     dsd=""
     port=""
+    name=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --enable) enable=yes ;;
@@ -47,9 +48,10 @@ main() {
             --device) device="${2:?--device: нужно значение}"; shift ;;
             --dsd) dsd="${2:?--dsd: нужно значение}"; shift ;;
             --port) port="${2:?--port: нужно значение}"; shift ;;
+            --name) name="${2:?--name: нужно значение}"; shift ;;
             --version) VERSION="${2:?--version: нужно значение}"; SHA_ARM64=""; SHA_AMD64=""; shift ;;
             -h|--help)
-                say "install.sh [--enable] [--device <ALSA>] [--dsd native|dop|auto] [--port <порт>]"
+                say "install.sh [--enable] [--device <ALSA>] [--dsd native|dop|auto] [--port <порт>] [--name <имя>]"
                 say "           [--version <x.y.z>] [--uninstall] [--dry-run]"
                 return 0 ;;
             *) fail "лишний аргумент: $1" ;;
@@ -59,6 +61,7 @@ main() {
     case "$dsd" in ""|native|dop|auto) ;; *) fail "--dsd: native, dop или auto" ;; esac
     case "$port" in ""|*[!0-9]*) [ -z "$port" ] || fail "--port: число" ;; esac
     case "$device" in *[!A-Za-z0-9:,=_.-]*) fail "--device: hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n>" ;; esac
+    case "$name" in *[!a-z0-9-]*) fail "--name: a–z, 0–9 и «-», или auto, off" ;; esac
     case "$VERSION" in *[!0-9.]*|"") fail "--version: x.y.z" ;; esac
 
     [ "$(uname -s)" = Linux ] || fail "только Linux"
@@ -91,7 +94,7 @@ main() {
     say "  программа   $BIN  ← $url"
     if [ -e "$BIN" ]; then say "              (прежняя → $BIN.prev)"; fi
     say "  пользователь $USER_NAME (группа audio)"
-    if [ -e "$conf" ]; then say "  настройки   $conf (есть — не трогаю${device:+, кроме устройства}${dsd:+, DSD}${port:+, порта})"
+    if [ -e "$conf" ]; then say "  настройки   $conf (есть — не трогаю${device:+, кроме устройства}${dsd:+, DSD}${port:+, порта}${name:+, имени})"
     else say "  настройки   $conf"; fi
     if [ -e "$TOKEN" ]; then say "  токен       $TOKEN (есть — не трогаю)"
     else say "  токен       $TOKEN (новый)"; fi
@@ -147,11 +150,12 @@ main() {
 
     # the settings: written once, then the owner's (only what was asked for is changed)
     if [ ! -e "$conf" ]; then
-        write_conf "$conf" "${device:-hw:0,0}" "${dsd:-auto}" "${port:-7700}" "$init"
+        write_conf "$conf" "${device:-hw:0,0}" "${dsd:-auto}" "${port:-7700}" "${name:-auto}" "$init"
     else
         if [ -n "$device" ]; then set_var "$conf" QS_DEVICE "$device"; fi
         if [ -n "$dsd" ]; then set_var "$conf" QS_DSD "$dsd"; fi
         if [ -n "$port" ]; then set_var "$conf" QS_PORT "$port"; fi
+        if [ -n "$name" ]; then set_var "$conf" QS_MDNS "$name"; fi
     fi
 
     if [ "$init" = openrc ]; then
@@ -205,7 +209,9 @@ write_conf() {
         echo "QS_DSD=\"$3\""
         echo "# the port the player connects to (WebSocket)"
         echo "QS_PORT=\"$4\""
-        if [ "$5" = openrc ]; then
+        echo "# the name it answers for by mDNS, <name>.local (IPv4 and IPv6): auto — quasar-<host>; off"
+        echo "QS_MDNS=\"$5\""
+        if [ "$6" = openrc ]; then
             echo "# real-time priority for the audio thread (it asks for 45)"
             echo 'rc_ulimit="-r 50"'
         fi
@@ -230,8 +236,9 @@ description="quasar-sink: the site's player to the DAC, bit for bit"
 : "${QS_DEVICE:=hw:0,0}"
 : "${QS_DSD:=auto}"
 : "${QS_PORT:=7700}"
+: "${QS_MDNS:=auto}"
 command=/usr/local/bin/quasar-sink
-command_args="serve --listen 0.0.0.0:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --token-file /etc/quasar-sink/token"
+command_args="serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token"
 command_user="quasar:audio"
 supervisor=supervise-daemon
 respawn_delay=2
@@ -244,6 +251,8 @@ export NO_COLOR=1
 depend() {
     need localmount
     after net alsasound
+    # avahi, if it runs, answers for the machine's own name; ours is another
+    use avahi-daemon
 }
 
 start_pre() {
@@ -261,9 +270,9 @@ Description=quasar-sink: the site's player to the DAC, bit for bit
 After=network.target sound.target
 
 [Service]
-Environment=QS_DEVICE=hw:0,0 QS_DSD=auto QS_PORT=7700 NO_COLOR=1
+Environment=QS_DEVICE=hw:0,0 QS_DSD=auto QS_PORT=7700 QS_MDNS=auto NO_COLOR=1
 EnvironmentFile=-/etc/default/quasar-sink
-ExecStart=/usr/local/bin/quasar-sink serve --listen 0.0.0.0:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --token-file /etc/quasar-sink/token
+ExecStart=/usr/local/bin/quasar-sink serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token
 User=quasar
 Group=audio
 LimitRTPRIO=50

@@ -12,8 +12,9 @@ to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), and tells what a
 takes (`caps`).
 
 ```
-quasar-sink serve [--listen 0.0.0.0:7700] [--device hw:CARD=DAC,DEV=0]
-                  [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token] [--dump <file>]
+quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
+                  [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
+                  [--mdns <name>|auto|off] [--dump <file>]
 quasar-sink token --new <file>
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink caps [hw:CARD=DAC,DEV=0]
@@ -49,7 +50,7 @@ sections work the same; the engine decodes here, natively.
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
   `Out:` line). An `error` may carry `busy`: the program holding the device.
 - The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
-  its owner reads (0600) and prints them; the player is given the same token once.
+  its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
 - One controller at a time: a newer one takes over (the older is closed); one leaving
   stops the sound. A connection from a web page (an `Origin` other than a browser
   extension's) is refused; a program (no `Origin`) may connect.
@@ -57,6 +58,13 @@ sections work the same; the engine decodes here, natively.
   go, so other players (mpd, Roon …) may use it; a pause keeps what the device had not
   played yet and plays it first when the sound goes on. A busy device is reported with the
   program holding it ("ЦАП занят: mpd (1234)"); nothing else is stopped.
+- IPv6 and IPv4: it listens on `[::]:7700`, both at once (without IPv6 on the machine —
+  `0.0.0.0`). It answers multicast DNS (RFC 6762, on both) for a name of its own,
+  `quasar-<host>.local` (`--mdns <name>`, `--mdns off`): A and AAAA records and the
+  DNS-SD service `_quasar-sink._tcp` (port, version) — the player finds it as
+  `ws://quasar-<host>.local:7700` with no address typed in. No avahi needed, and avahi may
+  run beside it: the name is not the machine's. Only queries from a link the machine is on
+  are answered, at most 20 a second.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
@@ -80,7 +88,8 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 `… | sh -s -- --enable --device hw:CARD=DAC,DEV=0`:
 
 - `--enable` — start at boot, and now; without it the service is installed but not started;
-- `--device <ALSA device>`, `--dsd native|dop|auto`, `--port <port>` (7700);
+- `--device <ALSA device>`, `--dsd native|dop|auto`, `--port <port>` (7700),
+  `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`);
 - `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
   `--dry-run` — print the plan only.
 
@@ -100,7 +109,7 @@ its last line, so a download cut short runs nothing. Running again upgrades (the
 restarts if it was running).
 
 The service runs as `quasar` with real-time priority for its audio thread (`rc_ulimit`,
-`LimitRTPRIO`), listens on all addresses (port 7700) and opens the device only while it
+`LimitRTPRIO`), listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
 plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 
 Releases: the tag `sink-v<version>` (the version in `sink/Cargo.toml`) — the workflow

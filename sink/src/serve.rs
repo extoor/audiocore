@@ -66,6 +66,8 @@ pub struct Options {
     pub token: String,
     /// The sound to a file instead of the device (a check: as fast as it decodes).
     pub dump: Option<String>,
+    /// The mDNS name's label (`<label>.local`); `None`: no mDNS.
+    pub mdns: Option<String>,
 }
 
 /// A message from a connection to the audio thread.
@@ -142,8 +144,14 @@ enum Cmd {
 }
 
 pub fn serve(o: Options) -> Result<()> {
-    let listener =
-        TcpListener::bind(&o.listen).with_context(|| format!("{}: не слушается", o.listen))?;
+    let listener = listen(&o.listen)?;
+    if let Some(label) = &o.mdns {
+        let port = listener.local_addr()?.port();
+        crate::mdns::start(&crate::mdns::Config {
+            label: label.clone(),
+            port,
+        });
+    }
     match &o.dump {
         Some(d) => qlog::info!("слушаю {}; звук — в файл {d}", o.listen),
         // looked up again at each opening: a DAC switched on later, or plugged in anew
@@ -209,6 +217,42 @@ pub fn serve(o: Options) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A TCP listener at `at`; the IPv6 any-address (`[::]`) takes IPv4 too (dual stack,
+/// whatever the system's default), and without IPv6 on the machine `0.0.0.0` is used.
+fn listen(at: &str) -> Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    use std::net::{SocketAddr, ToSocketAddrs};
+    let addr: SocketAddr = at
+        .to_socket_addrs()
+        .with_context(|| format!("{at}: не адрес"))?
+        .next()
+        .with_context(|| format!("{at}: не адрес"))?;
+    let open = |addr: SocketAddr| -> std::io::Result<TcpListener> {
+        let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+        s.set_reuse_address(true)?;
+        if let SocketAddr::V6(a) = addr
+            && a.ip().is_unspecified()
+        {
+            s.set_only_v6(false)?;
+        }
+        s.bind(&addr.into())?;
+        s.listen(16)?;
+        Ok(s.into())
+    };
+    match open(addr) {
+        Ok(l) => Ok(l),
+        Err(e)
+            if addr.ip() == std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+                && e.raw_os_error() == Some(libc::EAFNOSUPPORT) =>
+        {
+            let v4 = SocketAddr::from(([0, 0, 0, 0], addr.port()));
+            qlog::warn!("IPv6 нет: слушаю {v4}");
+            open(v4).with_context(|| format!("{v4}: не слушается"))
+        }
+        Err(e) => Err(e).with_context(|| format!("{at}: не слушается")),
+    }
 }
 
 /// A connection not past its hello: counted until dropped.

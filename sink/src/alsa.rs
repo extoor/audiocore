@@ -325,6 +325,14 @@ pub fn owner(path: &str) -> Option<String> {
             .parse()
             .ok()
     })?;
+    // the owner is the thread that opened it (mpd's output thread): its process is named
+    let pid = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|st| {
+            st.lines()
+                .find_map(|l| l.strip_prefix("Tgid:")?.trim().parse::<u32>().ok())
+        })
+        .unwrap_or(pid);
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
     Some(format!("{} ({pid})", comm.trim()))
 }

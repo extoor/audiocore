@@ -6,6 +6,16 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.13.2
+
+- Tracker modules, in our copies of xmrs (`87002b4`) and xmrsplayer (`490d3c7`), branch
+  `podcast-site`: `B00` and `D63` on one row — in ProTracker and FT2 a `Bxx` clears the row
+  a `Dxx` in a channel to its left set (`position_jump_resets_break_row`): 9 modules ended
+  at once or early, now all to their length; IT of ModPlug Tracker and ChibiTracker at the
+  old ModPlug mix levels, lower with more channels, as the reference plays them (were 2.1–2.9
+  times louder, now 0.89–1.05); an XM note held on its volume envelope's last point no longer
+  fades out (`wiklund_-_hoffmans_potion.xm` follows the reference 0.38 → 0.60).
+
 ## 0.13.1
 
 - `examples/render.rs`: any synthesised format (modules, AY music, VGM, TFC, E-Tracker,

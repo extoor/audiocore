@@ -30,7 +30,7 @@ older sections are each format's own checks, kept for their detail.
 | TFC (2 × YM2203) | a reference render | the length to the frame, the level 0.99, the loudness follows at 0.98, the wave 0.65 | from the start, silent | 76× (native) | 0.13.1, 13.12.2026 |
 | E-Tracker (SAA1099) | reference renders | 2 files: the length to the frame, the level 1.00–1.01, the loudness follows at 0.85–0.93 (the noise is random) | from the start, silent | 87–104× (native) | 0.13.1, 13.12.2026 |
 | MIDI (SoundFont) | FluidSynth, the same SoundFont | the loudness follows at 0.95 (200 ms: 0.985), the wave 0.81; 11 real pieces 0.94–0.99 (200 ms: 0.96–1.00); octaves ~1 dB | the controllers, no notes | 85× (native) | 0.13.1, 13.12.2026 |
-| Tracker modules (MOD, XM, S3M, IT) | reference renders | 328 (the library's and 30 S3M, IT, XM from elsewhere): the length to 0.05 s in 211, within 2% in 314; the loudness follows at a median of 0.88 (200 ms: 0.96); 3 end at once, some IT 2–3 times louder (see *Full run*) | inside the module | 30–276× (native) | 0.13.1, 13.12.2026 |
+| Tracker modules (MOD, XM, S3M, IT) | reference renders | 328 (the library's and 30 S3M, IT, XM from elsewhere): the length to 0.05 s in 210, within 2% in 323; the loudness follows at a median of 0.88 (200 ms: 0.95); after the fixes that followed the run — `B00` with `D63`, ModPlug's IT levels, a held XM note — 5 MOD more than 2% short (see *Full run*) | inside the module | 30–276× (native) | 0.13.2, 13.12.2026 |
 | AY: PT2, PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX, AYC | register dumps of a reference player | every file (PT2 124, PT1 6, ST3 6, the rest 1–3) | to a frame | 29–75× (native) | 0.13.1, 13.12.2026 |
 | AY: STP | the same | 88 of 89 files match (after the run; were 80: an ornament set without a note, a sample of 33 lines; `KSA-27.stp` 5 frames off) | to a frame | — | 0.13.1, 13.12.2026 |
 | AY: PT3 | the same | 454 of 456 files match | to a frame | — | 0.13.1, 13.12.2026 |
@@ -95,26 +95,31 @@ of the reference are by zxtune123 as built on 12.12.2026. Speeds are native (x86
   (in all twelve) — a choice of level, not a fault: FluidSynth's own gain is 0.2, `-g 1.0`
   (taken to compare the synthesis) is five times that and clips in 2 pieces of 5; ours is
   2.15 times FluidSynth's default, the peaks 0.17–0.62.
-- **Tracker modules** (301 of the library): the length to 0.05 s in 198, within 2% in 284;
-  the loudness follows at a median of 0.90 (200 ms: 0.96), the waveforms 0.36. Three
-  (`pattern skank`, its vocal version and `hoffman_-_pattern_skank`) end at once: their first
-  row has `B00` and `D63` together (on to row 63 of the same position) and the engine's end
-  check takes it for the song coming round — a bug to fix. The worst followers
-  (`cardiax-mixed`, `teaser`, `wiklund_-_hoffmans_potion.xm`) are to be looked at too.
+- **Tracker modules** (298 of the library; the figures below are after the fixes that
+  followed the run, in our copies of xmrs and xmrsplayer): the length to 0.05 s in 197,
+  within 2% in 293; the loudness follows at a median of 0.90 (200 ms: 0.95), the waveforms
+  0.36. Fixed: `B00` and `D63` on one row (in ProTracker and FT2 `Bxx` clears the row a
+  `Dxx` in a channel to its left set) — `pattern skank`, its vocal version and
+  `hoffman_-_pattern_skank` ended at once, 9 modules in all ended at once or early, now all
+  to the length; a held XM note faded out once its volume envelope reached its last point
+  (`wiklund_-_hoffmans_potion.xm`: follows 0.38 → 0.60, its level 0.66 → 1.17 — evenly over
+  the song: the XM level, other XM 0.61–0.95, is open). Open: 5 MOD more than 2% short
+  (`the_speris_legacy_-_effects-2` 4.5 s of 65.3, `drop_the_panic` and its copy, `montage`,
+  `agent_glitch`); `cardiax-mixed` and `teaser` still follow worst.
 - **S3M, IT and more XM** (the library has none or few: 30 of The Mod Archive's most
   favoured, `build/test-media/modarchive/`; with the library's, by format):
 
   | Format | Modules | Length to 0.05 s | Follows (20 ms), median | Follows (200 ms), median | Waveform, median |
   |---|---|---|---|---|---|
-  | MOD | 297 | 198 | 0.898 | 0.958 | 0.360 |
-  | XM | 17 | 8 | 0.726 | 0.945 | 0.201 |
+  | MOD | 297 | 197 | 0.897 | 0.952 | 0.360 |
+  | XM | 17 | 8 | 0.727 | 0.945 | 0.191 |
   | S3M | 9 | 4 | 0.686 | 0.910 | 0.284 |
   | IT | 5 | 1 | 0.732 | 0.903 | 0.361 |
 
   All 31 within 2% of the length (29 within 0.3 s). The S3M level 0.92–1.46 (median 1.01);
-  three IT of five 2.1–2.9 times louder (`a-windf`, `surasshu_-_eek`, `beyond_the_network`:
-  the IT mix and global volume to look at); `wiklund_-_hoffmans_potion.xm` 209.8 s against
-  206.5.
+  IT 0.89–1.05: three IT of five were 2.1–2.9 times louder (`a-windf`, `surasshu_-_eek`,
+  `beyond_the_network`) — files of ModPlug Tracker and ChibiTracker, which the reference
+  plays at ModPlug's old mix levels (lower with more channels); now so do we.
 
 ## PSG (0.13.0, 12.12.2026)
 

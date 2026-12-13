@@ -411,6 +411,11 @@
          в бит и DoP, если ASIO нет. Решено владельцем (13.12.2026): `quasar-sink` — на Linux, macOS и
          Windows, с USB-ЦАП, native DSD там, где система позволяет; выпуски — linux amd64/arm64,
          darwin amd64/arm64, windows amd64. Порядок работы — спросить владельца.
+         TODO на будущее (владелец, 13.12.2026: «хорошо бы, но не сейчас»): Android. Android 14+ (API 34)
+         даёт PCM бит в бит на USB-ЦАП (`AudioMixerAttributes`, `MIXER_BEHAVIOR_BIT_PERFECT`); native DSD
+         и бит в бит на старых версиях — только свой драйвер USB Audio Class в пространстве
+         пользователя (`UsbManager` + libusb); DoP поверх пути бит в бит — может работать там, где
+         native нет.
        - Рассмотрено и отброшено: RAVENNA/AES67 (UDP-мультикаст и PTP браузеру недоступны),
          Diretta (закрытый протокол, SDK только для личного использования), WebRTC DataChannel со
          страницы на Pi (сигнализация через siteapp и NAT; расширение проще); DLNA/UPnP — может

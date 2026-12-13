@@ -71,6 +71,7 @@ pub mod pt1;
 pub mod pt2;
 #[cfg(feature = "ay")]
 pub mod pt3;
+pub mod push;
 #[cfg(feature = "ay")]
 pub mod regdump;
 pub mod resample;
@@ -100,6 +101,9 @@ pub mod vgm;
 pub mod wav;
 #[cfg(feature = "ay")]
 pub mod z80;
+
+/// The engine's version (its crate's).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

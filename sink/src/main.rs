@@ -4,21 +4,28 @@
 //! rate and depth (no resampling, no volume in software), DSD as it is — native DSD
 //! (`DSD_U32_BE` …) or DoP. Linux, ALSA `hw:` devices (exclusive).
 //!
-//! This first version plays a local file (`play`) and tells what a device takes (`caps`);
-//! the page's protocol over the network comes next (roadmap 18).
+//! `serve` plays what the site's player sends over the network (its worklet's protocol
+//! on a WebSocket, see `serve`); `play` plays a local file, `caps` tells what a device
+//! takes, `send` plays a local file through a `serve` (a check).
 #![deny(unsafe_code)] // only `alsa` allows it, for the device's ioctls
 
 #[global_allocator]
 static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
 mod alsa;
+mod client;
+mod device;
 mod out;
+mod serve;
 mod source;
+mod stream;
 
 use alsa::Format;
 use anyhow::{Context, Result, bail};
-use source::{Kind, Source};
+use device::DsdMode;
+use source::Source;
 use std::io::Write;
+use stream::Kind;
 
 const USAGE: &str = "\
 quasar-sink — звук плеера прямо на ЦАП, бит в бит
@@ -30,12 +37,16 @@ quasar-sink — звук плеера прямо на ЦАП, бит в бит
       играет файл: PCM — на его частоте и разрядности, DSD — как есть;
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
+  quasar-sink serve [--listen 0.0.0.0:7700] [--device hw:0,0] [--dsd native|dop|auto]
+                    [--token-file /etc/quasar-sink/token] [--dump <файл>]
+      служба: играет то, что шлёт плеер сайта по сети (WebSocket); ЦАП занимает,
+      только пока играет; --dump — звук в файл вместо ЦАП (проверка)
+  quasar-sink token --new <файл>
+      новый токен спаривания в файл (только владельцу, 0600); печатает его
+  quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
+      проверка: играет файл через работающий serve, как страница
   quasar-sink --version
 ";
-
-/// The device's buffer and its periods.
-const BUFFER_US: u32 = 500_000;
-const PERIOD_US: u32 = 10_000;
 
 fn main() {
     if let Err(e) = run() {
@@ -49,6 +60,15 @@ fn run() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("caps") => caps(args.get(1).map_or("hw:0,0", String::as_str)),
         Some("play") => play(&args[1..]),
+        Some("serve") => serve(&args[1..]),
+        Some("send") => send(&args[1..]),
+        Some("token") => match args.get(1..).unwrap_or_default() {
+            [flag, file] if flag == "--new" => {
+                println!("{}", serve::write_token(file)?);
+                Ok(())
+            }
+            _ => bail!("quasar-sink token --new <файл>"),
+        },
         Some("--version" | "version") => {
             println!("quasar-sink {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -85,13 +105,6 @@ fn caps(spec: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DsdMode {
-    Native,
-    Dop,
-    Auto,
-}
-
 /// Where the sound goes: the device, or a file (`--dump`).
 enum Sink {
     Device(alsa::Pcm, u32),
@@ -118,14 +131,7 @@ fn play(args: &[String]) -> Result<()> {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
         match a.as_str() {
             "--device" => device = value()?.clone(),
-            "--dsd" => {
-                mode = match value()?.as_str() {
-                    "native" => DsdMode::Native,
-                    "dop" => DsdMode::Dop,
-                    "auto" => DsdMode::Auto,
-                    m => bail!("--dsd: native, dop или auto, не «{m}»"),
-                }
-            }
+            "--dsd" => mode = DsdMode::parse(value()?)?,
             "--dump" => dump = Some(value()?.clone()),
             "--format" => {
                 let v = value()?;
@@ -146,7 +152,7 @@ fn play(args: &[String]) -> Result<()> {
     // the first sound: then the decoder knows the stream's kind
     let mut pcm_buf = vec![0f32; 16_384];
     let mut dsd_buf = vec![0u8; 65_536];
-    let first = if file_is_dsd(&file) {
+    let first = if src.is_dsd() {
         src.read_dsd(&mut dsd_buf)?
     } else {
         src.read_pcm(&mut pcm_buf)?
@@ -157,114 +163,41 @@ fn play(args: &[String]) -> Result<()> {
     };
 
     // the device's format and rate
-    let path = if dump.is_none() {
-        Some(alsa::device_path(&device)?)
-    } else {
-        None
+    let out = match (&dump, format) {
+        (_, Some(f)) => device::forced(kind, f),
+        (Some(_), None) => device::assume(kind, mode),
+        (None, None) => device::choose(&alsa::device_path(&device)?, kind, mode)?,
     };
-    let (fmt, rate, dop) = match kind {
-        Kind::Pcm { rate, bits, .. } => {
-            let f = match (format, &path) {
-                (Some(f), _) => f,
-                (None, None) => Format::S32Le,
-                (None, Some(p)) => pick(p, pcm_formats(bits), 2, |_| rate)?.0,
-            };
-            (f, rate, false)
-        }
-        Kind::Dsd { rate } => {
-            let native = [
-                Format::DsdU32Be,
-                Format::DsdU32Le,
-                Format::DsdU16Be,
-                Format::DsdU16Le,
-                Format::DsdU8,
-            ];
-            let dop_formats = [Format::S32Le, Format::S24Le, Format::S24_3Le];
-            let device_rate = |f: Format, dop: bool| {
-                if dop {
-                    rate / 16
-                } else {
-                    rate / 8 / f.bytes() as u32
-                }
-            };
-            match (format, &path) {
-                (Some(f), _) => {
-                    let dop = !f.name().starts_with("DSD");
-                    (f, device_rate(f, dop), dop)
-                }
-                (None, None) => {
-                    let dop = mode == DsdMode::Dop;
-                    let f = if dop { Format::S32Le } else { Format::DsdU32Be };
-                    (f, device_rate(f, dop), dop)
-                }
-                (None, Some(p)) => {
-                    let try_native = mode != DsdMode::Dop;
-                    let try_dop = mode != DsdMode::Native;
-                    let found = try_native
-                        .then(|| pick(p, native.to_vec(), 2, |f| device_rate(f, false)).ok())
-                        .flatten()
-                        .map(|(f, r)| (f, r, false))
-                        .or_else(|| {
-                            try_dop
-                                .then(|| {
-                                    pick(p, dop_formats.to_vec(), 2, |f| device_rate(f, true)).ok()
-                                })
-                                .flatten()
-                                .map(|(f, r)| (f, r, true))
-                        });
-                    found.with_context(|| {
-                        format!(
-                            "{device}: не принимает DSD{} ни native, ни DoP",
-                            rate / 44_100
-                        )
-                    })?
-                }
-            }
-        }
-    };
-
-    let mut sink = match (&dump, &path) {
-        (Some(d), _) => Sink::Dump(std::io::BufWriter::new(
+    let mut sink = match &dump {
+        Some(d) => Sink::Dump(std::io::BufWriter::new(
             std::fs::File::create(d).with_context(|| format!("{d}: не создаётся"))?,
         )),
-        (None, Some(p)) => Sink::Device(alsa::Pcm::open(p, fmt, 2, rate, BUFFER_US, PERIOD_US)?, 0),
-        (None, None) => unreachable!(),
+        None => Sink::Device(device::open(&alsa::device_path(&device)?, out)?, 0),
     };
     let what = match kind {
-        Kind::Pcm {
-            rate,
-            bits,
-            lossless,
-        } => {
-            format!(
-                "{} {rate} Гц, {bits} бит{}",
-                src.format,
-                if lossless {
-                    ""
-                } else {
-                    " (с потерями)"
-                }
-            )
-        }
-        Kind::Dsd { rate } => format!("DSD{} ({rate} Гц)", rate / 44_100),
+        Kind::Pcm { rate, bits } => format!(
+            "{} {rate} Гц, {}",
+            src.format.to_uppercase(),
+            if bits > 0 {
+                format!("{bits} бит")
+            } else {
+                "с потерями".to_string()
+            }
+        ),
+        Kind::Dsd { rate, .. } => format!("DSD{} ({rate} Гц)", rate / 44_100),
     };
     let to = match &sink {
         Sink::Device(p, _) => format!(
-            "{device}: {} {rate} Гц{}, буфер {} кадров, период {}, ALSA {}",
-            fmt.name(),
-            if dop { " DoP" } else { "" },
+            "{device}: {}, буфер {} кадров, период {}, ALSA {}",
+            out.describe(),
             p.buffer,
             p.period,
             p.protocol()
         ),
-        Sink::Dump(_) => format!(
-            "{}: {} {rate} Гц{}",
-            dump.as_deref().unwrap_or(""),
-            fmt.name(),
-            if dop { " DoP" } else { "" }
-        ),
+        Sink::Dump(_) => format!("{}: {}", dump.as_deref().unwrap_or(""), out.describe()),
     };
     qlog::info!("{what} → {to}");
+    let (fmt, dop) = (out.format, out.dop);
 
     let start = std::time::Instant::now();
     let mut bytes = Vec::with_capacity(1 << 18);
@@ -310,7 +243,7 @@ fn play(args: &[String]) -> Result<()> {
     };
     let secs = match kind {
         Kind::Pcm { rate, .. } => frames_in as f64 / f64::from(rate),
-        Kind::Dsd { rate } => frames_in as f64 * 8.0 / f64::from(rate),
+        Kind::Dsd { rate, .. } => frames_in as f64 * 8.0 / f64::from(rate),
     };
     qlog::info!(
         "конец: {secs:.2} с звука за {:.2} с{}",
@@ -324,39 +257,58 @@ fn play(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn file_is_dsd(file: &str) -> bool {
-    let ext = file.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    ext == "dsf" || ext == "dff"
-}
+/// The default token file of the service.
+const TOKEN_FILE: &str = "/etc/quasar-sink/token";
 
-/// PCM formats for a source of `bits`, best first: never narrower than the source.
-fn pcm_formats(bits: u32) -> Vec<Format> {
-    let mut v = vec![Format::S32Le];
-    if bits <= 24 {
-        v.extend([Format::S24Le, Format::S24_3Le]);
-    }
-    if bits <= 16 {
-        v.push(Format::S16Le);
-    }
-    v
-}
-
-/// The first of `formats` the device takes at its rate (`rate(format)`).
-fn pick(
-    path: &str,
-    formats: Vec<Format>,
-    channels: u32,
-    rate: impl Fn(Format) -> u32,
-) -> Result<(Format, u32)> {
-    for f in &formats {
-        let r = rate(*f);
-        if alsa::takes(path, *f, channels, r)? {
-            return Ok((*f, r));
+fn serve(args: &[String]) -> Result<()> {
+    let mut o = serve::Options {
+        listen: format!("0.0.0.0:{}", serve::PORT),
+        device: "hw:0,0".into(),
+        mode: DsdMode::Auto,
+        token: String::new(),
+        dump: None,
+    };
+    let mut token_file = TOKEN_FILE.to_string();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
+        match a.as_str() {
+            "--listen" => o.listen = value()?.clone(),
+            "--device" => o.device = value()?.clone(),
+            "--dsd" => o.mode = DsdMode::parse(value()?)?,
+            "--token-file" => token_file = value()?.clone(),
+            "--dump" => o.dump = Some(value()?.clone()),
+            f => bail!("лишний аргумент: {f}"),
         }
     }
-    let names: Vec<&str> = formats.iter().map(|f| f.name()).collect();
-    bail!(
-        "{path}: не принимает ни один из {} на нужной частоте (без пересчёта не играем)",
-        names.join(", ")
-    )
+    o.token = serve::read_token(&token_file)?;
+    serve::serve(o)
+}
+
+fn send(args: &[String]) -> Result<()> {
+    let mut url = None;
+    let mut file = None;
+    let mut token_file = TOKEN_FILE.to_string();
+    let mut pause = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
+        match a.as_str() {
+            "--token-file" => token_file = value()?.clone(),
+            "--pause" => {
+                let v = value()?;
+                let (at, len) = v.split_once(',').context("--pause <с>,<с>")?;
+                pause = Some((at.parse()?, len.parse()?));
+            }
+            u if url.is_none() && u.starts_with("ws://") => url = Some(u.to_string()),
+            f if file.is_none() && !f.starts_with("--") => file = Some(f.to_string()),
+            f => bail!("лишний аргумент: {f}"),
+        }
+    }
+    client::send(&client::Options {
+        url: url.context("нужен адрес ws://<хост>:<порт>")?,
+        file: file.context("нужен файл")?,
+        token: serve::read_token(&token_file)?,
+        pause,
+    })
 }

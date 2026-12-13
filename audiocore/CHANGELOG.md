@@ -6,6 +6,17 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.15.0
+
+- The streams fed as they download (FLAC, WAV, DSD, Ogg, AAC, VGM) behind one public trait,
+  `push::Push`, for a native output as for the worklet: `quasar-sink` answers the page with
+  the very numbers the worklet does. New in it: `bits`, the source's integer sample width
+  (FLAC, PCM WAV; 0 for lossy and floating point). `VERSION`, the engine's version. The
+  WebAssembly module is the same functions (no change for the site).
+- `DsdPush::raw_starting_at` takes `skip` in frames, as `starting_at` and the worklet's
+  `open` do (it was bytes of a channel): a seek opens a stream as it is with the page's
+  numbers unchanged. Checked as before (`as_it_is_bit_for_bit`).
+
 ## 0.14.0
 
 - DSD as it is (`dsd::DsdPush::raw`, `raw_starting_at`, `read_raw`), for an output that

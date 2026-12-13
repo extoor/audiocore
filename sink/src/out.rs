@@ -20,7 +20,8 @@ fn int(x: f32, bits: u32) -> i32 {
     v.clamp(-full, full - 1.0) as i32
 }
 
-/// Interleaved stereo float samples to the device's PCM format; `bits`: the source's.
+/// Interleaved stereo float samples to the device's PCM format; `bits`: the source's
+/// (0: lossy or floating point).
 pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
     let width = match format {
         Format::S16Le => 16,
@@ -28,8 +29,9 @@ pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
         _ => 32,
     };
     // the source's bits, left-aligned in the device's (a wider source is cut: the format
-    // is picked so that it never is)
-    let keep = bits.min(width);
+    // is picked so that it never is); a lossy or floating-point source (0): all the
+    // device takes
+    let keep = if bits == 0 { width } else { bits.min(width) };
     for &x in src {
         let v = int(x, keep) << (width - keep);
         match format {

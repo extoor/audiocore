@@ -402,6 +402,12 @@
          Входы ЦАПа: I2S от Pi, USB (отдельный приёмник для другого компьютера, к Pi не подключён) и
          оптика; native DSD (до DSD768/1024) — только по USB. На Pi native DSD не планируем: DoP до
          DSD512; native DSD — для USB-ЦАПа на компьютере (транспорт 1, macOS/Linux).
+         Требование владельца (13.12.2026): на компьютере с USB-ЦАП — native DSD. Linux: snd-usb-audio
+         даёт `DSD_U32_BE/LE` многим ЦАПам (XMOS, Amanero) — режим «native, потом DoP» уже это
+         покрывает, проверить на настоящем USB-ЦАПе (`/proc/asound/cardN/stream0`, DSD64–DSD512);
+         macOS — CoreAudio native DSD не умеет, только DoP (свой драйвер USB Audio в обход CoreAudio —
+         исследовать отдельно, тяжело); Windows — native только через ASIO драйвера ЦАПа (SDK
+         Steinberg — проверить лицензию), WASAPI — DoP. Какие ОС важны — спрошено у владельца.
        - Рассмотрено и отброшено: RAVENNA/AES67 (UDP-мультикаст и PTP браузеру недоступны),
          Diretta (закрытый протокол, SDK только для личного использования), WebRTC DataChannel со
          страницы на Pi (сигнализация через siteapp и NAT; расширение проще); DLNA/UPnP — может

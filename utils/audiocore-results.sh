@@ -167,16 +167,19 @@ if [[ -x $ZXTUNE ]]; then
   log "VGM, TFC, SAA: рендеры против эталона"
   # the reference's VGM samples are of the YM2612: OPL2 and OPL3 pieces made here
   python3 utils/audiocore-vgm.py $m
-  for file in $m/opl2.vgm $m/opl3.vgm $(find $TM/zxtune-samples/YM2203/tfc $TM/zxtune-samples/SAA1099 -type f 2>/dev/null | sort); do
+  # and real OPL3 files where there are some (build/test-media/vgm-opl/)
+  for file in $m/opl2.vgm $m/opl3.vgm $(ls $TM/vgm-opl/*.vg[mz] 2>/dev/null) $(find $TM/zxtune-samples/YM2203/tfc $TM/zxtune-samples/SAA1099 -type f 2>/dev/null | sort); do
     b=$(basename "$file")
     timeout 600 nice $ZXTUNE --quiet --wav filename=$out/render/$b.ref.wav "$file" > /dev/null 2>&1
     printf '%s\t' "$b"; timeout 600 nice $X/render "$file" $out/render/$b.ours.wav $out/render/$b.ref.wav 2>&1 | tail -1
   done > $out/logs/chips-render.log
  fi
-  # tracker modules of the library (and its XM): renders against the reference's
-  if part modules && [[ -d $MOD_DIR ]]; then
-    log "модули: рендеры против эталона ($MOD_DIR)"
-    find "$MOD_DIR" -type f | grep -iE '\.(mod|xm|s3m|it)$' | sort > $out/render/modules.txt
+  # tracker modules of the library, and of build/test-media/modarchive/ (S3M, IT, XM the
+  # library lacks): renders against the reference's
+  if part modules && [[ -d $MOD_DIR || -d $TM/modarchive ]]; then
+    log "модули: рендеры против эталона ($MOD_DIR, $TM/modarchive)"
+    { [[ -d $MOD_DIR ]] && find "$MOD_DIR" -type f; [[ -d $TM/modarchive ]] && find $TM/modarchive -type f; } \
+      | grep -iE '\.(mod|xm|s3m|it)$' | sort > $out/render/modules.txt
     # the file as an argument ($3), not in the script: names have quotes and spaces
     xargs -a $out/render/modules.txt -d '\n' -P $jobs -I{} sh -c '
       b=$(basename "$3" | tr " \t" __); o=$2/$(printf %s "$3" | md5sum | cut -c1-12)   # zxtune parses quotes in its options
@@ -232,9 +235,13 @@ body += track(notes(2, 48, chords, 70)) + track(notes(9, 0, drums, 100))
 open(sys.argv[1], "wb").write(body)
 EOF
   # reverb and chorus off on both sides (rustysynth has its own: compare the synthesis)
-  nice fluidsynth -ni -q -R 0 -C 0 -g 1.0 -r 44100 -F $out/render/test.mid.ref.wav "$SF2" $m/test.mid > /dev/null 2>&1
-  { printf 'test.mid\t'; AUDIOCORE_SF2=$SF2 nice $X/render $m/test.mid $out/render/test.mid.ours.wav \
-      $out/render/test.mid.ref.wav 2>&1 | tail -1; } > $out/logs/midi.log
+  # and real pieces where there are some (build/test-media/midi/)
+  for mid in $m/test.mid $(ls $TM/midi/*.mid 2>/dev/null); do
+    b=$(basename "$mid")
+    nice fluidsynth -ni -q -R 0 -C 0 -g 1.0 -r 44100 -F $out/render/$b.ref.wav "$SF2" "$mid" > /dev/null 2>&1
+    printf '%s\t' "$b"; AUDIOCORE_SF2=$SF2 nice $X/render "$mid" $out/render/$b.ours.wav $out/render/$b.ref.wav 2>&1 | tail -1
+    rm -f $out/render/$b.ours.wav $out/render/$b.ref.wav
+  done > $out/logs/midi.log
 else
   log "нет fluidsynth или $SF2: MIDI пропущен"
 fi
@@ -351,6 +358,14 @@ if rs:
           f" within 2% in {within}; the loudness follows it at a median of {st.median(env):.3f} (from {min(env):.3f}),"
           f" over 200 ms {st.median(env2):.3f} (from {min(env2):.3f}),"
           f" waveforms {st.median(wave):.3f}; speed {rng([r['speed'] for r in rs], '{:.0f}')}× (native).")
+    by = {}
+    for r in rs:
+        by.setdefault(r["name"].rsplit(".", 1)[-1].upper(), []).append(r)
+    print("\n| Format | Modules | Length to 0.05 s | Follows (20 ms), median | Follows (200 ms), median | Waveform, median |")
+    print("|---|---|---|---|---|---|")
+    for ext, v in sorted(by.items()):
+        md = lambda k: st.median([r[k] for r in v if r[k] is not None]) if any(r[k] is not None for r in v) else float("nan")
+        print(f"| {ext} | {len(v)} | {sum(abs(r['lo'] - r['lr']) <= 0.05 for r in v)} | {md('env'):.3f} | {md('env2'):.3f} | {md('wave'):.3f} |")
     worst = sorted(rs, key=lambda r: r["env"] if r["env"] is not None else -1)[:10]
     print("\nThe ten that follow it worst: " + "; ".join(f"{r['name']} {r['env'] if r['env'] is None else round(r['env'], 3)}" for r in worst) + ".")
 EOF

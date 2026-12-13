@@ -77,5 +77,23 @@
  },
  "hint": {
   "message": "В плеере: настройки (O) → Выход — эти устройства, на разрешённых сайтах."
+ },
+ "find": {
+  "message": "Найти в сети"
+ },
+ "finding": {
+  "message": "ищу quasar-sink.local …"
+ },
+ "foundNone": {
+  "message": "никто не ответил: введите адрес"
+ },
+ "foundKnown": {
+  "message": "только уже добавленные устройства"
+ },
+ "use": {
+  "message": "Взять"
+ },
+ "pasteToken": {
+  "message": "теперь его токен (cat /etc/quasar-sink/token на нём)"
  }
 }

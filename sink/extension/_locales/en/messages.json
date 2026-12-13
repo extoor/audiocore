@@ -77,5 +77,23 @@
  },
  "hint": {
   "message": "The player's Options (O) → Output lists these devices on the allowed sites."
+ },
+ "find": {
+  "message": "Find in the network"
+ },
+ "finding": {
+  "message": "looking for quasar-sink.local …"
+ },
+ "foundNone": {
+  "message": "none answered: type its address"
+ },
+ "foundKnown": {
+  "message": "only devices already here"
+ },
+ "use": {
+  "message": "Use"
+ },
+ "pasteToken": {
+  "message": "now its token (cat /etc/quasar-sink/token on it)"
  }
 }

@@ -12,6 +12,7 @@
 use crate::net::{self, Iface};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PORT: u16 = 5353;
@@ -25,6 +26,12 @@ const TTL_OTHER: u32 = 4500;
 const MAX_ANSWERS: u32 = 20;
 /// New interfaces and addresses are looked for this often (DHCP, SLAAC).
 const REFRESH: Duration = Duration::from_secs(30);
+/// The name every device also claims, if no other has it: `quasar-sink.local`, else
+/// `quasar-sink-2.local` … (the extension tries these, finding a device with no address
+/// typed in). Claimed as RFC 6762 §8 says: three probes 250 ms apart, then announced.
+const ALIAS: &str = "quasar-sink";
+const ALIAS_MAX: u32 = 9;
+const PROBE_GAP: Duration = Duration::from_millis(250);
 
 const A: u16 = 1;
 const PTR: u16 = 12;
@@ -34,6 +41,16 @@ const SRV: u16 = 33;
 const ANY: u16 = 255;
 const IN: u16 = 1;
 const FLUSH: u16 = 0x8000;
+
+/// The common name, shared by the two families' responders: the IPv4 one claims it (every
+/// home network has IPv4), both answer for it, either sees a conflict.
+#[derive(Default)]
+struct Alias {
+    /// The name claimed (`quasar-sink-2.local`), once probed.
+    claimed: Option<String>,
+    /// Another host answered for it: the IPv4 responder probes the next.
+    conflict: bool,
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -69,14 +86,16 @@ pub fn valid_label(s: &str) -> bool {
 /// Answers on IPv4 and IPv6, each in a thread of its own; a family the machine lacks is
 /// left out (told in the log).
 pub fn start(cfg: &Config) {
+    let alias = Arc::new(Mutex::new(Alias::default()));
     for v6 in [false, true] {
         let cfg = cfg.clone();
+        let alias = alias.clone();
         let family = if v6 { "IPv6" } else { "IPv4" };
         match bind(v6) {
             Ok(sock) => {
                 let spawned = std::thread::Builder::new()
                     .name(format!("mdns-{family}"))
-                    .spawn(move || Responder::new(cfg, sock, v6).run());
+                    .spawn(move || Responder::new(cfg, sock, v6, alias).run());
                 if let Err(e) = spawned {
                     qlog::warn!("mDNS {family}: поток не запускается: {e}");
                 }
@@ -108,7 +127,7 @@ fn bind(v6: bool) -> std::io::Result<UdpSocket> {
         SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into()
     };
     s.bind(&at.into())?;
-    s.set_read_timeout(Some(Duration::from_secs(1)))?;
+    s.set_read_timeout(Some(PROBE_GAP))?;
     Ok(s.into())
 }
 
@@ -125,6 +144,10 @@ struct Responder {
     /// Answers sent in the current second.
     sent: u32,
     second: Instant,
+    alias: Arc<Mutex<Alias>>,
+    /// IPv4: the common name being claimed — its number (1: `quasar-sink`), the probes
+    /// sent and when the next is due; None when claimed, given up or not ours to claim.
+    probe: Option<(u32, u8, Instant)>,
 }
 
 /// A record to answer with.
@@ -133,14 +156,26 @@ enum Rec {
     Ptr(String, String, u32),
     Srv,
     Txt,
-    A(Ipv4Addr),
-    Aaaa(Ipv6Addr),
+    /// An address of a name of ours (the device's, or the common one).
+    A(String, Ipv4Addr),
+    Aaaa(String, Ipv6Addr),
+}
+
+/// The common name number `n`.
+fn alias_name(n: u32) -> String {
+    if n <= 1 {
+        format!("{ALIAS}.local")
+    } else {
+        format!("{ALIAS}-{n}.local")
+    }
 }
 
 impl Responder {
-    fn new(cfg: Config, sock: UdpSocket, v6: bool) -> Self {
+    fn new(cfg: Config, sock: UdpSocket, v6: bool, alias: Arc<Mutex<Alias>>) -> Self {
         let host = format!("{}.local", cfg.label);
         let instance = format!("{}.{SERVICE}", cfg.label);
+        // a device named so already needs no other name
+        let ours = !v6 && !cfg.label.starts_with(ALIAS);
         Self {
             cfg,
             sock,
@@ -152,7 +187,90 @@ impl Responder {
             refreshed: Instant::now(),
             sent: 0,
             second: Instant::now(),
+            alias,
+            probe: ours.then(|| (1, 0, Instant::now())),
         }
+    }
+
+    fn claimed(&self) -> Option<String> {
+        self.alias.lock().ok().and_then(|a| a.claimed.clone())
+    }
+
+    /// IPv4: the common name's claim, step by step (called often, a probe when due).
+    fn claim(&mut self) {
+        if self.v6 {
+            return;
+        }
+        // another host has the name now: let it go, the next one
+        let conflict = self
+            .alias
+            .lock()
+            .map(|mut a| std::mem::take(&mut a.conflict))
+            .unwrap_or(false);
+        if conflict {
+            let n = self.claimed().map_or(1, |c| {
+                (1..=ALIAS_MAX).find(|&n| alias_name(n) == c).unwrap_or(1)
+            });
+            if let Ok(mut a) = self.alias.lock() {
+                a.claimed = None;
+            }
+            let (n, _, _) = self.probe.unwrap_or((n, 0, Instant::now()));
+            self.next_alias(n);
+        }
+        let Some((n, sent, due)) = self.probe else {
+            return;
+        };
+        // no link yet (Wi-Fi at boot): nobody to ask
+        if self.ifaces.is_empty() || Instant::now() < due {
+            return;
+        }
+        if sent < 3 {
+            let name = alias_name(n);
+            let mut m = Vec::with_capacity(256);
+            m.extend([0, 0, 0, 0, 0, 1, 0, 0]);
+            let recs = self.host_records(true, true, &name);
+            m.extend((recs.len() as u16).to_be_bytes());
+            m.extend([0, 0]);
+            m.extend(self::name(&name));
+            m.extend(ANY.to_be_bytes());
+            m.extend((IN | FLUSH).to_be_bytes()); // QU: answers to us directly
+            for r in &recs {
+                self.record(&mut m, r, true);
+            }
+            for i in self.ifaces.clone() {
+                self.multicast(&m, &i);
+            }
+            self.probe = Some((n, sent + 1, Instant::now() + PROBE_GAP));
+            return;
+        }
+        // three probes and no answer: ours
+        let name = alias_name(n);
+        qlog::info!("mDNS: общее имя {name}");
+        if let Ok(mut a) = self.alias.lock() {
+            a.claimed = Some(name);
+        }
+        self.probe = None;
+        self.announce();
+    }
+
+    /// The common name `n` is another's: probe the next one (or give up past the last).
+    fn next_alias(&mut self, n: u32) {
+        if n >= ALIAS_MAX {
+            qlog::warn!("mDNS: общие имена {ALIAS}…{ALIAS}-{ALIAS_MAX} заняты, остаётся своё");
+            self.probe = None;
+        } else {
+            qlog::info!(
+                "mDNS: {} занято, пробую {}",
+                alias_name(n),
+                alias_name(n + 1)
+            );
+            self.probe = Some((n + 1, 0, Instant::now() + PROBE_GAP));
+        }
+    }
+
+    /// Whether `ip` is one of this machine's addresses.
+    fn mine(ip: IpAddr) -> bool {
+        net::interfaces().iter().any(|i| i.addr == ip)
     }
 
     fn run(mut self) {
@@ -184,6 +302,7 @@ impl Responder {
                 announced += 1;
                 self.announce();
             }
+            self.claim();
             if self.refreshed.elapsed() >= REFRESH {
                 let before = self.addresses();
                 self.refresh();
@@ -232,20 +351,23 @@ impl Responder {
             Rec::Srv,
             Rec::Txt,
         ];
-        recs.extend(self.host_records(true, true));
+        recs.extend(self.host_records(true, true, &self.host));
+        if let Some(alias) = self.claimed() {
+            recs.extend(self.host_records(true, true, &alias));
+        }
         let msg = self.message(0, &[], &recs, &[], true);
         for i in self.ifaces.clone() {
             self.multicast(&msg, &i);
         }
     }
 
-    fn host_records(&self, a: bool, aaaa: bool) -> Vec<Rec> {
+    fn host_records(&self, a: bool, aaaa: bool, owner: &str) -> Vec<Rec> {
         // the addresses of both families, whichever answers (a v6 query may want A too)
         net::interfaces()
             .into_iter()
             .filter_map(|i| match i.addr {
-                IpAddr::V4(x) if a => Some(Rec::A(x)),
-                IpAddr::V6(x) if aaaa => Some(Rec::Aaaa(x)),
+                IpAddr::V4(x) if a => Some(Rec::A(owner.to_string(), x)),
+                IpAddr::V6(x) if aaaa => Some(Rec::Aaaa(owner.to_string(), x)),
                 _ => None,
             })
             .collect()
@@ -282,8 +404,52 @@ impl Responder {
             return;
         };
         let Some(q) = Query::parse(p) else { return };
+        // the common name: another host's address for it — in an answer (it has the
+        // name), or in a probe of the name we probe that wins the tie (RFC 6762 §8.2)
+        let probing = self.probe.filter(|p| p.1 > 0).map(|p| alias_name(p.0));
+        let claimed = self.claimed();
+        let others = |recs: &[(String, u16, Vec<u8>)], n: &str| -> Option<Vec<u8>> {
+            recs.iter()
+                .filter(|(o, k, _)| o.eq_ignore_ascii_case(n) && matches!(*k, A | AAAA))
+                .filter(|(_, _, d)| !addr_of(d).is_some_and(Self::mine))
+                .map(|(_, _, d)| d.clone())
+                .max()
+        };
         if q.response {
+            for n in claimed.iter().chain(probing.iter()) {
+                if others(&q.records, n).is_some() {
+                    if let Ok(mut a) = self.alias.lock() {
+                        a.conflict = true;
+                    }
+                    // while probing, the next number at once
+                    if probing.as_deref() == Some(n.as_str())
+                        && let Some((k, _, _)) = self.probe
+                    {
+                        if let Ok(mut a) = self.alias.lock() {
+                            a.conflict = false;
+                        }
+                        self.next_alias(k);
+                    }
+                }
+            }
             return;
+        }
+        if let (Some(n), Some((k, _, _))) = (&probing, self.probe)
+            && let Some(theirs) = others(&q.authority, n)
+        {
+            let ours = self
+                .host_records(true, false, n)
+                .iter()
+                .filter_map(|r| match r {
+                    Rec::A(_, a) => Some(a.octets().to_vec()),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or_default();
+            // the greater data wins; the loser waits a second and probes again
+            if theirs > ours {
+                self.probe = Some((k, 0, Instant::now() + Duration::from_secs(1)));
+            }
         }
         let mut answers = Vec::new();
         let mut extra = Vec::new();
@@ -292,13 +458,21 @@ impl Responder {
             let before = answers.len();
             let is = |n: &str| name.eq_ignore_ascii_case(n);
             if is(&self.host) {
-                answers.extend(
-                    self.host_records(matches!(*kind, A | ANY), matches!(*kind, AAAA | ANY)),
-                );
+                answers.extend(self.host_records(
+                    matches!(*kind, A | ANY),
+                    matches!(*kind, AAAA | ANY),
+                    &self.host,
+                ));
+            } else if let Some(alias) = claimed.as_deref().filter(|a| is(a)) {
+                answers.extend(self.host_records(
+                    matches!(*kind, A | ANY),
+                    matches!(*kind, AAAA | ANY),
+                    alias,
+                ));
             } else if is(SERVICE) && matches!(*kind, PTR | ANY) {
                 answers.push(Rec::Ptr(SERVICE.into(), self.instance.clone(), TTL_OTHER));
                 extra.extend([Rec::Srv, Rec::Txt]);
-                extra.extend(self.host_records(true, true));
+                extra.extend(self.host_records(true, true, &self.host));
             } else if is(SERVICES) && matches!(*kind, PTR | ANY) {
                 answers.push(Rec::Ptr(SERVICES.into(), SERVICE.into(), TTL_OTHER));
             } else if is(&self.instance) {
@@ -308,7 +482,7 @@ impl Responder {
                 if matches!(*kind, TXT | ANY) {
                     answers.push(Rec::Txt);
                 }
-                extra.extend(self.host_records(true, true));
+                extra.extend(self.host_records(true, true, &self.host));
             }
             unicast |= *qu && answers.len() > before;
         }
@@ -389,20 +563,8 @@ impl Responder {
                 }
                 (&self.instance, TXT, IN | flush, ttl(TTL_OTHER), d)
             }
-            Rec::A(a) => (
-                &self.host,
-                A,
-                IN | flush,
-                ttl(TTL_HOST),
-                a.octets().to_vec(),
-            ),
-            Rec::Aaaa(a) => (
-                &self.host,
-                AAAA,
-                IN | flush,
-                ttl(TTL_HOST),
-                a.octets().to_vec(),
-            ),
+            Rec::A(owner, a) => (owner, A, IN | flush, ttl(TTL_HOST), a.octets().to_vec()),
+            Rec::Aaaa(owner, a) => (owner, AAAA, IN | flush, ttl(TTL_HOST), a.octets().to_vec()),
         };
         m.extend(self::name(name));
         m.extend(kind.to_be_bytes());
@@ -452,6 +614,21 @@ struct Query {
     questions: Vec<(String, u16, bool)>,
     /// The question count (2 bytes) and the questions uncompressed, for a legacy answer.
     raw_questions: Vec<u8>,
+    /// Records of the answer and additional sections: owner, type, data.
+    records: Vec<(String, u16, Vec<u8>)>,
+    /// Records of the authority section (a probe's proposed records).
+    authority: Vec<(String, u16, Vec<u8>)>,
+}
+
+/// An address from the data of an A or AAAA record.
+fn addr_of(d: &[u8]) -> Option<IpAddr> {
+    match d.len() {
+        4 => Some(IpAddr::V4(Ipv4Addr::new(d[0], d[1], d[2], d[3]))),
+        16 => <[u8; 16]>::try_from(d)
+            .ok()
+            .map(|b| IpAddr::V6(Ipv6Addr::from(b))),
+        _ => None,
+    }
 }
 
 impl Query {
@@ -476,11 +653,37 @@ impl Query {
                 questions.push((n, kind, class & FLUSH != 0));
             }
         }
+        // the records, bounded: answers, authority, additional
+        let sections = [word(6)?, word(8)?, word(10)?].map(|n| n.min(64));
+        let mut records = Vec::new();
+        let mut authority = Vec::new();
+        for (k, n) in sections.into_iter().enumerate() {
+            for _ in 0..n {
+                let Some((owner, next)) = read_name(p, at) else {
+                    break;
+                };
+                let (Some(kind), Some(len)) = (word(next), word(next + 8)) else {
+                    break;
+                };
+                let Some(data) = p.get(next + 10..next + 10 + len as usize) else {
+                    break;
+                };
+                at = next + 10 + len as usize;
+                let r = (owner, kind, data.to_vec());
+                if k == 1 {
+                    authority.push(r)
+                } else {
+                    records.push(r)
+                }
+            }
+        }
         Some(Self {
             id,
             response: flags & 0x8000 != 0 || flags & 0x7800 != 0,
             questions,
             raw_questions: raw,
+            records,
+            authority,
         })
     }
 }

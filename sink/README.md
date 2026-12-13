@@ -65,6 +65,13 @@ sections work the same; the engine decodes here, natively.
   `ws://quasar-<host>.local:7700` with no address typed in. No avahi needed, and avahi may
   run beside it: the name is not the machine's. Only queries from a link the machine is on
   are answered, at most 20 a second.
+- A common name too: `quasar-sink.local`, if no other device has it (three probes, as RFC
+  6762 §8 says; taken — `quasar-sink-2.local` and on to `-9`; two starting at once settle it
+  by their addresses; another device answering for it later — the next one). A browser
+  can't browse DNS-SD, but it resolves these: the extension's "Find in the network" tries
+  them. `{ "t": "who" }` instead of `hello` (no token) answers the device's own name and
+  version and closes: the extension keeps that name, the common one may pass to another
+  device after a restart.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
@@ -83,8 +90,9 @@ Edge 116+; for the owner for now: not in a store, loaded unpacked — `chrome://
 developer mode, "Load unpacked", this folder). A page on HTTPS may not open `ws://` into
 the local network (mixed content); the extension's own frame may.
 
-- Its window (the toolbar button): the devices — a name (what the player shows: `‹ Pi ›`),
-  the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
+- Its window (the toolbar button): the devices — "Find in the network" (the common names
+  above; with no device yet at once: a device found fills in its own address), a name (what
+  the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
   /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
   mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
   browser's permission for it and registers the content script there (HTTPS sites, and

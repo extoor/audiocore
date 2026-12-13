@@ -87,6 +87,9 @@ enum Cmd {
     Hello {
         token: String,
     },
+    /// Before `hello`, instead of it: the device's name and version, and the connection
+    /// closed (how the extension finds a device by the common name and keeps its own)
+    Who,
     Open {
         id: u32,
         #[serde(default)]
@@ -190,6 +193,12 @@ pub fn serve(o: Options) -> Result<()> {
             std::process::exit(1);
         })?;
     let token: Arc<str> = o.token.into();
+    // what `who` answers: the device's own mDNS name, or the machine's
+    let me: Arc<str> = o
+        .mdns
+        .clone()
+        .unwrap_or_else(|| crate::net::hostname().to_ascii_lowercase())
+        .into();
     let unknown = Arc::new(AtomicUsize::new(0));
     let mut n = 0u64;
     for conn in listener.incoming() {
@@ -201,14 +210,14 @@ pub fn serve(o: Options) -> Result<()> {
         n += 1;
         // counted until past its hello (or the thread never starts)
         let pending = Unknown(unknown.clone());
-        let (tx, token) = (tx.clone(), token.clone());
+        let (tx, token, me) = (tx.clone(), token.clone(), me.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
             .spawn(move || {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
-                match connection(conn, n, &tx, &token, pending) {
+                match connection(conn, n, &tx, &token, &me, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -280,6 +289,7 @@ fn connection(
     n: u64,
     tx: &SyncSender<Event>,
     token: &str,
+    me: &str,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -306,6 +316,14 @@ fn connection(
     };
     match hello {
         Some(Cmd::Hello { token: t }) if same(t.as_bytes(), token.as_bytes()) => {}
+        Some(Cmd::Who) => {
+            let _ = ws.send(Message::text(
+                json!({ "t": "who", "name": me, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+            ));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(());
+        }
         _ => {
             let _ = ws.send(Message::text(json!({ "t": "denied" }).to_string()));
             let _ = ws.close(None);
@@ -805,7 +823,7 @@ impl Player {
             }
             Cmd::Resume => self.paused = false,
             Cmd::Gapless { on } => self.gapless = on,
-            Cmd::Hello { .. } | Cmd::Other => {}
+            Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
 

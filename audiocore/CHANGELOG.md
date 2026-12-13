@@ -14,6 +14,14 @@ file starts with it and that a change to the crate raises it.
   blocks (each about its own mean: a chip's DC wanders with its volume), the waveforms'
   correlation at the best lag, the speed. `utils/audiocore-results.sh` runs it with every
   other comparison for RESULTS.md.
+- PT3: the length of a Vortex Tracker TurboSound module (one module, byte 98) is its
+  longer chip's: `WeBberTS.pt3` played its first chip's 66.12 s, the reference 75.86 (the
+  second chip's). `02TS`/`03TS` files keep the first chip's, as the reference plays them
+  (checked on the library's 940 TurboSound modules: the 36 whose chips differ in length,
+  4 of Vortex's form, all now as the reference).
+- VGM: OPL and OPL2 at twice ymfm's output scale (their output is shifted down a bit more
+  than the OPL3's): an OPL2 piece played at half the reference render's level, now 0.99;
+  the chip's samples are still ymfm's bit for bit (`matches_ymfm_bit_for_bit` scales back).
 
 ## 0.13.0
 

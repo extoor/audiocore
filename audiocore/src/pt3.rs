@@ -959,20 +959,29 @@ impl Pt3 {
         (text(30..62), text(66..98))
     }
 
-    /// Frames of one pass of the song (the first chip's: the others follow it).
+    /// Frames of one pass of the song: the first chip's (the others follow it), but in
+    /// Vortex Tracker's own TurboSound (one module, byte 98) the longer of its two chips'
+    /// — checked against the reference on the library's 940 TurboSound modules: of
+    /// `02TS`/`03TS` it plays the first chip's length (32 files with a longer second),
+    /// of Vortex's the longer one (4: `WeBberTS.pt3`, 66.12 s by the first chip, is 75.86).
     pub fn frames(&self) -> u64 {
-        let Some(first) = self.songs.first() else {
-            return 0;
-        };
-        let mut s = first.clone();
-        s.restart();
-        let mut n = 0u64;
-        while !s.looped && n < MAX_FRAMES {
-            s.tick();
-            n += 1;
-        }
-        // the frame that came round is the next pass's first
-        n.saturating_sub(1)
+        self.songs
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i == 0 || s.ts != NO_TS)
+            .map(|(_, song)| {
+                let mut s = song.clone();
+                s.restart();
+                let mut n = 0u64;
+                while !s.looped && n < MAX_FRAMES {
+                    s.tick();
+                    n += 1;
+                }
+                // the frame that came round is the next pass's first
+                n.saturating_sub(1)
+            })
+            .max()
+            .unwrap_or(0)
     }
 }
 

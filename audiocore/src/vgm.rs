@@ -140,14 +140,26 @@ enum Chip {
 }
 
 impl Chip {
+    /// The chip's sample, at the output's level: OPL and OPL2 twice ymfm's (their
+    /// output there is shifted down a bit more than the OPL3's; the reference render
+    /// of an OPL2 piece is twice as loud, the OPL3's level the same).
     fn generate(&mut self) -> (i32, i32) {
         match self {
             Self::Opl3(c) => c.generate_wide(),
-            Self::Opl2(c) => c.generate_wide(),
-            Self::Opl(c) => c.generate_wide(),
+            Self::Opl2(c) => {
+                let (l, r) = c.generate_wide();
+                (l * OPL2_LEVEL, r * OPL2_LEVEL)
+            }
+            Self::Opl(c) => {
+                let (l, r) = c.generate_wide();
+                (l * OPL2_LEVEL, r * OPL2_LEVEL)
+            }
         }
     }
 }
+
+/// OPL's and OPL2's samples at the output, times ymfm's (`Chip::generate`).
+const OPL2_LEVEL: i32 = 2;
 
 /// The chip a command writes to, by its byte: which of `Chips`, its port.
 fn target(cmd: u8) -> Option<(usize, u8)> {
@@ -637,9 +649,16 @@ mod tests {
             // the reference may run on past the piece's length
             let n = (out.len() / 2).min(want.len() / 4);
             assert!(want.len() / 4 - n < 100, "{vgm}: {n} samples played");
+            // an OPL or OPL2 file plays at twice the chip's level (`Chip::generate`)
+            let file = std::fs::read(vgm).unwrap();
+            let level = if header(&file).is_some_and(|h| h.ymf262 > 0) {
+                1.0
+            } else {
+                OPL2_LEVEL as f32
+            };
             for (i, w) in want.as_chunks::<4>().0[..n].iter().enumerate() {
                 // the chip's own samples: the output's scale undone, clamped as ymfm does
-                let chip = |v: f32| ((v / GAIN).round() as i32).clamp(-32768, 32767);
+                let chip = |v: f32| ((v / GAIN / level).round() as i32).clamp(-32768, 32767);
                 let l = i32::from(i16::from_le_bytes([w[0], w[1]]));
                 let r = i32::from(i16::from_le_bytes([w[2], w[3]]));
                 assert_eq!(

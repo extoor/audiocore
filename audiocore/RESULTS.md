@@ -26,7 +26,7 @@ older sections are each format's own checks, kept for their detail.
 | FLAC (16, 24 bits at 96 kHz, 5.1) | FFmpeg | bit for bit | to the sample, bit for bit (9 of 9) | 108–449× (native) | 0.13.1, 13.12.2026 |
 | WAV (8–32 bits, float, mono, 5.1) | FFmpeg | bit for bit | bit for bit (15 of 15) | 1643–4113× (native) | 0.13.1, 13.12.2026 |
 | MP3 (MPEG-1 CBR and VBR, MPEG-2, 2.5) | FFmpeg; `nanomp3::decode_all` | 119.8–121.0 dB, the same length; bit for bit with `decode_all` | by the bitrate, the samples bit for bit (12 of 12) | 608–3493× (native) | 0.13.1, 13.12.2026 |
-| VGM (OPL, OPL2, OPL3) | C++ ymfm; reference renders | ymfm bit for bit; renders of an OPL2 and an OPL3 piece: the length exact, the loudness follows at 0.965–0.969 (200 ms: 0.99), waves 0.62–0.83; OPL2 at half the reference's level; 3 OPL3 files from elsewhere: the length exact, the level 1.00, follows at 0.993–1.000 | from the start, silent | 46–74× (native) | 0.13.1, 13.12.2026 |
+| VGM (OPL, OPL2, OPL3) | C++ ymfm; reference renders | ymfm bit for bit; renders of an OPL2 and an OPL3 piece: the length exact, the loudness follows at 0.965–0.969 (200 ms: 0.99), waves 0.62–0.83; OPL2 0.99 of the reference's level (twice ymfm's scale, after the run; was half); 3 OPL3 files from elsewhere: the length exact, the level 1.00, follows at 0.993–1.000 | from the start, silent | 46–74× (native) | 0.13.1, 13.12.2026 |
 | TFC (2 × YM2203) | a reference render | the length to the frame, the level 0.99, the loudness follows at 0.98, the wave 0.65 | from the start, silent | 76× (native) | 0.13.1, 13.12.2026 |
 | E-Tracker (SAA1099) | reference renders | 2 files: the length to the frame, the level 1.00–1.01, the loudness follows at 0.85–0.93 (the noise is random) | from the start, silent | 87–104× (native) | 0.13.1, 13.12.2026 |
 | MIDI (SoundFont) | FluidSynth, the same SoundFont | the loudness follows at 0.95 (200 ms: 0.985), the wave 0.81; 11 real pieces 0.94–0.99 (200 ms: 0.96–1.00); octaves ~1 dB | the controllers, no notes | 85× (native) | 0.13.1, 13.12.2026 |
@@ -69,17 +69,20 @@ of the reference are by zxtune123 as built on 12.12.2026. Speeds are native (x86
   PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX and AYC; PT3 454 of 456 (16 frames), STC 147 of
   148, STP 80 of 89 (1 034 frames: an ornament of two steps a frame out of phase where a
   row restarts it, e.g. `Spec19-5.stp` frames 4518–4523 — these dumps are of a newer build
-  of the reference than the 05.12.2026 check). `.ay` and TurboSound: the reference makes
+  of the reference than the 05.12.2026 check; two rules tried after the run — a new
+  ornament without a note from its second step, or from the next frame — each breaks files
+  that match: still to be looked at). `.ay` and TurboSound: the reference makes
   no dumps, their renders below.
 - **AY renders** (the reference's 29 test files, Spectrum 128, AY): the lengths to the frame
-  but `WeBberTS.pt3` (TurboSound: 66.1 s against 75.9 — to be looked at); the loudness
+  (`WeBberTS.pt3`, a Vortex TurboSound module, played its first chip's 66.1 s against
+  75.9; after the run its longer chip's: 75.86 against 75.86); the loudness
   follows at 0.64–0.99 (200 ms: 0.76–0.99, median 0.94), ours 1.42–1.49 times louder; the
   waveforms low (0.04–0.96) as the noise and the phases differ.
 - **VGM**: the reference's two samples are of the YM2612 (not played here); two pieces made
   by `utils/audiocore-vgm.py`, OPL2 (with drums) and OPL3: the length exact, the loudness
-  follows at 0.965–0.969 (200 ms: 0.99), waves 0.62 and 0.83. OPL2 plays at half the
-  reference's level (ymfm's own scale for the OPL2, which ours keeps bit for bit; the OPL3
-  0.98). Three real OPL3 files (the examples of WAV2VGM, GPL-2.0, in
+  follows at 0.965–0.969 (200 ms: 0.99), waves 0.62 and 0.83. OPL2 played at half the
+  reference's level (ymfm's own scale for the OPL2); after the run OPL and OPL2 play at twice
+  that (the chip's samples still ymfm's bit for bit): OPL2 0.987, OPL3 0.984. Three real OPL3 files (the examples of WAV2VGM, GPL-2.0, in
   `build/test-media/vgm-opl/`): the length exact, level 0.998–0.999, follows at 0.993–1.000
   (200 ms: 0.999–1.000), waves 0.41–0.61.
 - **TFC** `unbeliev.tfc`: the length to the frame, level 0.99, follows at 0.98, wave 0.65.
@@ -89,7 +92,9 @@ of the reference are by zxtune123 as built on 12.12.2026. Speeds are native (x86
   Eleven real pieces (the Mutopia Project: Bach, Mozart, Beethoven, Chopin, Joplin, Vivaldi;
   `build/test-media/midi/`): follows at 0.94–0.99 (200 ms: 0.96–1.00), waves 0.51–0.97,
   FluidSynth's release 1.2–3.2 s longer; ours at 0.43 of FluidSynth's level with `-g 1.0`
-  (in all twelve).
+  (in all twelve) — a choice of level, not a fault: FluidSynth's own gain is 0.2, `-g 1.0`
+  (taken to compare the synthesis) is five times that and clips in 2 pieces of 5; ours is
+  2.15 times FluidSynth's default, the peaks 0.17–0.62.
 - **Tracker modules** (301 of the library): the length to 0.05 s in 198, within 2% in 284;
   the loudness follows at a median of 0.90 (200 ms: 0.96), the waveforms 0.36. Three
   (`pattern skank`, its vocal version and `hoffman_-_pattern_skank`) end at once: their first

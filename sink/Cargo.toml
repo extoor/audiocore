@@ -1,0 +1,19 @@
+[package]
+name = "quasar-sink"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bit-perfect player output: the engine's sound straight to an ALSA hw device"
+
+[dependencies]
+anyhow = "1.0.105"
+# the memory allocator, as in the site's programs (the same on every libc)
+dlmalloc = { version = "0.2.14", features = ["global"] }
+# the decoders: only the streaming formats (no synthesis here yet)
+audiocore = { path = "../audiocore", default-features = false, features = ["mp3", "flac", "wav", "dsd", "ogg", "opus", "aac"] }
+# open, ioctl and poll of the ALSA device files (no libasound: a static program, and no
+# plugin between us and the device)
+libc = "0.2.191"
+# log lines: UTC time, a sign, the message
+qlog = { path = "../qlog" }

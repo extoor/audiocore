@@ -1,0 +1,180 @@
+//! The engine's sound in the device's sample format, bit for bit.
+//!
+//! PCM: the engine gives float32 in −1..1, a `bits`-bit integer sample divided by
+//! 2^(bits−1) — exact up to 24 bits, so multiplying back gives the very integer; it goes
+//! into the device's format left-aligned (the low bits zero), never narrower than it is.
+//!
+//! DSD: bytes of the left and right channel in turn, the first bit in time a byte's
+//! highest. Native: grouped by the format's width (`DSD_U8`, `_U16`, `_U32`), a group's
+//! first byte the most significant (`_BE` as is, `_LE` the group reversed). DoP (DSD over
+//! PCM, v1.1): two bytes a channel in a 24-bit sample under a marker byte, 0x05 and 0xFA
+//! in turn, at the DSD rate / 16.
+
+use crate::alsa::Format;
+
+/// An integer sample of `bits` bits from the engine's float (exact up to 24 bits; clamped
+/// at full scale).
+fn int(x: f32, bits: u32) -> i32 {
+    let full = (1i64 << (bits - 1)) as f64;
+    let v = (f64::from(x) * full).round();
+    v.clamp(-full, full - 1.0) as i32
+}
+
+/// Interleaved stereo float samples to the device's PCM format; `bits`: the source's.
+pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
+    let width = match format {
+        Format::S16Le => 16,
+        Format::S24Le | Format::S24_3Le => 24,
+        _ => 32,
+    };
+    // the source's bits, left-aligned in the device's (a wider source is cut: the format
+    // is picked so that it never is)
+    let keep = bits.min(width);
+    for &x in src {
+        let v = int(x, keep) << (width - keep);
+        match format {
+            Format::S16Le => dst.extend_from_slice(&(v as i16).to_le_bytes()),
+            Format::S24_3Le => dst.extend_from_slice(&v.to_le_bytes()[..3]),
+            // 24 bits in the low three bytes, sign-extended
+            Format::S24Le | Format::S32Le => dst.extend_from_slice(&v.to_le_bytes()),
+            _ => unreachable!("not a PCM format"),
+        }
+    }
+}
+
+/// DSD bytes (L, R in turn) to the device's format. `rest` keeps what does not make a
+/// whole frame yet (put in front next time); `marker`: DoP's, carried on.
+pub struct Dsd {
+    rest: Vec<u8>,
+    marker: bool,
+}
+
+impl Dsd {
+    pub fn new() -> Self {
+        Self {
+            rest: Vec::new(),
+            marker: false,
+        }
+    }
+
+    /// Bytes of a channel a frame takes: the native format's width, 2 for DoP.
+    pub fn group(format: Format, dop: bool) -> usize {
+        if dop { 2 } else { format.bytes() }
+    }
+
+    /// `src` (L, R bytes in turn) to frames of `format` (native) or DoP in `format`
+    /// (S32_LE, S24_LE, S24_3LE), appended to `dst`.
+    pub fn convert(&mut self, src: &[u8], format: Format, dop: bool, dst: &mut Vec<u8>) {
+        let g = Self::group(format, dop);
+        self.rest.extend_from_slice(src);
+        let whole = self.rest.len() / (2 * g) * (2 * g);
+        for f in self.rest[..whole].chunks_exact(2 * g) {
+            // a frame: g bytes of the left channel, g of the right (from L, R in turn)
+            let ch = |c: usize, i: usize| f[2 * i + c];
+            if dop {
+                let m = if self.marker { 0xFA } else { 0x05 };
+                self.marker = !self.marker;
+                for c in 0..2 {
+                    let (hi, lo) = (ch(c, 0), ch(c, 1));
+                    match format {
+                        Format::S24_3Le => dst.extend_from_slice(&[lo, hi, m]),
+                        Format::S24Le => dst.extend_from_slice(&[
+                            lo,
+                            hi,
+                            m,
+                            if m & 0x80 != 0 { 0xFF } else { 0 },
+                        ]),
+                        _ => dst.extend_from_slice(&[0, lo, hi, m]),
+                    }
+                }
+            } else {
+                let le = matches!(format, Format::DsdU16Le | Format::DsdU32Le);
+                for c in 0..2 {
+                    if le {
+                        dst.extend((0..g).rev().map(|i| ch(c, i)));
+                    } else {
+                        dst.extend((0..g).map(|i| ch(c, i)));
+                    }
+                }
+            }
+        }
+        self.rest.drain(..whole);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every 16- and 24-bit value comes back as it was.
+    #[test]
+    fn integers_come_back() {
+        for bits in [16u32, 24] {
+            let full = 1i32 << (bits - 1);
+            for v in (-full..full)
+                .step_by(if bits == 16 { 1 } else { 97 })
+                .chain([-full, full - 1])
+            {
+                let x = v as f32 / full as f32;
+                assert_eq!(int(x, bits), v, "{bits} bits");
+                let mut out = Vec::new();
+                pcm(&[x], bits, Format::S32Le, &mut out);
+                assert_eq!(
+                    i32::from_le_bytes(out[..4].try_into().unwrap()),
+                    v << (32 - bits)
+                );
+                out.clear();
+                pcm(&[x], bits, Format::S24_3Le, &mut out);
+                let w = i32::from_le_bytes([
+                    out[0],
+                    out[1],
+                    out[2],
+                    if out[2] & 0x80 != 0 { 0xFF } else { 0 },
+                ]);
+                assert_eq!(w, v << (24 - bits));
+            }
+        }
+    }
+
+    #[test]
+    fn dsd_frames() {
+        // L: 1 2 3 4 5 6 7 8, R: 11 12 … 18
+        let src: Vec<u8> = (1..=8).flat_map(|i| [i, i + 10]).collect();
+        let run = |format, dop, split: usize| {
+            let mut d = Dsd::new();
+            let mut out = Vec::new();
+            d.convert(&src[..split], format, dop, &mut out);
+            d.convert(&src[split..], format, dop, &mut out);
+            out
+        };
+        for split in [0, 3, 7, 16] {
+            assert_eq!(run(Format::DsdU8, false, split), src);
+            assert_eq!(
+                run(Format::DsdU32Be, false, split),
+                [1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 8, 15, 16, 17, 18]
+            );
+            assert_eq!(
+                run(Format::DsdU32Le, false, split),
+                [4, 3, 2, 1, 14, 13, 12, 11, 8, 7, 6, 5, 18, 17, 16, 15]
+            );
+            assert_eq!(
+                run(Format::DsdU16Be, false, split)[..8],
+                [1, 2, 11, 12, 3, 4, 13, 14]
+            );
+            assert_eq!(
+                run(Format::DsdU16Le, false, split)[..8],
+                [2, 1, 12, 11, 4, 3, 14, 13]
+            );
+            assert_eq!(
+                run(Format::S32Le, true, split)[..16],
+                [
+                    0, 2, 1, 0x05, 0, 12, 11, 0x05, 0, 4, 3, 0xFA, 0, 14, 13, 0xFA
+                ]
+            );
+            assert_eq!(
+                run(Format::S24_3Le, true, split)[..6],
+                [2, 1, 0x05, 12, 11, 0x05]
+            );
+        }
+    }
+}

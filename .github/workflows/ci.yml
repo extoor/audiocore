@@ -1,0 +1,110 @@
+# Checks on every push and pull request; the repository is public: a scan for secrets too.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # the token stays out of .git: no step pushes
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      # the engine is built for the browser too (the site's player)
+      - name: audiocore for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --locked -p audiocore --target wasm32-unknown-unknown -- -D warnings
+          cargo build --locked --release -p audiocore --target wasm32-unknown-unknown
+          ls -l target/wasm32-unknown-unknown/release/audiocore.wasm
+      # a build with some formats only (Cargo features): none, each alone, a few together
+      - name: audiocore with some formats
+        run: |
+          for f in "" mp3 flac wav dsd ogg opus aac modules ay vgm tfc saa midi mp3,aac ay,saa,tfc; do
+            echo "::group::features: ${f:-none}"
+            cargo clippy --locked -p audiocore --target wasm32-unknown-unknown --no-default-features ${f:+--features $f} -- -D warnings
+            cargo clippy --locked -p audiocore --all-targets --no-default-features ${f:+--features $f} -- -D warnings
+            echo "::endgroup::"
+          done
+      # quasar-sink for a Raspberry Pi: a static aarch64 program, linked by rust-lld
+      - name: quasar-sink for aarch64
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C linker-flavor=ld.lld -C target-feature=+crt-static
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --locked --release -p quasar-sink --target aarch64-unknown-linux-musl
+          file target/aarch64-unknown-linux-musl/release/quasar-sink
+
+  versions:
+    name: versions and changelogs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0     # the base of a pull request, for the version check
+      # A versioned crate keeps a changelog: its top entry is the version in Cargo.toml, and
+      # a pull request that changes the crate (not only its *.md) raises it.
+      - name: versions and changelogs
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ver() { sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' | head -1; }
+          for c in audiocore; do
+            new=$(ver < $c/Cargo.toml)
+            top=$(sed -n 's/^## \([0-9][^ ]*\)$/\1/p' $c/CHANGELOG.md | head -1)
+            [ "$top" = "$new" ] || { echo "::error::$c/CHANGELOG.md starts with $top, Cargo.toml is $new"; exit 1; }
+            if [ -n "$BASE" ] && git cat-file -e "$BASE:$c/Cargo.toml" 2>/dev/null \
+                && ! git diff --quiet "$BASE" HEAD -- $c ":!$c/*.md"; then
+              old=$(git show "$BASE:$c/Cargo.toml" | ver)
+              [ "$old" != "$new" ] || { echo "::error::$c changed, raise its version ($new)"; exit 1; }
+            fi
+            echo "$c $new"
+          done
+
+  supply-chain:
+    name: cargo audit, cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-audit,cargo-deny
+      - run: cargo audit
+      - run: cargo deny check
+
+  secrets:
+    name: no secrets in git
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the whole history, not only the last commit
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --log-opts=--all --no-banner --redact --verbose

@@ -2,7 +2,7 @@
 
 # audiocore
 
-The audio engine of the [text player](../web/textplayer/): Rust built to WebAssembly and
+The audio engine of the [text player](https://github.com/extoor/podcast-site/tree/main/web/textplayer): Rust built to WebAssembly and
 run in an AudioWorklet. It turns bytes, fed as they arrive, into PCM samples: the player
 starts a track before it has downloaded, seeks without the whole file, and goes from one
 track to the next on the very next sample.

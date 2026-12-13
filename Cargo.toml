@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["audiocore", "sink", "qlog"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# The Opus decoder built for size: 70 KB less of the engine's module, 15–20% slower (still
+# 58–470 times real time in WebAssembly)
+[profile.release.package.opus-pure]
+opt-level = "s"
+
+# The audio libraries come from our own copies (the upstream history, synced when needed:
+# README.md), pinned to the commits their crates.io releases were built from.
+[patch.crates-io]
+nanomp3 = { git = "https://github.com/extoor/nanomp3", rev = "bdf614a85c04bc81e80101ced397dae193da0d6c" }
+xmrs = { git = "https://github.com/extoor/xmrs", rev = "bc95f274a4ad822b855a75f6ca66d93f30538cc7" }
+xmrsplayer = { git = "https://github.com/extoor/xmrsplayer", rev = "490d3c711c177d8497d3b5a0a9ef2f680d61e55e" }
+claxon = { git = "https://github.com/extoor/claxon", rev = "2f053855d581cfe3b9e7cef67fed5b0b0ccc45aa" }
+rustysynth = { git = "https://github.com/extoor/rustysynth", rev = "8aa60afb3c14be0fd53d3ef40ef44a7ff8b72a45" }
+lewton = { git = "https://github.com/extoor/lewton", rev = "9e377e1693685ff82d58807b261631619ca92748" }
+opus-pure = { git = "https://github.com/extoor/opus-pure", rev = "06c585ee101304e4801974f8cb931bf253518028" }

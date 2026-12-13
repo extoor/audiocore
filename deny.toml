@@ -1,0 +1,28 @@
+# Dependency policy for `cargo deny check`.
+
+[graph]
+all-features = false
+
+[advisories]
+# Any known vulnerability or yanked version is an error.
+yanked = "deny"
+
+[licenses]
+# ISC: MIT-like (rustls' crypto and certificate checks, aws-lc); CDLA-Permissive-2.0: the
+# data licence of Mozilla's root certificates as webpki-roots ships them (siteapp's HTTPS)
+allow = ["MIT", "Apache-2.0", "0BSD", "Unlicense", "Zlib", "Unicode-3.0", "BSD-3-Clause", "ISC", "CDLA-Permissive-2.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace crates reference each other by path; that is not a wildcard.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# our copies of the audio libraries (Cargo.toml, [patch.crates-io])
+[sources.allow-org]
+github = ["extoor"]

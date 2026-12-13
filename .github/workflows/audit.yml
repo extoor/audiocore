@@ -1,0 +1,28 @@
+# Known vulnerabilities in the dependencies, every day: an advisory published after the
+# last push (RustSEC) turns this red the same day, without a commit.
+name: security audit
+
+on:
+  schedule:
+    - cron: '23 5 * * *'   # every day, 05:23 UTC
+  push:
+    branches: [main]
+    paths: [Cargo.lock, deny.toml, .github/workflows/audit.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-audit,cargo-deny
+      - run: cargo audit
+      - run: cargo deny check advisories

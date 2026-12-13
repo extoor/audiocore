@@ -711,9 +711,10 @@ pub struct DsdPush {
     frame: Vec<u8>,
     frame_at: usize,
     /// DSD as it is (`raw`): the first two channels' bytes, interleaved, the first bit in
-    /// time the highest (DSDIFF's order), not read yet from `raw_at`; `skip` counts bytes
-    /// of a channel then.
+    /// time the highest (DSDIFF's order), not read yet from `raw_at`; `skip` (frames, as
+    /// for PCM) becomes bytes of a channel once the head is read (`raw_bytes`).
     raw: bool,
+    raw_bytes: bool,
     raw_out: Vec<u8>,
     raw_at: usize,
 }
@@ -745,9 +746,10 @@ impl DsdPush {
         }
     }
 
-    /// [`Self::raw`] after a seek: the bytes after the head start at frame `first` (a
-    /// multiple of `Info::granule`, as for PCM), and the first `skip` bytes of a channel are
-    /// dropped (no filters to warm up: a seek is exact to 8 bits).
+    /// [`Self::raw`] after a seek, with the same numbers as [`Self::starting_at`]: the bytes
+    /// after the head start at frame `first` (a multiple of `Info::granule`), and the first
+    /// `skip` frames are dropped — `Info::decimation` bits of each channel a frame (no
+    /// filters to warm up: any frame, the warm-up need not be in it).
     pub fn raw_starting_at(first: u64, skip: u64) -> Self {
         Self {
             first,
@@ -772,17 +774,9 @@ impl DsdPush {
     }
 
     /// The frame the samples given start at: where a seek landed (`first` and the skip);
-    /// `None` until the head is read. As it is (`raw`): the same frames (of the PCM rate),
-    /// the bytes skipped counted in them.
+    /// `None` until the head is read. As it is (`raw`): the same frames (of the PCM rate).
     pub fn first_sample(&self) -> Option<u64> {
-        self.info.map(|i| {
-            let skipped = if self.raw {
-                self.skipped * 8 / u64::from(i.decimation())
-            } else {
-                self.skipped
-            };
-            self.first + skipped
-        })
+        self.info.map(|_| self.first + self.skipped)
     }
 
     /// Bytes pushed and not decoded yet.
@@ -953,6 +947,13 @@ impl DsdPush {
         let want = dst.len() / 2 * 2;
         let mut n = 0;
         while n < want {
+            // a seek's frames to drop, in bytes of a channel once the rate is known
+            if !self.raw_bytes
+                && let Some(i) = self.info
+            {
+                self.skip = self.skip * u64::from(i.decimation()) / 8;
+                self.raw_bytes = true;
+            }
             let have = self.raw_out.len() - self.raw_at;
             if have == 0 {
                 if self.raw_at > 0 {
@@ -1417,7 +1418,7 @@ mod tests {
             }
             let info = parse(file).unwrap();
             let (g, per) = (info.granule(), u64::from(info.decimation()) / 8);
-            for (unit, skip) in [(0u64, 0u64), (1, 3), (5, 1000), (11, 17)] {
+            for (unit, skip) in [(0u64, 0u64), (1, 3), (5, 250), (11, 17)] {
                 let first = unit * g;
                 if first >= info.frames() {
                     continue;
@@ -1430,15 +1431,12 @@ mod tests {
                     info.start + (first / g * info.granule_bytes()) as usize
                 };
                 let rest = play_raw(&mut s, &file[from..], 7000);
-                let at = 2 * (first * per + skip) as usize;
+                let at = 2 * ((first + skip) * per) as usize;
                 assert!(
                     rest == want[at..],
-                    "{name}: from unit {unit}, {skip} bytes on"
+                    "{name}: from unit {unit}, {skip} frames on"
                 );
-                assert_eq!(
-                    s.first_sample(),
-                    Some(first + skip * 8 / u64::from(info.decimation()))
-                );
+                assert_eq!(s.first_sample(), Some(first + skip));
             }
         }
     }

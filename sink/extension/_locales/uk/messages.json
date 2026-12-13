@@ -1,0 +1,81 @@
+{
+ "extDescription": {
+  "message": "Грає плеєр сайту на пристрої quasar-sink у домашній мережі: на його ЦАП, біт у біт."
+ },
+ "devices": {
+  "message": "Пристрої"
+ },
+ "none": {
+  "message": "поки немає"
+ },
+ "name": {
+  "message": "Назва"
+ },
+ "address": {
+  "message": "Адреса"
+ },
+ "token": {
+  "message": "Токен"
+ },
+ "add": {
+  "message": "Додати"
+ },
+ "save": {
+  "message": "Зберегти"
+ },
+ "remove": {
+  "message": "Видалити"
+ },
+ "check": {
+  "message": "Перевірити"
+ },
+ "checking": {
+  "message": "з'єднуюся…"
+ },
+ "ok": {
+  "message": "відповідає: quasar-sink $A$, DSD $B$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   },
+   "b": {
+    "content": "$2"
+   }
+  }
+ },
+ "denied": {
+  "message": "не пустив: токен не той, що на пристрої"
+ },
+ "unreachable": {
+  "message": "не відповідає"
+ },
+ "sites": {
+  "message": "Сайти"
+ },
+ "allow": {
+  "message": "Дозволити на $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
+ },
+ "allowed": {
+  "message": "дозволено"
+ },
+ "noSite": {
+  "message": "відкрийте сторінку сайту, щоб дозволити його"
+ },
+ "badName": {
+  "message": "назва: 1–40 символів"
+ },
+ "badUrl": {
+  "message": "адреса: ws://<хост>:7700"
+ },
+ "badToken": {
+  "message": "токен: те, що записав quasar-sink token --new (64 шістнадцяткові цифри)"
+ },
+ "hint": {
+  "message": "У плеєрі: налаштування (O) → Вихід — ці пристрої, на дозволених сайтах."
+ }
+}

@@ -55,6 +55,25 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           cargo build --locked --release -p quasar-sink --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/quasar-sink
+      # its installer: plain sh (dash, busybox), checked as such (shellcheck is on the runner)
+      - name: quasar-sink install.sh
+        run: |
+          sh -n sink/deploy/install.sh
+          shellcheck -s sh sink/deploy/install.sh
+      # the browser extension: its scripts parse (node is on the runner), its JSON reads, its
+      # changelog starts with the manifest's version, every text in every language
+      - name: quasar-sink browser extension
+        run: |
+          cd sink/extension
+          for f in *.js; do node --check "$f"; done
+          # shellcheck disable=SC2016 # JavaScript, not shell
+          node -e '
+            const fs = require("fs"), m = JSON.parse(fs.readFileSync("manifest.json"));
+            const top = (fs.readFileSync("CHANGELOG.md", "utf8").match(/^## (\S+)$/m) || [])[1];
+            if (top !== m.version) throw new Error(`CHANGELOG.md starts with ${top}, manifest.json is ${m.version}`);
+            const langs = fs.readdirSync("_locales"), keys = (l) => Object.keys(JSON.parse(fs.readFileSync(`_locales/${l}/messages.json`))).sort().join();
+            for (const l of langs) if (keys(l) !== keys(m.default_locale)) throw new Error(`_locales/${l}: not the same texts as ${m.default_locale}`);
+            console.log("extension", m.version, langs.join(" "));'
 
   versions:
     name: versions and changelogs

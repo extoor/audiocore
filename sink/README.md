@@ -7,11 +7,16 @@ decodes natively, PCM goes out at the source's own rate and depth (no resampling
 volume in software), DSD as it is — native DSD or DoP. Linux, ALSA `hw:` devices,
 exclusive; no libasound (the device file and its ioctls), one static program.
 
-The first version plays a local file and tells what a device takes; the page's protocol
-over the network (the player's "Output" to a device) comes next (roadmap 18 in
-`CLAUDE.md`).
+It plays what the site's player sends over the network (`serve`: the player's "Output"
+to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), and tells what a device
+takes (`caps`).
 
 ```
+quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
+                  [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
+                  [--mdns <name>|auto|off] [--dump <file>]
+quasar-sink token --new <file>
+quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink caps [hw:CARD=DAC,DEV=0]
 quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
                         [--dump <file>] [--format <format>]
@@ -25,15 +30,133 @@ quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
   a resampling. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`
   at the DSD rate / 8 / bytes), then DoP (DSD rate / 16 in `S32_LE`, `S24_LE`,
   `S24_3LE`); `--dsd` picks one.
+- `--version` prints the version.
 - `--dump` writes what would go to the device into a file (the device is not opened):
   the check that the output is bit for bit.
+
+## Over the network
+
+`serve` is the player's worklet moved out of the browser: the page (through the browser
+extension, below) sends it the worklet's messages on a WebSocket — `open`, the bytes,
+`end`, `play`, `next`, `pause` … — and gets the worklet's answers: `format`, `time`,
+`waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page fetches the file as it
+does now (ranges, its cookies, its buffering), so seeks, gapless playback and private
+sections work the same; the engine decodes here, natively.
+
+- Messages: JSON text frames, as the worklet's (`{ "t": "open", "id": 1, "kind": "flac" }`);
+  a stream's bytes are binary frames — its id first (4 bytes, little-endian), then the
+  bytes. Besides the worklet's: `{ "t": "hello", "token" }` first (answered with `hello` —
+  the program's version — and `engine`, or `denied` and the connection closed), and
+  `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
+  `Out:` line). An `error` may carry `busy`: the program holding the device.
+- The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
+  its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
+- One controller at a time: a newer one takes over (the older is closed); one leaving
+  stops the sound. A connection from a web page (an `Origin` other than a browser
+  extension's) is refused; a program (no `Origin`) may connect.
+- The device is held only while there is sound: paused, stopped or at the end it is let
+  go, so other players (mpd, Roon …) may use it; a pause keeps what the device had not
+  played yet and plays it first when the sound goes on. A busy device is reported with the
+  program holding it ("ЦАП занят: mpd (1234)"); nothing else is stopped.
+- IPv6 and IPv4: it listens on `[::]:7700`, both at once (without IPv6 on the machine —
+  `0.0.0.0`). It answers multicast DNS (RFC 6762, on both) for a name of its own,
+  `quasar-<host>.local` (`--mdns <name>`, `--mdns off`): A and AAAA records and the
+  DNS-SD service `_quasar-sink._tcp` (port, version) — the player finds it as
+  `ws://quasar-<host>.local:7700` with no address typed in. No avahi needed, and avahi may
+  run beside it: the name is not the machine's. Only queries from a link the machine is on
+  are answered, at most 20 a second.
+- Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
+  connections waiting for their `hello` (10 s each).
+- `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
+  network gives what `play` does. `send` is a controller for checks: it plays a local file
+  through a `serve` the way the page does (no more than 8 MB ahead, `want` for MP4, a
+  pause with `--pause`).
+
+Checked (13.12.2026): FLAC 16/44.1 and 24/96, AAC in MP4 (`moov` at the end too), MP3,
+DSF, DSDIFF and DST through `serve --dump` give the same bytes as `play --dump`, with a
+pause too; a wrong token and a web page's `Origin` are refused.
+
+## Browser extension
+
+`sink/extension/` — the extension that lets a site's player play on these devices (Chrome,
+Edge 116+; for the owner for now: not in a store, loaded unpacked — `chrome://extensions`,
+developer mode, "Load unpacked", this folder). A page on HTTPS may not open `ws://` into
+the local network (mixed content); the extension's own frame may.
+
+- Its window (the toolbar button): the devices — a name (what the player shows: `‹ Pi ›`),
+  the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
+  /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
+  mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
+  browser's permission for it and registers the content script there (HTTPS sites, and
+  `http://localhost` for development).
+- On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
+  answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
+  only, never an address or a token; `connect` — a hidden frame of the extension
+  (`bridge.html`, at a per-session address: `use_dynamic_url`) opens the WebSocket, says
+  the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
+  protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
+  the frame adds `gone` when the connection ends. The frame serves only pages of the allowed
+  sites; at most 4 connections a page.
+- The player (textplayer 0.25.0 of the site) lists the devices under Options → Output; what
+  it does with them — its README, "Output and casting".
+- Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their
+  names, the sites.
+
+Checked (13.12.2026, headless Chromium with the extension, the player's test page and
+`serve --dump`): FLAC 24/96, DSD64 and MP3 one after another give the same bytes as `play
+--dump` (the change from FLAC to DSD gapless), a seek too; a PT3 between them played in the
+browser, the next file went back to the device.
+
+## Install (Linux service)
+
+One line, as root (a Raspberry Pi with GentooPlayer, or any Linux with OpenRC or systemd):
+
+```
+curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
+```
+
+(or `wget -qO- … | sh`). Options go after `sh -s --`, e.g.
+`… | sh -s -- --enable --device hw:CARD=DAC,DEV=0`:
+
+- `--enable` — start at boot, and now; without it the service is installed but not started;
+- `--device <ALSA device>`, `--dsd native|dop|auto`, `--port <port>` (7700),
+  `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`);
+- `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
+  `--dry-run` — print the plan only.
+
+To read it first: download, read, run —
+`curl -fsSLO https://github.com/extoor/audiocore/releases/latest/download/install.sh`,
+then `less install.sh`, then `sh install.sh`.
+
+What it does (printed before it does it): the program to `/usr/local/bin/quasar-sink` (the
+previous one kept as `quasar-sink.prev`), the user `quasar` in the group `audio`, the
+settings `/etc/conf.d/quasar-sink` (OpenRC) or `/etc/default/quasar-sink` (systemd) —
+kept on upgrades, only what an option names is changed —, a pairing token
+`/etc/quasar-sink/token` (0600, kept), the service under `supervise-daemon` (OpenRC, log
+`/var/log/quasar-sink.log`) or systemd (the journal). Other players and their files are not
+touched. The program comes only from this repository's releases, over HTTPS, and only with
+the SHA-256 the release wrote into the script; the whole script is one function called on
+its last line, so a download cut short runs nothing. Running again upgrades (the service
+restarts if it was running).
+
+The service runs as `quasar` with real-time priority for its audio thread (`rc_ulimit`,
+`LimitRTPRIO`), listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
+plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
+
+Releases: the tag `sink-v<version>` (the version in `sink/Cargo.toml`) — the workflow
+`sink-release` builds the static programs for arm64 and amd64, writes their sums into
+`install.sh` and publishes them as the latest release.
+
+## Checks
 
 Checked (13.12.2026): the dump of FLAC and WAV (16 and 24 bits, synthetic and real
 files) equals FFmpeg's integer decode byte for byte; DSF to `DSD_U8` equals an
 independent reader's bits, `DSD_U32_BE` and DoP their framing (DSD64, DSD256).
 Multichannel sources are mixed to stereo for now (not bit for bit).
 
-Build for a Raspberry Pi (aarch64, static, no C toolchain needed):
+## Build
+
+For a Raspberry Pi (aarch64, static, no C toolchain needed):
 
 ```
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \

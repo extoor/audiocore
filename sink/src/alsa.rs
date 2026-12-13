@@ -167,6 +167,7 @@ const PVERSION: c_ulong = ioc(R, 0x00, 4);
 const HW_REFINE: c_ulong = ioc(W | R, 0x10, std::mem::size_of::<HwParams>());
 const HW_PARAMS: c_ulong = ioc(W | R, 0x11, std::mem::size_of::<HwParams>());
 const SW_PARAMS: c_ulong = ioc(W | R, 0x13, std::mem::size_of::<SwParams>());
+const DELAY: c_ulong = ioc(R, 0x21, 8);
 const PREPARE: c_ulong = ioc(0, 0x40, 0);
 const DROP: c_ulong = ioc(0, 0x43, 0);
 const DRAIN: c_ulong = ioc(0, 0x44, 0);
@@ -281,6 +282,61 @@ fn ioctl<T>(fd: c_int, req: c_ulong, arg: *mut T) -> std::io::Result<()> {
     }
 }
 
+/// Raises the calling thread to real-time scheduling (`SCHED_FIFO`, priority `prio`):
+/// its writes to the device come in time on a busy machine. False: not allowed (its
+/// `RLIMIT_RTPRIO` is lower; the service's sets it).
+pub fn realtime(prio: i32) -> bool {
+    // SAFETY: a plain C struct (some libcs have more fields: zero), then the calling
+    // thread's own handle
+    unsafe {
+        let mut p: libc::sched_param = std::mem::zeroed();
+        p.sched_priority = prio;
+        libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0
+    }
+}
+
+/// The device is held by another program (its name and pid, when /proc tells).
+#[derive(Debug)]
+pub struct Busy(pub Option<String>);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match &self.0 {
+            Some(who) => write!(f, "ЦАП занят: {who}"),
+            None => write!(f, "ЦАП занят другой программой"),
+        }
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// The program holding the device at `path` open, if any (its name and pid, from /proc).
+pub fn owner(path: &str) -> Option<String> {
+    // /dev/snd/pcmC<card>D<device>p → /proc/asound/card<card>/pcm<device>p/sub0/status
+    let name = path.rsplit('/').next()?.strip_prefix("pcmC")?;
+    let (card, dev) = name.strip_suffix('p')?.split_once('D')?;
+    let status =
+        std::fs::read_to_string(format!("/proc/asound/card{card}/pcm{dev}p/sub0/status")).ok()?;
+    let pid: u32 = status.lines().find_map(|l| {
+        l.strip_prefix("owner_pid")?
+            .split(':')
+            .nth(1)?
+            .trim()
+            .parse()
+            .ok()
+    })?;
+    // the owner is the thread that opened it (mpd's output thread): its process is named
+    let pid = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|st| {
+            st.lines()
+                .find_map(|l| l.strip_prefix("Tgid:")?.trim().parse::<u32>().ok())
+        })
+        .unwrap_or(pid);
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    Some(format!("{} ({pid})", comm.trim()))
+}
+
 fn open(path: &str) -> Result<c_int> {
     let c = CString::new(path)?;
     // non-blocking open: a busy device answers EBUSY at once, not when it is let go
@@ -294,7 +350,7 @@ fn open(path: &str) -> Result<c_int> {
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() == Some(libc::EBUSY) {
-            bail!("{path}: устройство занято другой программой");
+            return Err(Busy(owner(path)).into());
         }
         return Err(e).with_context(|| format!("{path}: не открывается"));
     }
@@ -465,6 +521,23 @@ impl Pcm {
                 Err(e) => return Err(e).context("WRITEI"),
             }
         }
+        Ok(())
+    }
+
+    /// Frames written and not played yet.
+    pub fn delay(&self) -> u64 {
+        let mut d: c_long = 0;
+        if ioctl(self.fd, DELAY, &mut d).is_ok() {
+            u64::try_from(d).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Stops at once, what is written and not played thrown away; ready for new frames.
+    pub fn cut(&mut self) -> Result<()> {
+        ioctl::<()>(self.fd, DROP, std::ptr::null_mut()).context("DROP")?;
+        ioctl::<()>(self.fd, PREPARE, std::ptr::null_mut()).context("PREPARE")?;
         Ok(())
     }
 

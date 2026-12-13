@@ -1,0 +1,20 @@
+:root { color-scheme: dark; }
+body { margin: 0; padding: 10px 14px; width: 360px; background: #0000a8; color: #a8a8a8;
+  font: 13px/1.4 "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+h1 { margin: 0 0 6px; font-size: 13px; color: #fff; text-align: center; font-weight: normal; }
+h2 { margin: 10px 0 4px; font-size: 13px; color: #54fcfc; font-weight: normal; }
+h2::before { content: "── "; } h2::after { content: " ──"; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
+li .n { color: #fff; } li .u { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li.none { color: #5454fc; }
+label { display: flex; gap: 6px; margin: 3px 0; }
+label span { width: 6.5em; flex: none; }
+input { flex: 1; min-width: 0; font: inherit; color: #fff; background: #000054; border: 1px solid #5454fc; padding: 1px 4px; }
+input:focus { outline: none; border-color: #54fcfc; }
+button { font: inherit; color: #000; background: #a8a8a8; border: 0; padding: 0 6px; cursor: pointer; }
+button:hover, button:focus-visible { background: #54fcfc; outline: none; }
+button.link { background: none; color: #54fcfc; padding: 0; }
+.row { display: flex; gap: 8px; align-items: baseline; margin: 6px 0 0; }
+#said.bad { color: #fc5454; } #said.good { color: #54fc54; }
+.hint { color: #5454fc; margin: 10px 0 0; }

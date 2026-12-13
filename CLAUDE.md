@@ -372,11 +372,84 @@
          и настоящих DSF до DSD512; PCM до 24 бит float32 движка уже несёт точно); 2) `quasar-sink` — ядро, ALSA, транспорт 2,
          (начато 13.12.2026: крейт `sink/` — ALSA своими ioctl без libasound, `caps`, `play` локального
          файла, `--dump` — сверено бит в бит: FLAC/WAV против FFmpeg, DSD native и DoP; сборка под Pi —
-         `sink/README.md`; дальше — проверка на Pi и транспорт) служба на GentooPlayer (уживается с
+         `sink/README.md`; проверено на Pi 13.12.2026; транспорт 2 — `serve` (13.12.2026: WebSocket,
+         порт 7700, сообщения worklet — JSON, байты потока — двоичные кадры с id; токен — `token --new`,
+         `hello` первым; только расширение браузера или программа без `Origin`; один пульт; ЦАП — только
+         пока есть звук, пауза его отпускает и доигрывает несыгранное; занят — `error` с `busy`;
+         `audiocore::push::Push` — общий с worklet, ответы те же; сверено `serve --dump` + `send`
+         против `play --dump` — байт в байт, и с паузой; на Pi 13.12.2026 — 5 клипов в реальном
+         времени, на паузе ЦАП свободен, при играющем mpd — `busy`, mpd играет дальше; IPv6 и mDNS
+         (13.12.2026, просьба владельца: «чтобы находился через IPv6»): слушает `[::]:7700` (и IPv4),
+         свой ответчик mDNS (`sink/src/mdns.rs`, без avahi, рядом с ним) — `quasar-<хост>.local`, A и
+         AAAA, служба `_quasar-sink._tcp`; `--mdns <имя>|auto|off`, в `install.sh` — `--name`)) служба на GentooPlayer (уживается с
          MPD/squeezelite: ЦАП монопольный), проверка бит в бит (дамп того, что ушло в ALSA, против
          декодера); 3) расширение, транспорт 1 и вывод macOS (мак владельца с USB-ЦАП);
-         4) плеер — «Выход» на устройства, анализатор от устройства; 5) Connect (транспорт 3,
+         4) плеер — «Выход» на устройства, анализатор от устройства;
+         Сделано 13.12.2026 (шаг 4 и транспорт 2 из браузера): расширение — `sink/extension/` в репозитории
+         движка (MV3, Chrome/Edge 116+; окошко — устройства «название, `ws://…`, токен» и сайты; сайт
+         разрешается кнопкой: разрешение браузера + `registerContentScripts`); content script метит страницу
+         (`data-quasar-sink`), по `window.postMessage` `{ quasarSink }` даёт названия устройств и
+         `MessagePort` скрытого кадра расширения `bridge.html` (WebSocket, токен, двоичные кадры; адрес
+         кадра — `use_dynamic_url`, кадр проверяет сайт по списку); плеер 0.25.0 — `sinkBridge` и
+         `wasmAudio(cfg.remote)`: тот же протокол worklet, позиция — по частоте трека, выход
+         `qs:<id>` в `tp_output`, `SINK_PLAYS` (MP3, FLAC, WAV, DSD, Ogg, AAC) — на устройство, остальное —
+         в браузере (движок заново на трек), отказ или обрыв — сообщение и продолжение здесь; сверено в
+         headless Chromium: страница → расширение → `serve --dump` — FLAC 24/96, DSD64 и MP3 подряд бит в бит
+         с `play --dump`, перемотка тоже; анализатора с устройства пока нет (уровни — TODO).
+         TODO (владелец, 13.12.2026: «на будущее»): установка на маке через Homebrew — `brew install
+         quasar-sink` из своего tap (репозиторий `extoor/homebrew-tap`, формула с бинарниками darwin
+         arm64/amd64 из релиза `sink-v<версия>` и их sha256; workflow выпуска обновляет формулу), служба —
+         `brew services` (launchd), туда же — манифест native messaging для транспорта 1; нужен сначала
+         вывод macOS (CoreAudio, шаг 3).
+         5) Connect (транспорт 3,
          устройства в админке, пульт с телефона); 6) Windows — по необходимости.
+       - Установка на GentooPlayer (решено 13.12.2026): статические бинарники — в релиз GitHub по тегу
+         `sink-v<версия>` (с sha256); на Pi — `sink/deploy/install.sh` (повторяемый): бинарник в
+         `/usr/local/bin` (старый — `.prev`), пользователь `quasar` (группа `audio`: на GentooPlayer она
+         даёт rtprio 99 и memlock), без root, настройки службы — `/etc/conf.d/quasar-sink` (устройство,
+         режим DSD, порт 7700), токен — `/etc/quasar-sink/token` (0600), служба OpenRC
+         `/etc/init.d/quasar-sink` под `supervise-daemon` (наше — вне `/usr/bin`, `/opt/.gentooplayer` и
+         скриптов gp*), лог `/var/log/quasar-sink.log`; в
+         автозапуск — только по слову владельца. Работает рядом с mpd, Roon и Diretta (решено
+         владельцем): ЦАП держит только во время игры, занят — сообщает («ЦАП занят: mpd»), сам их
+         не останавливает. Ставит и обновляет — сессия на маке владельца по SSH, с его одобрения.
+         Установка одной строкой (решено владельцем 13.12.2026): `curl -fsSL
+         https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh` (или `wget -qO-`);
+         ключи — `sh -s -- --enable --device … --version … --uninstall`; скрипт — функция, вызванная
+         последней строкой (обрыв загрузки ничего не выполнит), версию и sha256 бинарников вписывает
+         release workflow, только HTTPS и только релизы этого репозитория, сначала печатает план; в
+         README — и способ «скачать, прочитать, запустить». Сделано 13.12.2026: `sink/deploy/install.sh` (OpenRC и
+         systemd, ключи `--enable --device --dsd --port --version --uninstall --dry-run`; бинарник
+         пробуется рядом с местом — `/tmp` бывает noexec; папка токена открыта, токен 0600 у `quasar`:
+         служба идёт с группой `audio`), workflow `sink-release` (тег `sink-v<версия>` = версия
+         `sink/Cargo.toml`, arm64 и amd64 musl, суммы в `install.sh`, выпуск — latest), CI —
+         `sh -n` и shellcheck; проверено в Alpine с OpenRC: установка, повтор с ключом, удаление;
+         служба не падает без ЦАПа (устройство ищется при каждом открытии), поток звука —
+         `SCHED_FIFO` 45 при `rc_ulimit="-r 50"`/`LimitRTPRIO`. Выпуска ещё нет (тег — по слову
+         владельца, вместе с push).
+       - Первый запуск на Pi (13.12.2026): ЦАП I-Sabre Q2M на I2S — драйвер даёт только `S16_LE` и
+         `S32_LE`, 44,1–1536 кГц (DSD-форматов ALSA нет: native DSD через этот драйвер невозможен, хотя
+         чип его умеет; DSD — DoP, до DSD512 = 1411,2 кГц); 24 бита — в `S32_LE`. Проиграны FLAC
+         16/44,1 и 24/96, DSD64 (DSF, DFF) и DSD256 через DoP — до конца, без опустошений буфера,
+         `hw_params` — ровно то, что выбрано; на слух — первое впечатление, по одному короткому клипу
+         (владелец: этого мало, нужно долгое прослушивание настоящей музыки).
+         Входы ЦАПа: I2S от Pi, USB (отдельный приёмник для другого компьютера, к Pi не подключён) и
+         оптика; native DSD (до DSD768/1024) — только по USB. На Pi native DSD не планируем: DoP до
+         DSD512; native DSD — для USB-ЦАПа на компьютере (транспорт 1, macOS/Linux).
+         Требование владельца (13.12.2026): на компьютере с USB-ЦАП — native DSD. Linux: snd-usb-audio
+         даёт `DSD_U32_BE/LE` многим ЦАПам (XMOS, Amanero) — режим «native, потом DoP» уже это
+         покрывает, проверить на настоящем USB-ЦАПе (`/proc/asound/cardN/stream0`, DSD64–DSD512);
+         macOS — CoreAudio native DSD не умеет, только DoP (свой драйвер USB Audio в обход CoreAudio —
+         исследовать отдельно, тяжело); Windows — native только через ASIO драйвера ЦАПа (SDK
+         Steinberg — проверить лицензию: исходники SDK распространять нельзя), WASAPI exclusive — PCM бит
+         в бит и DoP, если ASIO нет. Решено владельцем (13.12.2026): `quasar-sink` — на Linux, macOS и
+         Windows, с USB-ЦАП, native DSD там, где система позволяет; выпуски — linux amd64/arm64,
+         darwin amd64/arm64, windows amd64. Порядок работы — спросить владельца.
+         TODO на будущее (владелец, 13.12.2026: «хорошо бы, но не сейчас»): Android. Android 14+ (API 34)
+         даёт PCM бит в бит на USB-ЦАП (`AudioMixerAttributes`, `MIXER_BEHAVIOR_BIT_PERFECT`); native DSD
+         и бит в бит на старых версиях — только свой драйвер USB Audio Class в пространстве
+         пользователя (`UsbManager` + libusb); DoP поверх пути бит в бит — может работать там, где
+         native нет.
        - Рассмотрено и отброшено: RAVENNA/AES67 (UDP-мультикаст и PTP браузеру недоступны),
          Diretta (закрытый протокол, SDK только для личного использования), WebRTC DataChannel со
          страницы на Pi (сигнализация через siteapp и NAT; расширение проще); DLNA/UPnP — может

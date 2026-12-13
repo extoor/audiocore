@@ -1,0 +1,1148 @@
+//! The player's worklet over the network: a WebSocket with the worklet's messages (JSON
+//! text frames; a stream's bytes — binary frames, its id first as 4 bytes little-endian),
+//! the sound to the device bit for bit.
+//!
+//! One controller at a time: its first message is `{ t: "hello", token }`, and a newer one
+//! takes over (the older is closed). A connection from a web page (any `Origin` but a
+//! browser extension's) is refused: a page can't reach a home network from HTTPS anyway,
+//! and no page should. The device is held only while there is sound to play: paused,
+//! stopped or ended, it is let go (other players — mpd, Roon — may take it), and a busy
+//! device is reported with the program holding it.
+//!
+//! Threads: one a connection (reads with a short timeout, writes what the audio thread
+//! sends it) and the audio thread, which owns the streams and the device (its blocking
+//! writes are the clock). The connection's messages go to the audio thread through a
+//! bounded channel: a fast sender waits, its socket fills, the page slows down.
+
+use crate::alsa::{self, Busy, Pcm};
+use crate::device::{self, DsdMode, Out};
+use crate::out;
+use crate::stream::{Kind, Start, Stream};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{ErrorKind, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
+use tungstenite::HandshakeError;
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::http::StatusCode;
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{Bytes, Message, WebSocket};
+
+/// The default port.
+pub const PORT: u16 = 7700;
+/// A WebSocket message at most (the page sends a stream in pieces of up to ~1 MB).
+const MAX_MESSAGE: usize = 4 << 20;
+/// Bytes a stream may hold not decoded yet (the page keeps at most 32 MB ahead).
+const MAX_AHEAD: usize = 64 << 20;
+/// Streams open at once (playing, the next one, a seek's new one, a spare).
+const MAX_STREAMS: usize = 4;
+/// Connections not past their hello yet, and how long one has for it.
+const MAX_UNKNOWN: usize = 4;
+const HELLO_WITHIN: Duration = Duration::from_secs(10);
+/// How often a connection looks for messages to send.
+const POLL: Duration = Duration::from_millis(10);
+/// A slow reader of ours is let go after this.
+const WRITE_WITHIN: Duration = Duration::from_secs(5);
+/// How often the position goes to the controller (as the worklet: ~0.1 s).
+const REPORT: Duration = Duration::from_millis(100);
+/// Seconds a stream holds before it is heard, until the page says (`prime`), and the bytes
+/// before its bitrate is known — the worklet's numbers.
+const PRIME: f64 = 3.0;
+const PRIME_UNKNOWN: u64 = 100_000;
+/// The audio thread's real-time priority (`SCHED_FIFO`).
+const REALTIME: i32 = 45;
+/// Sound written at once: a fiftieth of a second (a pause or a switch waits for no more).
+const CHUNKS_A_SECOND: u32 = 50;
+
+pub struct Options {
+    pub listen: String,
+    pub device: String,
+    pub mode: DsdMode,
+    pub token: String,
+    /// The sound to a file instead of the device (a check: as fast as it decodes).
+    pub dump: Option<String>,
+    /// The mDNS name's label (`<label>.local`); `None`: no mDNS.
+    pub mdns: Option<String>,
+}
+
+/// A message from a connection to the audio thread.
+enum Event {
+    /// A controller passed its hello: what it is sent goes through `Sender`.
+    Hello(u64, Sender<String>),
+    Cmd(u64, Cmd),
+    Data(u64, u32, Bytes),
+    Gone(u64),
+}
+
+/// The worklet's messages from the page.
+#[derive(Deserialize, Debug)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum Cmd {
+    Hello {
+        token: String,
+    },
+    Open {
+        id: u32,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        first: u64,
+        #[serde(default)]
+        skip: u64,
+        #[serde(default)]
+        target: u64,
+        #[serde(default)]
+        at: u64,
+        #[serde(default)]
+        trim: u64,
+        #[serde(default)]
+        prime: u64,
+        #[serde(default)]
+        seek: bool,
+    },
+    End {
+        id: u32,
+    },
+    Jump {
+        id: u32,
+        at: u64,
+    },
+    Prime {
+        id: u32,
+        #[serde(default)]
+        seconds: Option<f64>,
+        #[serde(default)]
+        bytes: u64,
+    },
+    Fail {
+        id: u32,
+    },
+    Play {
+        #[serde(default)]
+        id: Option<u32>,
+    },
+    Next {
+        #[serde(default)]
+        id: Option<u32>,
+    },
+    Drop {
+        id: u32,
+    },
+    Pause,
+    Resume,
+    Gapless {
+        #[serde(default)]
+        on: bool,
+    },
+    #[serde(other)]
+    Other,
+}
+
+pub fn serve(o: Options) -> Result<()> {
+    let listener = listen(&o.listen)?;
+    if let Some(label) = &o.mdns {
+        let port = listener.local_addr()?.port();
+        crate::mdns::start(&crate::mdns::Config {
+            label: label.clone(),
+            port,
+        });
+    }
+    match &o.dump {
+        Some(d) => qlog::info!("слушаю {}; звук — в файл {d}", o.listen),
+        // looked up again at each opening: a DAC switched on later, or plugged in anew
+        None => match alsa::device_path(&o.device) {
+            Ok(path) => qlog::info!(
+                "слушаю {}; устройство {} ({path}), DSD: {:?}",
+                o.listen,
+                o.device,
+                o.mode
+            ),
+            Err(e) => qlog::warn!(
+                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {:?}",
+                o.listen,
+                o.device,
+                o.mode
+            ),
+        },
+    }
+    let (tx, rx) = mpsc::sync_channel(256);
+    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone())?;
+    let dump = o.dump.clone();
+    std::thread::Builder::new()
+        .name("audio".into())
+        .spawn(move || {
+            // below the kernel's interrupt threads (50), above every ordinary program
+            if dump.is_none() && !alsa::realtime(REALTIME) {
+                qlog::warn!("поток звука — без приоритета реального времени (нужен RLIMIT_RTPRIO {REALTIME})");
+            }
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player.run(&rx)));
+            // no sound without it: the service starts over (its supervisor restarts it)
+            qlog::error!(
+                "поток звука остановился{}",
+                if r.is_err() { " (паника)" } else { "" }
+            );
+            std::process::exit(1);
+        })?;
+    let token: Arc<str> = o.token.into();
+    let unknown = Arc::new(AtomicUsize::new(0));
+    let mut n = 0u64;
+    for conn in listener.incoming() {
+        let Ok(conn) = conn else { continue };
+        if unknown.load(Ordering::Relaxed) >= MAX_UNKNOWN {
+            continue;
+        }
+        unknown.fetch_add(1, Ordering::Relaxed);
+        n += 1;
+        // counted until past its hello (or the thread never starts)
+        let pending = Unknown(unknown.clone());
+        let (tx, token) = (tx.clone(), token.clone());
+        let spawned = std::thread::Builder::new()
+            .name(format!("conn{n}"))
+            .spawn(move || {
+                let peer = conn
+                    .peer_addr()
+                    .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
+                match connection(conn, n, &tx, &token, pending) {
+                    Ok(()) => qlog::info!("{peer}: отключился"),
+                    Err(e) => qlog::warn!("{peer}: {e:#}"),
+                }
+            });
+        if let Err(e) = spawned {
+            qlog::error!("поток соединения не запускается: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// A TCP listener at `at`; the IPv6 any-address (`[::]`) takes IPv4 too (dual stack,
+/// whatever the system's default), and without IPv6 on the machine `0.0.0.0` is used.
+fn listen(at: &str) -> Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    use std::net::{SocketAddr, ToSocketAddrs};
+    let addr: SocketAddr = at
+        .to_socket_addrs()
+        .with_context(|| format!("{at}: не адрес"))?
+        .next()
+        .with_context(|| format!("{at}: не адрес"))?;
+    let open = |addr: SocketAddr| -> std::io::Result<TcpListener> {
+        let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+        s.set_reuse_address(true)?;
+        if let SocketAddr::V6(a) = addr
+            && a.ip().is_unspecified()
+        {
+            s.set_only_v6(false)?;
+        }
+        s.bind(&addr.into())?;
+        s.listen(16)?;
+        Ok(s.into())
+    };
+    match open(addr) {
+        Ok(l) => Ok(l),
+        Err(e)
+            if addr.ip() == std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+                && e.raw_os_error() == Some(libc::EAFNOSUPPORT) =>
+        {
+            let v4 = SocketAddr::from(([0, 0, 0, 0], addr.port()));
+            qlog::warn!("IPv6 нет: слушаю {v4}");
+            open(v4).with_context(|| format!("{v4}: не слушается"))
+        }
+        Err(e) => Err(e).with_context(|| format!("{at}: не слушается")),
+    }
+}
+
+/// A connection not past its hello: counted until dropped.
+struct Unknown(Arc<AtomicUsize>);
+
+impl Drop for Unknown {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The answer to an HTTP request that is not a WebSocket's.
+const UPGRADE_REQUIRED: &[u8] = b"HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\n\
+Connection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 47\r\n\r\n\
+quasar-sink: WebSocket only (ws://<host>:7700)\n";
+
+/// An address as it is: IPv4 through the dual-stack socket comes as `::ffff:a.b.c.d`.
+fn plain(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(a.ip().to_canonical(), a.port())
+}
+
+fn connection(
+    conn: TcpStream,
+    n: u64,
+    tx: &SyncSender<Event>,
+    token: &str,
+    pending: Unknown,
+) -> Result<()> {
+    let peer = plain(conn.peer_addr()?);
+    let _ = conn.set_nodelay(true);
+    conn.set_read_timeout(Some(HELLO_WITHIN))?;
+    conn.set_write_timeout(Some(WRITE_WITHIN))?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    // a plain HTTP request (a browser, curl) is told what this is, not just cut off
+    let raw = conn.try_clone()?;
+    let mut ws = match tungstenite::accept_hdr_with_config(conn, origin, Some(config)) {
+        Ok(ws) => ws,
+        Err(e) => {
+            if let HandshakeError::Failure(tungstenite::Error::Protocol(_)) = &e {
+                let _ = (&raw).write_all(UPGRADE_REQUIRED);
+            }
+            bail!("рукопожатие WebSocket: {e}");
+        }
+    };
+    let hello = match ws.read()? {
+        Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
+        _ => None,
+    };
+    match hello {
+        Some(Cmd::Hello { token: t }) if same(t.as_bytes(), token.as_bytes()) => {}
+        _ => {
+            let _ = ws.send(Message::text(json!({ "t": "denied" }).to_string()));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            bail!("отказ: не тот токен");
+        }
+    }
+    drop(pending);
+    qlog::info!("{peer}: пульт подключён");
+    let (otx, orx) = mpsc::channel();
+    tx.send(Event::Hello(n, otx))
+        .map_err(|_| anyhow!("поток звука остановлен"))?;
+    ws.get_mut().set_read_timeout(Some(POLL))?;
+    let r = pump(&mut ws, n, tx, &orx);
+    let _ = tx.send(Event::Gone(n));
+    r
+}
+
+/// Moves messages both ways until either side is gone.
+fn pump(
+    ws: &mut WebSocket<TcpStream>,
+    n: u64,
+    tx: &SyncSender<Event>,
+    orx: &Receiver<String>,
+) -> Result<()> {
+    let stopped = || anyhow!("поток звука остановлен");
+    loop {
+        match ws.read() {
+            Ok(Message::Text(t)) => match serde_json::from_str::<Cmd>(&t) {
+                Ok(c) => tx.send(Event::Cmd(n, c)).map_err(|_| stopped())?,
+                Err(e) => qlog::warn!("непонятное сообщение: {e}"),
+            },
+            Ok(Message::Binary(b)) if b.len() >= 4 => {
+                let id = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                tx.send(Event::Data(n, id, b.slice(4..)))
+                    .map_err(|_| stopped())?;
+            }
+            Ok(Message::Close(_)) => return Ok(()),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            // gone, with or without a closing handshake (a tab closed, a program stopped)
+            Err(
+                tungstenite::Error::ConnectionClosed
+                | tungstenite::Error::AlreadyClosed
+                | tungstenite::Error::Protocol(
+                    tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                ),
+            ) => {
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let mut wrote = false;
+        loop {
+            match orx.try_recv() {
+                Ok(s) => {
+                    ws.write(Message::text(s))?;
+                    wrote = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                // another controller took over
+                Err(TryRecvError::Disconnected) => {
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    return Ok(());
+                }
+            }
+        }
+        if wrote {
+            ws.flush()?;
+        }
+    }
+}
+
+/// Only a browser extension's page, or a program (no `Origin`), may connect.
+#[allow(clippy::result_large_err)] // tungstenite's callback type
+fn origin(req: &Request, res: Response) -> Result<Response, ErrorResponse> {
+    let Some(o) = req.headers().get("origin") else {
+        return Ok(res);
+    };
+    let o = o.to_str().unwrap_or("");
+    if [
+        "chrome-extension://",
+        "moz-extension://",
+        "safari-web-extension://",
+    ]
+    .iter()
+    .any(|p| o.starts_with(p))
+    {
+        return Ok(res);
+    }
+    qlog::warn!("отказ странице {o}");
+    let mut e = ErrorResponse::new(None);
+    *e.status_mut() = StatusCode::FORBIDDEN;
+    Err(e)
+}
+
+/// Equal, in a time that does not tell where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// A stream the page opened.
+struct Track {
+    stream: Stream,
+    /// Silent until enough is in (`prime`): at its start, after a seek, after a stall.
+    hold: bool,
+    /// The page's guess of the bytes `secs` are, before the bitrate is known.
+    prime: u64,
+    secs: f64,
+    /// `format` sent.
+    told: bool,
+    /// Opened for a seek: where it landed goes to the page (`seeked`).
+    seek: bool,
+    /// Given to the device: PCM frames; DSD bytes of a channel.
+    written: u64,
+    /// DSD bits in a frame of its PCM rate (0: PCM): the unit of its frame numbers.
+    decimation: u32,
+    /// Its frames a second (once `told`).
+    rate: u32,
+    /// AAC: the HE-AAC tools told.
+    tools: u32,
+    /// The offset asked for (`want`), once.
+    wanted: Option<u64>,
+    /// Reads that gave nothing with all of it in (a decoder that does not say it ended).
+    dry: u32,
+}
+
+impl Track {
+    /// Frames (of its rate) given to the device.
+    fn frames(&self) -> u64 {
+        if self.decimation > 0 {
+            self.written * 8 / u64::from(self.decimation)
+        } else {
+            self.written
+        }
+    }
+
+    /// The bytes that are the seconds it waits for (the worklet's `prime`).
+    fn primed(&self) -> bool {
+        if self.stream.all || self.secs <= 0.0 {
+            return true;
+        }
+        let kbps = if self.told { self.stream.bitrate() } else { 0 };
+        let need = if kbps > 0 {
+            self.prime.max((f64::from(kbps) * 125.0 * self.secs) as u64)
+        } else if self.prime > 0 {
+            self.prime
+        } else {
+            PRIME_UNKNOWN
+        };
+        self.stream.pending() as u64 >= need
+    }
+
+    fn ended(&mut self) -> bool {
+        if self.stream.ended() {
+            return true;
+        }
+        if self.stream.all && self.stream.pending() == 0 {
+            self.dry += 1;
+        }
+        self.dry > 2
+    }
+}
+
+/// Where the sound goes.
+enum Target {
+    Alsa(Pcm),
+    Dump(std::io::BufWriter<std::fs::File>),
+}
+
+struct Dev {
+    target: Target,
+    out: Out,
+    /// The last bytes written (as many as the device holds): what a pause cuts off.
+    tail: VecDeque<u8>,
+    tail_max: usize,
+    underruns: u32,
+}
+
+impl Dev {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        match &mut self.target {
+            Target::Alsa(p) => p.write(bytes, &mut self.underruns)?,
+            Target::Dump(f) => f.write_all(bytes)?,
+        }
+        if self.tail_max > 0 {
+            self.tail.extend(bytes);
+            let over = self.tail.len().saturating_sub(self.tail_max);
+            self.tail.drain(..over);
+        }
+        Ok(())
+    }
+
+    /// Frames written and not played yet.
+    fn delay(&self) -> u64 {
+        match &self.target {
+            Target::Alsa(p) => p.delay(),
+            Target::Dump(_) => 0,
+        }
+    }
+
+    fn cut(&mut self) {
+        if let Target::Alsa(p) = &mut self.target
+            && let Err(e) = p.cut()
+        {
+            qlog::warn!("сброс буфера ЦАП: {e:#}");
+        }
+        self.tail.clear();
+    }
+
+    /// Lets the device go; `drain`: what is in it plays out first.
+    fn close(mut self, drain: bool) {
+        match &mut self.target {
+            Target::Alsa(p) if drain => {
+                if let Err(e) = p.drain() {
+                    qlog::warn!("ЦАП: {e:#}");
+                }
+            }
+            Target::Dump(f) => {
+                let _ = f.flush();
+            }
+            Target::Alsa(_) => {}
+        }
+        if self.underruns > 0 {
+            qlog::warn!("опустошений буфера ЦАП: {}", self.underruns);
+        }
+    }
+}
+
+struct Player {
+    /// The device as named (`hw:CARD=DAC,DEV=0`), and its file when last opened.
+    spec: String,
+    path: String,
+    mode: DsdMode,
+    dump: Option<String>,
+    /// The controller: its number and what goes to it.
+    ctl: Option<(u64, Sender<String>)>,
+    tracks: HashMap<u32, Track>,
+    cur: Option<u32>,
+    next: Option<u32>,
+    paused: bool,
+    gapless: bool,
+    dev: Option<Dev>,
+    /// How the device is opened for each kind of stream (asking it takes it a moment).
+    memo: HashMap<Kind, Out>,
+    /// What a pause cut off: played first when the sound goes on (in the same format).
+    refeed: Vec<u8>,
+    refeed_out: Option<Out>,
+    /// DoP markers and part-groups go on across writes; anew after a cut.
+    conv: out::Dsd,
+    /// The stream it said "waiting" for (once a stall).
+    waiting: Option<u32>,
+    reported: Instant,
+    pcm: Vec<f32>,
+    dsd: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl Player {
+    fn new(spec: String, mode: DsdMode, dump: Option<String>) -> Result<Self> {
+        Ok(Self {
+            spec,
+            path: String::new(),
+            mode,
+            dump,
+            ctl: None,
+            tracks: HashMap::new(),
+            cur: None,
+            next: None,
+            paused: false,
+            gapless: true,
+            dev: None,
+            memo: HashMap::new(),
+            refeed: Vec::new(),
+            refeed_out: None,
+            conv: out::Dsd::new(),
+            waiting: None,
+            reported: Instant::now(),
+            pcm: Vec::new(),
+            dsd: Vec::new(),
+            bytes: Vec::new(),
+        })
+    }
+
+    fn run(&mut self, rx: &Receiver<Event>) {
+        loop {
+            // nothing to write: wait for a message (or the time to report, to let the
+            // device go)
+            if !self.sounding() {
+                match rx.recv_timeout(REPORT) {
+                    Ok(e) => self.event(e),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            // what came meanwhile (bounded: the sound goes on between)
+            for _ in 0..64 {
+                match rx.try_recv() {
+                    Ok(e) => self.event(e),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            self.step();
+            self.report();
+            self.let_go();
+        }
+    }
+
+    /// There is sound to write now.
+    fn sounding(&self) -> bool {
+        !self.paused
+            && self
+                .cur
+                .and_then(|id| self.tracks.get(&id))
+                .is_some_and(|t| !t.hold || t.primed())
+    }
+
+    fn send(&mut self, v: &Value) {
+        if let Some((_, tx)) = &self.ctl
+            && tx.send(v.to_string()).is_err()
+        {
+            self.ctl = None;
+        }
+    }
+
+    fn event(&mut self, e: Event) {
+        let ours =
+            |n: u64, ctl: &Option<(u64, Sender<String>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
+        match e {
+            Event::Hello(n, tx) => {
+                if self.ctl.is_some() {
+                    qlog::info!("новый пульт: прежний отключён");
+                }
+                self.stop();
+                // the device may have changed meanwhile
+                self.memo.clear();
+                self.ctl = Some((n, tx));
+                self.send(&json!({
+                    "t": "hello",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "dsd": format!("{:?}", self.mode).to_lowercase(),
+                }));
+                // as the worklet does first: the engine's version, for the player's About
+                self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
+            }
+            Event::Gone(n) if ours(n, &self.ctl) => {
+                self.ctl = None;
+                self.stop();
+            }
+            Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),
+            Event::Data(n, id, b) if ours(n, &self.ctl) => self.data(id, &b),
+            _ => {}
+        }
+    }
+
+    /// Everything stops and is forgotten; the device is let go.
+    fn stop(&mut self) {
+        self.tracks.clear();
+        self.cur = None;
+        self.next = None;
+        self.paused = false;
+        self.refeed.clear();
+        self.waiting = None;
+        if let Some(mut d) = self.dev.take() {
+            d.cut();
+            d.close(false);
+            qlog::info!("ЦАП свободен");
+        }
+    }
+
+    fn command(&mut self, c: Cmd) {
+        match c {
+            Cmd::Open {
+                id,
+                kind,
+                first,
+                skip,
+                target,
+                at,
+                trim,
+                prime,
+                seek,
+            } => {
+                let kind = kind.unwrap_or_else(|| "mp3".into());
+                if self.tracks.len() >= MAX_STREAMS && !self.tracks.contains_key(&id) {
+                    self.send(
+                        &json!({ "t": "error", "id": id, "message": "слишком много потоков" }),
+                    );
+                    return;
+                }
+                let start = Start {
+                    first,
+                    skip,
+                    target,
+                    at,
+                    trim,
+                };
+                match Stream::new(&kind, start) {
+                    Ok(stream) => {
+                        self.tracks.insert(
+                            id,
+                            Track {
+                                stream,
+                                hold: true,
+                                prime,
+                                secs: PRIME,
+                                told: false,
+                                seek,
+                                written: 0,
+                                decimation: 0,
+                                rate: 0,
+                                tools: 0,
+                                wanted: None,
+                                dry: 0,
+                            },
+                        );
+                    }
+                    Err(_) => self.send(&json!({ "t": "unsupported", "id": id, "kind": kind })),
+                }
+            }
+            Cmd::End { id } => {
+                if let Some(t) = self.tracks.get_mut(&id) {
+                    t.stream.finish();
+                }
+                self.want(id);
+            }
+            Cmd::Jump { id, at } => {
+                if let Some(t) = self.tracks.get_mut(&id) {
+                    t.stream.jump(at);
+                    t.wanted = None;
+                }
+            }
+            Cmd::Prime { id, seconds, bytes } => {
+                if let Some(t) = self.tracks.get_mut(&id) {
+                    t.prime = bytes;
+                    if let Some(s) = seconds.filter(|s| s.is_finite() && *s >= 0.0) {
+                        t.secs = s;
+                    }
+                }
+            }
+            Cmd::Fail { id } => {
+                if self.tracks.contains_key(&id) {
+                    self.send(&json!({ "t": "error", "id": id }));
+                }
+            }
+            Cmd::Play { id } => {
+                let id = id.filter(|i| self.tracks.contains_key(i));
+                if let Some(t) = id.and_then(|i| self.tracks.get_mut(&i)) {
+                    t.hold = true;
+                }
+                if let Some(c) = self.cur
+                    && Some(c) != id
+                {
+                    self.tracks.remove(&c);
+                }
+                if self.next == id {
+                    self.next = None;
+                }
+                self.cur = id;
+                self.waiting = None;
+                // a switch or a seek: what the device still holds is the old sound
+                self.refeed.clear();
+                self.conv = out::Dsd::new();
+                if let Some(d) = &mut self.dev {
+                    d.cut();
+                }
+            }
+            Cmd::Next { id } => {
+                let id = id.filter(|i| self.tracks.contains_key(i));
+                if let Some(n) = self.next
+                    && Some(n) != id
+                {
+                    self.tracks.remove(&n);
+                }
+                self.next = id;
+            }
+            Cmd::Drop { id } => {
+                self.tracks.remove(&id);
+                if self.cur == Some(id) {
+                    self.cur = None;
+                    if let Some(d) = &mut self.dev {
+                        d.cut();
+                    }
+                }
+                if self.next == Some(id) {
+                    self.next = None;
+                }
+            }
+            Cmd::Pause => {
+                if !self.paused {
+                    self.paused = true;
+                    self.pause();
+                }
+            }
+            Cmd::Resume => self.paused = false,
+            Cmd::Gapless { on } => self.gapless = on,
+            Cmd::Hello { .. } | Cmd::Other => {}
+        }
+    }
+
+    fn data(&mut self, id: u32, b: &[u8]) {
+        let Some(t) = self.tracks.get_mut(&id) else {
+            return;
+        };
+        if t.stream.pending() + b.len() > MAX_AHEAD {
+            self.tracks.remove(&id);
+            self.send(
+                &json!({ "t": "error", "id": id, "message": "поток слишком далеко впереди" }),
+            );
+            return;
+        }
+        t.stream.push(b);
+        self.want(id);
+    }
+
+    /// AAC in MP4: the bytes it needs from elsewhere in the file, asked once.
+    fn want(&mut self, id: u32) {
+        let Some(t) = self.tracks.get_mut(&id) else {
+            return;
+        };
+        if let Some(at) = t.stream.want()
+            && t.wanted != Some(at)
+        {
+            t.wanted = Some(at);
+            self.send(&json!({ "t": "want", "id": id, "at": at }));
+        }
+    }
+
+    /// Paused: the device is let go; what it held and had not played is kept for later.
+    fn pause(&mut self) {
+        let Some(mut d) = self.dev.take() else {
+            return;
+        };
+        let fb = d.out.format.bytes() * 2;
+        let keep = (usize::try_from(d.delay()).unwrap_or(0) * fb).min(d.tail.len());
+        self.refeed.clear();
+        self.refeed.extend(d.tail.range(d.tail.len() - keep..));
+        self.refeed_out = Some(d.out);
+        d.cut();
+        d.close(false);
+        qlog::info!("пауза: ЦАП свободен");
+    }
+
+    fn wait(&mut self, id: u32) {
+        if self.waiting != Some(id) {
+            self.waiting = Some(id);
+            self.send(&json!({ "t": "waiting", "id": id }));
+        }
+    }
+
+    /// Writes the next piece of sound of the stream playing.
+    fn step(&mut self) {
+        if self.paused {
+            return;
+        }
+        let Some(id) = self.cur else { return };
+        let Some(t) = self.tracks.get_mut(&id) else {
+            self.cur = None;
+            return;
+        };
+        if t.hold {
+            if !t.primed() {
+                self.wait(id);
+                return;
+            }
+            t.hold = false;
+        }
+        let dsd = t.stream.is_dsd();
+        let n = match t.stream.kind() {
+            Some(Kind::Pcm { rate, .. }) => {
+                let k = 2 * (rate / CHUNKS_A_SECOND).max(64) as usize;
+                self.pcm.resize(k, 0.0);
+                t.stream.read_pcm(&mut self.pcm)
+            }
+            Some(Kind::Dsd { rate, .. }) => {
+                let k = 2 * (rate / 8 / CHUNKS_A_SECOND).max(64) as usize;
+                self.dsd.resize(k, 0);
+                t.stream.read_dsd(&mut self.dsd)
+            }
+            // the first read: the kind is known after it
+            None if dsd => {
+                self.dsd.resize(16_384, 0);
+                t.stream.read_dsd(&mut self.dsd)
+            }
+            None => {
+                self.pcm.resize(4_096, 0.0);
+                t.stream.read_pcm(&mut self.pcm)
+            }
+        };
+        if n == 0 {
+            if t.ended() {
+                self.end(id);
+            } else {
+                // the bytes ran out before the end: a few seconds are waited for again
+                t.hold = true;
+                self.want(id);
+                self.wait(id);
+            }
+            return;
+        }
+        self.waiting = None;
+        let Some(kind) = t.stream.kind() else { return };
+        if let Kind::Dsd { decimation, .. } = kind {
+            t.decimation = decimation;
+        }
+        if !t.told
+            && let Some(f) = t.stream.facts()
+        {
+            t.told = true;
+            t.rate = f.rate;
+            let landed = t.seek.then(|| t.stream.landed()).flatten();
+            let rate = f.rate;
+            let mut v = serde_json::to_value(&f).unwrap_or_default();
+            v["t"] = json!("format");
+            v["id"] = json!(id);
+            self.send(&v);
+            if let Some(at) = landed {
+                self.send(&json!({ "t": "seeked", "id": id, "at": at as f64 / f64::from(rate) }));
+            }
+        }
+        // AAC: the tools of HE-AAC as they show (parametric stereo may start later)
+        if let Some(t) = self.tracks.get_mut(&id) {
+            let tools = t.stream.tools();
+            if tools & !t.tools != 0 {
+                t.tools |= tools;
+                let (tools, rate) = (t.tools, t.rate);
+                self.send(&json!({ "t": "tools", "id": id, "tools": tools, "rate": rate }));
+            }
+        }
+        let out = match self.device(kind) {
+            Ok(o) => o,
+            Err(e) => {
+                let busy = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<Busy>())
+                    .map(|b| b.to_string());
+                qlog::warn!("{e:#}");
+                self.send(
+                    &json!({ "t": "error", "id": id, "message": format!("{e:#}"), "busy": busy }),
+                );
+                self.tracks.remove(&id);
+                self.cur = None;
+                return;
+            }
+        };
+        self.bytes.clear();
+        match kind {
+            Kind::Pcm { bits, .. } => out::pcm(&self.pcm[..n], bits, out.format, &mut self.bytes),
+            Kind::Dsd { .. } => {
+                self.conv
+                    .convert(&self.dsd[..n], out.format, out.dop, &mut self.bytes)
+            }
+        }
+        let Some(d) = &mut self.dev else { return };
+        let refeed = std::mem::take(&mut self.refeed);
+        let r = d.write(&refeed).and_then(|()| d.write(&self.bytes));
+        if let Err(e) = r {
+            qlog::error!("ЦАП: {e:#}");
+            self.send(&json!({ "t": "error", "id": id, "message": format!("ЦАП: {e:#}") }));
+            if let Some(d) = self.dev.take() {
+                d.close(false);
+            }
+            self.tracks.remove(&id);
+            self.cur = None;
+            return;
+        }
+        if let Some(t) = self.tracks.get_mut(&id) {
+            t.written += n as u64 / 2;
+        }
+    }
+
+    /// The stream played out: with gapless, the next one goes on at once.
+    fn end(&mut self, id: u32) {
+        let next = if self.gapless { self.next } else { None };
+        self.next = None;
+        self.send(&json!({ "t": "ended", "id": id, "next": next }));
+        self.tracks.remove(&id);
+        self.cur = next;
+        match next.and_then(|n| self.tracks.get_mut(&n)) {
+            Some(t) => t.hold = false,
+            // nothing follows: what the device holds plays out, and it is let go
+            None => self.let_go(),
+        }
+    }
+
+    /// The device opened for `kind` (as it is, or anew: another format plays out first).
+    fn device(&mut self, kind: Kind) -> Result<Out> {
+        if self.dump.is_none() {
+            let path = alsa::device_path(&self.spec)?;
+            // another card under the name: what it takes is asked anew
+            if path != self.path {
+                self.memo.clear();
+                self.path = path;
+            }
+        }
+        let out = match self.memo.get(&kind) {
+            Some(&o) => o,
+            None => {
+                let o = if self.dump.is_some() {
+                    device::assume(kind, self.mode)
+                } else {
+                    // asking the device needs it free
+                    if let Some(d) = self.dev.take() {
+                        d.close(true);
+                    }
+                    device::choose(&self.path, kind, self.mode)?
+                };
+                self.memo.insert(kind, o);
+                o
+            }
+        };
+        if self.dev.as_ref().is_some_and(|d| d.out == out) {
+            return Ok(out);
+        }
+        if let Some(d) = self.dev.take() {
+            d.close(true);
+            self.conv = out::Dsd::new();
+        }
+        if self.refeed_out != Some(out) {
+            self.refeed.clear();
+        }
+        let (target, tail_max, what) = match &self.dump {
+            Some(f) => {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(f)
+                    .with_context(|| format!("{f}: не открывается"))?;
+                (Target::Dump(std::io::BufWriter::new(file)), 0, f.clone())
+            }
+            None => {
+                let p = device::open(&self.path, out)?;
+                let tail = usize::try_from(p.buffer).unwrap_or(0) * out.format.bytes() * 2;
+                let what = format!(
+                    "{}, буфер {} кадров, период {}",
+                    self.path, p.buffer, p.period
+                );
+                (Target::Alsa(p), tail, what)
+            }
+        };
+        qlog::info!("ЦАП: {} ({what})", out.describe());
+        self.send(&json!({
+            "t": "out",
+            "format": out.format.name(),
+            "rate": out.rate,
+            "dop": out.dop,
+        }));
+        self.dev = Some(Dev {
+            target,
+            out,
+            tail: VecDeque::with_capacity(tail_max),
+            tail_max,
+            underruns: 0,
+        });
+        Ok(out)
+    }
+
+    /// The position (frames of the stream heard: given to the device, less what it still
+    /// holds) and the bytes held, as the worklet's `time`.
+    fn report(&mut self) {
+        if self.reported.elapsed() < REPORT {
+            return;
+        }
+        self.reported = Instant::now();
+        let Some(id) = self.cur else { return };
+        let Some(t) = self.tracks.get(&id) else {
+            return;
+        };
+        let (held, dev_rate) = match &self.dev {
+            Some(d) => {
+                let fb = (d.out.format.bytes() * 2) as u64;
+                (d.delay() + self.refeed.len() as u64 / fb, d.out.rate)
+            }
+            None => (0, 1),
+        };
+        let rate = if t.rate > 0 { t.rate } else { dev_rate };
+        let held = held * u64::from(rate) / u64::from(dev_rate.max(1));
+        let next = self
+            .next
+            .and_then(|n| self.tracks.get(&n).map(|x| (n, x.stream.pending())));
+        let v = json!({
+            "t": "time",
+            "id": id,
+            "frames": t.frames().saturating_sub(held),
+            "pending": t.stream.pending(),
+            "nextId": next.map(|n| n.0),
+            "nextPending": next.map_or(0, |n| n.1),
+        });
+        self.send(&v);
+    }
+
+    /// Nothing plays: what the device holds plays out, and it is let go.
+    fn let_go(&mut self) {
+        if self.cur.is_none()
+            && let Some(d) = self.dev.take()
+        {
+            d.close(true);
+            qlog::info!("ЦАП свободен");
+        }
+    }
+}
+
+/// A new pairing token: 32 random bytes, hex.
+pub fn new_token() -> Result<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("случайные байты: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The token from `file` (it must not be readable by others).
+pub fn read_token(file: &str) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(file).with_context(|| format!("{file}: нет файла токена"))?;
+    if m.mode() & 0o077 != 0 {
+        qlog::warn!("{file}: его читают и другие пользователи (нужно 0600)");
+    }
+    let t = std::fs::read_to_string(file)?.trim().to_string();
+    if t.len() < 32 {
+        bail!("{file}: токен короче 32 знаков");
+    }
+    Ok(t)
+}
+
+/// Writes a new token to `file` (0600) and returns it.
+pub fn write_token(file: &str) -> Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let t = new_token()?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(file)
+        .with_context(|| format!("{file}: не создаётся"))?;
+    writeln!(f, "{t}")?;
+    Ok(t)
+}

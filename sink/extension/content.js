@@ -1,0 +1,47 @@
+// quasar-sink: the content script on the sites the visitor allowed (see popup.js). It tells
+// the page that the extension is here (data-quasar-sink on <html>) and answers the page's
+// window messages { quasarSink: ... } of its own origin:
+//   "devices" → { quasarSink: "devices", list: [{ id, name }] } (and again on each change):
+//               the names only, never an address or a token;
+//   "connect", n, device → a hidden frame of the extension (bridge.html) opens the
+//               WebSocket to the device and gets one end of a MessageChannel, the page
+//               the other: { quasarSink: "port", n } with the port (or an error);
+//   "close", n → that frame removed (its connection ends with it).
+// The frame does the network: a page on HTTPS may not open ws:// itself (mixed content).
+(() => {
+  "use strict";
+  const KEY = "quasarSink";
+  document.documentElement.setAttribute("data-quasar-sink", chrome.runtime.getManifest().version);
+  const frames = new Map();
+  const tell = (m, ports) => window.postMessage(Object.assign({ [KEY]: "port" }, m), location.origin, ports || []);
+  const devices = () => chrome.storage.local.get("names").then(({ names }) => {
+    const list = Array.isArray(names) ? names : [];
+    window.postMessage({ [KEY]: "devices", list }, location.origin);
+  });
+  chrome.storage.onChanged.addListener((c, area) => { if (area === "local" && c.names) devices(); });
+  window.addEventListener("message", (e) => {
+    const m = e.data;
+    if (e.source !== window || e.origin !== location.origin || !m || typeof m[KEY] !== "string") return;
+    if (m[KEY] === "devices") devices();
+    else if (m[KEY] === "connect" && Number.isInteger(m.n) && typeof m.device === "string" && !frames.has(m.n)) {
+      if (frames.size >= 4) { tell({ n: m.n, error: "too many connections" }); return; }
+      const f = document.createElement("iframe");
+      f.src = chrome.runtime.getURL("bridge.html");
+      f.setAttribute("aria-hidden", "true");
+      f.tabIndex = -1;
+      f.style.cssText = "position:fixed;width:0;height:0;border:0;visibility:hidden";
+      frames.set(m.n, f);
+      f.addEventListener("load", () => {
+        const ch = new MessageChannel();
+        // to the extension's own origin (the frame's address is a per-session one,
+        // use_dynamic_url: unguessable, so no other page can frame it)
+        f.contentWindow.postMessage({ [KEY]: "port", device: m.device }, `chrome-extension://${chrome.runtime.id}`, [ch.port1]);
+        tell({ n: m.n }, [ch.port2]);
+      }, { once: true });
+      document.documentElement.appendChild(f);
+    } else if (m[KEY] === "close" && frames.has(m.n)) {
+      frames.get(m.n).remove();
+      frames.delete(m.n);
+    }
+  });
+})();

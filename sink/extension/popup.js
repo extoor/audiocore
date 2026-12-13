@@ -1,0 +1,127 @@
+// quasar-sink: the extension's window. Devices (a name, a ws:// address, the token that
+// `quasar-sink token --new` wrote on the device) and the sites whose pages may use them.
+// Kept in chrome.storage.local: "devices" [{ id, name, url, token }], "names" [{ id, name }]
+// (what pages are told), "sites" [origin]. A site allowed: the browser's permission for
+// it and the content script registered there.
+"use strict";
+const t = (k, ...a) => chrome.i18n.getMessage(k, a.map(String)) || k;
+const $ = (s) => document.querySelector(s);
+const form = $("#form"), said = $("#said");
+document.querySelectorAll("[data-t]").forEach((e) => { e.textContent = t(e.dataset.t); });
+document.documentElement.lang = chrome.i18n.getUILanguage().split("-")[0];
+
+const load = () => chrome.storage.local.get(["devices", "sites"])
+  .then(({ devices = [], sites = [] }) => ({ devices, sites }));
+const keep = (devices) => chrome.storage.local.set({ devices, names: devices.map(({ id, name }) => ({ id, name })) });
+const say = (text, how = "") => { said.textContent = text; said.className = how; };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+
+// The device answers? hello with its token, as the bridge does.
+function check(dev) {
+  say(t("checking"));
+  return new Promise((done) => {
+    let ws;
+    try { ws = new WebSocket(dev.url); } catch { say(t("unreachable"), "bad"); done(); return; }
+    const timer = setTimeout(() => { ws.close(); say(t("unreachable"), "bad"); done(); }, 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ t: "hello", token: dev.token }));
+    ws.onmessage = (m) => {
+      let v = {};
+      try { v = JSON.parse(m.data); } catch { /* not ours */ }
+      if (v.t === "hello") say(t("ok", v.version || "?", v.dsd || "?"), "good");
+      else if (v.t === "denied") say(t("denied"), "bad");
+      else return;
+      clearTimeout(timer);
+      ws.close();
+      done();
+    };
+    ws.onerror = () => { clearTimeout(timer); say(t("unreachable"), "bad"); done(); };
+  });
+}
+
+async function show() {
+  const { devices, sites } = await load();
+  const list = $("#devices");
+  list.replaceChildren(...(devices.length ? devices.map((d) => {
+    const li = el("li");
+    const edit = el("button", "link n", d.name);
+    edit.onclick = () => {
+      form.elements.name.value = d.name;
+      form.elements.url.value = d.url;
+      form.elements.token.value = d.token;
+      form.elements.id.value = d.id;
+      $("#submit").textContent = t("save");
+    };
+    const test = el("button", "", t("check"));
+    test.onclick = () => check(d);
+    const drop = el("button", "", t("remove"));
+    drop.onclick = async () => { await keep((await load()).devices.filter((x) => x.id !== d.id)); show(); };
+    li.append(edit, el("span", "u", d.url), test, drop);
+    return li;
+  }) : [el("li", "none", t("none"))]));
+
+  const sl = $("#sites");
+  sl.replaceChildren(...(sites.length ? sites.map((origin) => {
+    const li = el("li");
+    const drop = el("button", "", t("remove"));
+    drop.onclick = () => forbid(origin);
+    li.append(el("span", "u", origin), drop);
+    return li;
+  }) : [el("li", "none", t("none"))]));
+
+  // the tab's site, to allow (http only for a local address: the site itself is HTTPS)
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  let origin = "";
+  try { origin = new URL(tab.url).origin; } catch { /* no page */ }
+  const ok = /^https:\/\//.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+  const allow = $("#allow");
+  allow.hidden = !ok || sites.includes(origin);
+  $("#nosite").hidden = ok;
+  allow.textContent = t("allow", origin);
+  allow.onclick = () => permit(origin, tab.id);
+}
+
+const scriptId = (origin) => `site:${origin}`;
+async function permit(origin, tabId) {
+  // asked in the click itself: the browser shows its own question
+  const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
+  if (!granted) return;
+  const id = scriptId(origin);
+  const there = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
+  if (!there.length) {
+    await chrome.scripting.registerContentScripts([{ id, matches: [`${origin}/*`], js: ["content.js"],
+      runAt: "document_start", persistAcrossSessions: true }]);
+  }
+  const { sites } = await load();
+  if (!sites.includes(origin)) await chrome.storage.local.set({ sites: [...sites, origin] });
+  if (tabId) chrome.tabs.reload(tabId);
+  show();
+}
+async function forbid(origin) {
+  await chrome.scripting.unregisterContentScripts({ ids: [scriptId(origin)] }).catch(() => {});
+  await chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => {});
+  const { sites } = await load();
+  await chrome.storage.local.set({ sites: sites.filter((s) => s !== origin) });
+  show();
+}
+
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  const f = form.elements;
+  const d = { id: f.id.value || crypto.randomUUID(), name: f.name.value.trim(), url: f.url.value.trim(), token: f.token.value.trim() };
+  if (!d.name || d.name.length > 40) { say(t("badName"), "bad"); return; }
+  let u = null;
+  try { u = new URL(d.url); } catch { /* checked below */ }
+  if (!u || !/^wss?:$/.test(u.protocol) || u.pathname !== "/" || u.search || u.username) { say(t("badUrl"), "bad"); return; }
+  d.url = `${u.protocol}//${u.host}`;
+  if (!/^[0-9a-f]{64}$/i.test(d.token)) { say(t("badToken"), "bad"); return; }
+  const { devices } = await load();
+  const at = devices.findIndex((x) => x.id === d.id);
+  if (at >= 0) devices[at] = d; else devices.push(d);
+  await keep(devices);
+  form.reset();
+  f.id.value = "";
+  $("#submit").textContent = t("add");
+  await show();
+  check(d);
+};
+show();

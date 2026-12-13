@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<meta charset="utf-8">
+<title>quasar-sink</title>
+<link rel="stylesheet" href="popup.css">
+<body>
+<h1>╔═ quasar-sink ═╗</h1>
+<h2 data-t="devices"></h2>
+<ul id="devices"></ul>
+<form id="form" autocomplete="off">
+  <label><span data-t="name"></span><input name="name" maxlength="40" placeholder="Pi"></label>
+  <label><span data-t="address"></span><input name="url" placeholder="ws://quasar-<host>.local:7700"></label>
+  <label><span data-t="token"></span><input name="token" type="password" spellcheck="false"></label>
+  <input type="hidden" name="id">
+  <p class="row"><button data-t="add" id="submit"></button><span id="said" role="status"></span></p>
+</form>
+<h2 data-t="sites"></h2>
+<ul id="sites"></ul>
+<p class="row"><button id="allow" hidden></button><span id="nosite" data-t="noSite" hidden></span></p>
+<p class="hint" data-t="hint"></p>
+<script src="popup.js"></script>
+</body>
+</html>

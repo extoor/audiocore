@@ -407,7 +407,10 @@
          покрывает, проверить на настоящем USB-ЦАПе (`/proc/asound/cardN/stream0`, DSD64–DSD512);
          macOS — CoreAudio native DSD не умеет, только DoP (свой драйвер USB Audio в обход CoreAudio —
          исследовать отдельно, тяжело); Windows — native только через ASIO драйвера ЦАПа (SDK
-         Steinberg — проверить лицензию), WASAPI — DoP. Какие ОС важны — спрошено у владельца.
+         Steinberg — проверить лицензию: исходники SDK распространять нельзя), WASAPI exclusive — PCM бит
+         в бит и DoP, если ASIO нет. Решено владельцем (13.12.2026): `quasar-sink` — на Linux, macOS и
+         Windows, с USB-ЦАП, native DSD там, где система позволяет; выпуски — linux amd64/arm64,
+         darwin amd64/arm64, windows amd64. Порядок работы — спросить владельца.
        - Рассмотрено и отброшено: RAVENNA/AES67 (UDP-мультикаст и PTP браузеру недоступны),
          Diretta (закрытый протокол, SDK только для личного использования), WebRTC DataChannel со
          страницы на Pi (сигнализация через siteapp и NAT; расширение проще); DLNA/UPnP — может

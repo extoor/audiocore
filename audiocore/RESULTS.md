@@ -7,8 +7,9 @@ there are files. A record of measurements, not a specification: each section say
 was run, against which version, and how to run it again (the commands are in
 [README.md](README.md#tests)). The real files are not in the repository.
 
-A full run of every format by one command is still to come (the roadmap's last engine
-item); until then each format's section is filled by its own tools.
+A full run of every format by one command: `utils/audiocore-results.sh` (described in
+[utils/README.md](../utils/README.md)); its last run is the section *Full run* below. The
+older sections are each format's own checks, kept for their detail.
 
 ## Summary
 
@@ -22,23 +23,73 @@ item); until then each format's section is filled by its own tools.
 | Ogg Opus (SILK, CELT, hybrid), chained Ogg | libopus; FFmpeg | 71.5–84.4 dB, SILK bit for bit (FFmpeg's own 17–74); the same length | to the sample (SILK 70 dB) | 58–474× | 0.13.0, 12.12.2026 |
 | DSD (DSF, DSDIFF) | exact f64 filter; FFmpeg, mpv | 122–124 dB (FFmpeg, mpv 107–110 dB) | to the sample, bit for bit | 25–36× (native) | 0.10.0, 06.12.2026 |
 | DST (compressed DSDIFF) | ISO/IEC 14496-26 reference outputs; FFmpeg | all 21 streams bit for bit (FFmpeg 12) | by the index, to the sample, bit for bit | stereo 7×, 6 channels 2× | 0.13.0, 12.12.2026 |
-| FLAC | FFmpeg | bit for bit | to the sample | — | — |
-| WAV (8–32 bits, float) | FFmpeg | bit for bit | to the frame | — | — |
-| MP3 | FFmpeg; `nanomp3::decode_all` | above 120 dB, the same length; bit for bit with `decode_all` | by the bitrate, end by the LAME tag | — | — |
-| VGM (OPL, OPL2, OPL3) | C++ ymfm; a reference render | ymfm bit for bit; render: the same level, wave correlation ~0.9 | from the start, silent | — | — |
-| TFC (2 × YM2203) | a reference render | length to the frame, level 1%, loudness 0.99, wave 0.95 | from the start, silent | — | — |
-| E-Tracker (SAA1099) | a reference render | length to the frame, the pitches, loudness 0.96 | from the start, silent | — | — |
-| MIDI (SoundFont) | FluidSynth, the same SoundFont | loudness 0.98–0.99, octaves ~1 dB | the controllers, no notes | — | — |
-| AY: STP, PT2, PT1, ST3, SQT, ASC | register dumps of a reference player | every file of the library matches | to a frame | — | — |
-| AY: PT3 | the same | 447 of 452 files match | to a frame | — | — |
-| AY: STC | the same | 145 of 146 files match | to a frame | — | — |
+| FLAC (16, 24 bits at 96 kHz, 5.1) | FFmpeg | bit for bit | to the sample, bit for bit (9 of 9) | 108–449× (native) | 0.13.1, 13.12.2026 |
+| WAV (8–32 bits, float, mono, 5.1) | FFmpeg | bit for bit | bit for bit (15 of 15) | 1643–4113× (native) | 0.13.1, 13.12.2026 |
+| MP3 (MPEG-1 CBR and VBR, MPEG-2, 2.5) | FFmpeg; `nanomp3::decode_all` | 119.8–121.0 dB, the same length; bit for bit with `decode_all` | by the bitrate, the samples bit for bit (12 of 12) | 608–3493× (native) | 0.13.1, 13.12.2026 |
+| VGM (OPL, OPL2, OPL3) | C++ ymfm; reference renders | ymfm bit for bit; renders of an OPL2 and an OPL3 piece: the length exact, the loudness follows at 0.965–0.969 (200 ms: 0.99), waves 0.62–0.83; OPL2 at half the reference's level | from the start, silent | 46–74× (native) | 0.13.1, 13.12.2026 |
+| TFC (2 × YM2203) | a reference render | the length to the frame, the level 0.99, the loudness follows at 0.98, the wave 0.65 | from the start, silent | 76× (native) | 0.13.1, 13.12.2026 |
+| E-Tracker (SAA1099) | reference renders | 2 files: the length to the frame, the level 1.00–1.01, the loudness follows at 0.85–0.93 (the noise is random) | from the start, silent | 87–104× (native) | 0.13.1, 13.12.2026 |
+| MIDI (SoundFont) | FluidSynth, the same SoundFont | the loudness follows at 0.95 (200 ms: 0.985), the wave 0.81; octaves ~1 dB | the controllers, no notes | 85× (native) | 0.13.1, 13.12.2026 |
+| Tracker modules (MOD, XM) | reference renders | 301 of the library: the length to 0.05 s in 198, within 2% in 284; the loudness follows at a median of 0.90 (200 ms: 0.96); 3 end at once (see *Full run*) | inside the module | 30–276× (native) | 0.13.1, 13.12.2026 |
+| AY: PT2, PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX, AYC | register dumps of a reference player | every file (PT2 124, PT1 6, ST3 6, the rest 1–3) | to a frame | 29–75× (native) | 0.13.1, 13.12.2026 |
+| AY: STP | the same | 80 of 89 files match (the others: an ornament's phase, 5–538 frames) | to a frame | — | 0.13.1, 13.12.2026 |
+| AY: PT3 | the same | 454 of 456 files match | to a frame | — | 0.13.1, 13.12.2026 |
+| AY: STC | the same | 147 of 148 files match | to a frame | — | 0.13.1, 13.12.2026 |
 | AY: PSG register dumps | the modules the dumps were made of; the reader of the reference dumps | 821 of 821 one-chip modules of the library bit for bit | to a frame, bit for bit | — | 0.13.0, 12.12.2026 |
 | AY: `.ay` files (Z80 player) | the reference's register dumps and renders | registers: 2 files every frame (10 481 frames), the digitised one 147 of 6 909 frames off by one sample at the frame's edge; beepers' loudness follows at 0.994–0.995 | snapshot every 10 s | — | 0.13.0, 12.12.2026 |
 | AY: YM, VTX, AYC dumps | the reference's register dumps and renders | 6 of 6 files, every frame (54 444); renders: loudness follows at 0.63–0.88 | — | — | 0.13.0, 12.12.2026 |
 | AY: ST1, AS0 | the reference's register dumps | 4 of 4 files, every frame (29 184) | — | — | 0.13.0, 12.12.2026 |
 | AY lengths | zxart.ee | 12 PT3 files (6 TurboSound) and 16 of other formats to 0.01 s | — | — | — |
 
-A dash: not measured or not recorded; to be filled by the full run.
+A dash: not measured or not recorded.
+
+## Full run (0.13.1, 13.12.2026)
+
+`utils/audiocore-results.sh` on 30 s of music (`build/test-media/sound.mp3`) and the files
+it finds; logs and the summary in `build/audiocore-results/20261213/`. The dumps and renders
+of the reference are by zxtune123 as built on 12.12.2026. Speeds are native (x86-64).
+
+- **Decoders against FFmpeg** (27 files made by FFmpeg's encoders): WAV and FLAC bit for bit,
+  every seek bit for bit; MP3 119.8–121.0 dB, the same length, seeks bit for bit; Ogg Vorbis
+  131.3–131.6 dB (FFmpeg's wrapper of libvorbis is 16-bit and its 5.1 is in another order:
+  70–78 dB and 15 dB for FFmpeg's own decoder as for ours — the 131 dB against libvorbis
+  itself are in the Ogg Vorbis section); Opus against libopus 78.5–82.6 dB, SILK bit for
+  bit (FFmpeg's own decoder against libopus 16.3–82.4 dB); AAC-LC 137.6–137.9 dB, the length
+  the file's (FFmpeg's up to 768 frames longer), MP4 seeks land on the sample but FFmpeg's
+  encoder uses PNS, whose noise after a seek is another (21–29 dB), ADTS seeks by the
+  bitrate (+172…+291 ms).
+- **AAC conformance** (ISO/IEC 14496-26, 77 streams): against the reference waveforms
+  103.8–131.6 dB, SBR and PS 95.9–127.5, all rates 112.8–132.8 — as FFmpeg's; 76 pass
+  (the one left: FFmpeg itself 23 dB off the reference). FFmpeg's FATE samples: 5 of 5.
+- **DSD**: 5 files of our modulator (DSD64–256, DSF and DSDIFF, the 48 kHz family) against the
+  exact filter 119.5–121.5 dB; FFmpeg and mpv 105.3–109.8. **DST**: 21 streams of 21 bit
+  for bit.
+- **AY registers** frame by frame against the reference player's dumps, the whole library
+  and the reference's test files: 844 files, 5.15 million frames; every file of PT2 (124),
+  PT1, ST3, SQT, ASC, ST1, AS0, PSG, YM, VTX and AYC; PT3 454 of 456 (16 frames), STC 147 of
+  148, STP 80 of 89 (1 034 frames: an ornament of two steps a frame out of phase where a
+  row restarts it, e.g. `Spec19-5.stp` frames 4518–4523 — these dumps are of a newer build
+  of the reference than the 05.12.2026 check). `.ay` and TurboSound: the reference makes
+  no dumps, their renders below.
+- **AY renders** (the reference's 29 test files, Spectrum 128, AY): the lengths to the frame
+  but `WeBberTS.pt3` (TurboSound: 66.1 s against 75.9 — to be looked at); the loudness
+  follows at 0.64–0.99 (200 ms: 0.76–0.99, median 0.94), ours 1.42–1.49 times louder; the
+  waveforms low (0.04–0.96) as the noise and the phases differ.
+- **VGM**: the reference's two samples are of the YM2612 (not played here); two pieces made
+  by `utils/audiocore-vgm.py`, OPL2 (with drums) and OPL3: the length exact, the loudness
+  follows at 0.965–0.969 (200 ms: 0.99), waves 0.62 and 0.83. OPL2 plays at half the
+  reference's level (ymfm's own scale for the OPL2, which ours keeps bit for bit; the OPL3
+  0.98).
+- **TFC** `unbeliev.tfc`: the length to the frame, level 0.99, follows at 0.98, wave 0.65.
+  **E-Tracker** `axel`, `carillon`: lengths to the frame, level 1.00–1.01, follows at 0.85–0.93.
+- **MIDI** (a piece made by the script, FluidR3_GM, FluidSynth's reverb and chorus off): the
+  loudness follows at 0.95 (200 ms: 0.985), the wave 0.81; FluidSynth adds 3 s of release.
+- **Tracker modules** (301 of the library): the length to 0.05 s in 198, within 2% in 284;
+  the loudness follows at a median of 0.90 (200 ms: 0.96), the waveforms 0.36. Three
+  (`pattern skank`, its vocal version and `hoffman_-_pattern_skank`) end at once: their first
+  row has `B00` and `D63` together (on to row 63 of the same position) and the engine's end
+  check takes it for the song coming round — a bug to fix. The worst followers
+  (`cardiax-mixed`, `teaser`, `wiklund_-_hoffmans_potion.xm`) are to be looked at too.
 
 ## PSG (0.13.0, 12.12.2026)
 
@@ -327,5 +378,5 @@ level of rounding (above 120 dB); the streaming decoder is bit for bit with
 
 Frame by frame, the registers against reference dumps (`matches_psg_dumps`,
 `AUDIOCORE_AY_PSG`): STP, PT2, PT1, ST3, SQT and ASC — every file of the library; PT3 —
-447 of 452; STC — 145 of 146. Lengths against zxart.ee to a hundredth of a second: 12 PT3
+447 of 452; STC — 145 of 146 (05.12.2026; the full run of 13.12.2026, on dumps of a newer build of the reference: STP 80 of 89, PT3 454 of 456, STC 147 of 148). Lengths against zxart.ee to a hundredth of a second: 12 PT3
 files (6 TurboSound) and 16 of the other formats.

@@ -542,6 +542,16 @@ the MPEG-4 conformance streams (ISO/IEC 14496-26), on a par with FFmpeg: AAC-LC 
 (12 rates), coupling channels 112.8–116.1 dB, SBR and PS 95.9–127.5 dB. Every file
 and number: [RESULTS.md](RESULTS.md).
 
+All of it by one command, `utils/audiocore-results.sh` (described in
+[utils/README.md](../utils/README.md)): the test files made from a piece of music, every
+comparison above, the reference player's register dumps of a whole AY library, and the
+synthesised formats against reference renders through the `render` example (`cargo run
+--release -p audiocore --example render -- a.mod ours.wav [reference.wav]`: modules, AY music,
+VGM, TFC, E-Tracker, MIDI with `AUDIOCORE_SF2`; ours at 44.1 kHz, and against a reference
+WAV the lengths, the loudness, how it follows the reference's in 20 and 200 ms blocks, the
+waveforms' correlation at the best lag and the speed); the numbers go to a summary that
+RESULTS.md is written from.
+
 ## Versions
 
 [Semantic Versioning](https://semver.org/): MAJOR for incompatible changes to the

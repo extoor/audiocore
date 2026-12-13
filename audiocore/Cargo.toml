@@ -1,6 +1,6 @@
 [package]
 name = "audiocore"
-version = "0.13.0"
+version = "0.13.1"
 description = "Audio engine of the text player: streaming gapless MP3, FLAC, WAV, DSD, Ogg Vorbis, AAC, tracker modules, ZX Spectrum AY music and VGM (OPL chips, a port of ymfm), built to WebAssembly"
 edition.workspace = true
 # MIT; src/fm is a port of ymfm (BSD-3-Clause)
@@ -101,6 +101,10 @@ required-features = ["dsd"]
 [[example]]
 name = "ffmpeg_compare"
 required-features = ["mp3", "flac", "wav", "ogg", "aac"]
+
+[[example]]
+name = "render"
+required-features = ["modules", "ay", "vgm", "tfc", "saa", "midi"]
 
 [[example]]
 name = "saa_render"

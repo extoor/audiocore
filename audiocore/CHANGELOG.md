@@ -6,6 +6,15 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.13.1
+
+- `examples/render.rs`: any synthesised format (modules, AY music, VGM, TFC, E-Tracker,
+  MIDI on a SoundFont) rendered as the player hears it, at 44.1 kHz, and against a
+  reference WAV: the lengths, the loudness, how it follows the reference's in 20 and 200 ms
+  blocks (each about its own mean: a chip's DC wanders with its volume), the waveforms'
+  correlation at the best lag, the speed. `utils/audiocore-results.sh` runs it with every
+  other comparison for RESULTS.md.
+
 ## 0.13.0
 
 - AAC Main: backward-adaptive prediction (the lattice predictors of every line, rounded

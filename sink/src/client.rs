@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::net::TcpStream;
+use std::net::{Ipv6Addr, SocketAddrV6, TcpStream};
 use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
@@ -34,10 +34,21 @@ pub fn send(o: &Options) -> Result<()> {
         .split('/')
         .next()
         .unwrap_or("");
-    let conn = TcpStream::connect(addr).with_context(|| format!("{addr}: не соединяется"))?;
+    let (conn, url) = match scoped(addr)? {
+        // a link-local IPv6 address with its interface: the zone is for the socket, not
+        // for the request's Host
+        Some((at, zone)) => (
+            TcpStream::connect(at).with_context(|| format!("{addr}: не соединяется"))?,
+            o.url.replacen(&format!("%{zone}"), "", 1),
+        ),
+        None => (
+            TcpStream::connect(addr).with_context(|| format!("{addr}: не соединяется"))?,
+            o.url.clone(),
+        ),
+    };
     let _ = conn.set_nodelay(true);
     let (mut ws, _) =
-        tungstenite::client(o.url.as_str(), conn).map_err(|e| anyhow!("{}: {e}", o.url))?;
+        tungstenite::client(url.as_str(), conn).map_err(|e| anyhow!("{}: {e}", o.url))?;
     ws.get_mut()
         .set_read_timeout(Some(Duration::from_millis(20)))?;
 
@@ -170,4 +181,40 @@ pub fn send(o: &Options) -> Result<()> {
 fn text(ws: &mut WebSocket<TcpStream>, v: &Value) -> Result<()> {
     ws.send(Message::text(v.to_string()))?;
     Ok(())
+}
+
+/// `[fe80::1%wlan0]:7700` (or `%3`): the address with the interface's index as its scope,
+/// and the zone as written; None for any other address.
+fn scoped(addr: &str) -> Result<Option<(SocketAddrV6, &str)>> {
+    let Some((inside, port)) = addr.strip_prefix('[').and_then(|a| a.split_once("]:")) else {
+        return Ok(None);
+    };
+    let Some((ip, zone)) = inside.split_once('%') else {
+        return Ok(None);
+    };
+    let ip: Ipv6Addr = ip
+        .parse()
+        .with_context(|| format!("{addr}: не адрес IPv6"))?;
+    let port: u16 = port.parse().with_context(|| format!("{addr}: не порт"))?;
+    let scope = match zone.parse::<u32>() {
+        Ok(n) => n,
+        Err(_) => {
+            crate::net::index_of(zone).with_context(|| format!("{addr}: нет интерфейса {zone}"))?
+        }
+    };
+    Ok(Some((SocketAddrV6::new(ip, port, 0, scope), zone)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scoped;
+
+    #[test]
+    fn zones() {
+        let (a, z) = scoped("[fe80::1%7]:7700").unwrap().unwrap();
+        assert_eq!((a.scope_id(), a.port(), z), (7, 7700, "7"));
+        assert!(scoped("[::1]:7700").unwrap().is_none());
+        assert!(scoped("192.0.2.1:7700").unwrap().is_none());
+        assert!(scoped("[fe80::1%nosuchif0]:7700").is_err());
+    }
 }

@@ -23,11 +23,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
+use tungstenite::HandshakeError;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
@@ -206,7 +207,7 @@ pub fn serve(o: Options) -> Result<()> {
             .spawn(move || {
                 let peer = conn
                     .peer_addr()
-                    .map_or_else(|_| "?".to_string(), |a| a.to_string());
+                    .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
                 match connection(conn, n, &tx, &token, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
@@ -264,6 +265,16 @@ impl Drop for Unknown {
     }
 }
 
+/// The answer to an HTTP request that is not a WebSocket's.
+const UPGRADE_REQUIRED: &[u8] = b"HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\n\
+Connection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 47\r\n\r\n\
+quasar-sink: WebSocket only (ws://<host>:7700)\n";
+
+/// An address as it is: IPv4 through the dual-stack socket comes as `::ffff:a.b.c.d`.
+fn plain(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(a.ip().to_canonical(), a.port())
+}
+
 fn connection(
     conn: TcpStream,
     n: u64,
@@ -271,15 +282,24 @@ fn connection(
     token: &str,
     pending: Unknown,
 ) -> Result<()> {
-    let peer = conn.peer_addr()?;
+    let peer = plain(conn.peer_addr()?);
     let _ = conn.set_nodelay(true);
     conn.set_read_timeout(Some(HELLO_WITHIN))?;
     conn.set_write_timeout(Some(WRITE_WITHIN))?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    let mut ws = tungstenite::accept_hdr_with_config(conn, origin, Some(config))
-        .map_err(|e| anyhow!("рукопожатие WebSocket: {e}"))?;
+    // a plain HTTP request (a browser, curl) is told what this is, not just cut off
+    let raw = conn.try_clone()?;
+    let mut ws = match tungstenite::accept_hdr_with_config(conn, origin, Some(config)) {
+        Ok(ws) => ws,
+        Err(e) => {
+            if let HandshakeError::Failure(tungstenite::Error::Protocol(_)) = &e {
+                let _ = (&raw).write_all(UPGRADE_REQUIRED);
+            }
+            bail!("рукопожатие WebSocket: {e}");
+        }
+    };
     let hello = match ws.read()? {
         Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
         _ => None,

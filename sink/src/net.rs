@@ -107,3 +107,11 @@ pub fn hostname() -> String {
     let name = String::from_utf8_lossy(&b[..end]);
     name.split('.').next().unwrap_or("").to_string()
 }
+
+/// The index of the interface named `name` (an IPv6 zone: `fe80::1%wlan0`).
+pub fn index_of(name: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: a NUL-terminated name; the call only reads it
+    let n = unsafe { libc::if_nametoindex(c.as_ptr()) };
+    (n != 0).then_some(n)
+}

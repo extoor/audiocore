@@ -22,6 +22,7 @@ mod out;
 mod serve;
 mod source;
 mod stream;
+mod vis;
 
 use alsa::Format;
 use anyhow::{Context, Result, bail};
@@ -41,10 +42,11 @@ quasar-sink — звук плеера прямо на ЦАП, бит в бит
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
   quasar-sink serve [--listen [::]:7700] [--device hw:0,0] [--dsd native|dop|auto]
-                    [--token-file /etc/quasar-sink/token] [--mdns <имя>|auto|off] [--dump <файл>]
+                    [--token-file /etc/quasar-sink/token] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта по сети (WebSocket, IPv6 и IPv4); ЦАП
       занимает, только пока играет; по mDNS отвечает как <имя>.local (по умолчанию
-      quasar-<хост>); --dump — звук в файл вместо ЦАП (проверка)
+      quasar-<хост>); --dump — звук в файл вместо ЦАП (проверка), --realtime —
+      в темпе ЦАПа (с ним проверяются позиция и звук анализатора)
   quasar-sink token --new <файл>
       новый токен спаривания в файл (только владельцу, 0600)
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
@@ -273,6 +275,7 @@ fn serve(args: &[String]) -> Result<()> {
         mode: DsdMode::Auto,
         token: String::new(),
         dump: None,
+        realtime: false,
         mdns: Some(mdns::default_label()),
     };
     let mut token_file = TOKEN_FILE.to_string();
@@ -285,6 +288,7 @@ fn serve(args: &[String]) -> Result<()> {
             "--dsd" => o.mode = DsdMode::parse(value()?)?,
             "--token-file" => token_file = value()?.clone(),
             "--dump" => o.dump = Some(value()?.clone()),
+            "--realtime" => o.realtime = true,
             "--mdns" => {
                 o.mdns = match value()?.as_str() {
                     "off" => None,
@@ -295,6 +299,9 @@ fn serve(args: &[String]) -> Result<()> {
             }
             f => bail!("лишний аргумент: {f}"),
         }
+    }
+    if o.realtime && o.dump.is_none() {
+        bail!("--realtime — только вместе с --dump");
     }
     o.token = serve::read_token(&token_file)?;
     serve::serve(o)

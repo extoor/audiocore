@@ -6,6 +6,12 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.16.0
+
+- `dsd::RawPcm`: DSD as it is (the byte pairs `DsdPush::read_raw` gives) to PCM by the same
+  filters as the PCM read, no delay — quasar-sink's feed of the player's analyzer beside a
+  DAC that gets the bits themselves (DSD64 at 3% of an x86 core, DSD512 at 15%).
+
 ## 0.15.0
 
 - The streams fed as they download (FLAC, WAV, DSD, Ogg, AAC, VGM) behind one public trait,

@@ -14,7 +14,7 @@ takes (`caps`).
 ```
 quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
                   [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
-                  [--mdns <name>|auto|off] [--dump <file>]
+                  [--mdns <name>|auto|off] [--dump <file> [--realtime]]
 quasar-sink token --new <file>
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink caps [hw:CARD=DAC,DEV=0]
@@ -64,6 +64,18 @@ computer, and a closed section's file by a link the site signs for the visitor.
   visitor's, the limits, its file log — and it dies with the visitor's session), any other
   file of the site its own address; the page still fetches a track's first request (its
   tags, its picture) and the small parts it reads.
+- The sound back for the player's analyzer and MilkDrop (the page has none of its own when
+  a device plays): `hello` answers `"vis": true`, `{ "t": "vis", "on": true }` asks for it
+  (the player — only while its analyzer or plugin shows). What the device got comes back in
+  binary frames, little-endian: `1` (the kind), `2` (channels), two zero bytes, the
+  stream's id (u32), its rate (u32), the frame's sample rate (u32), the stream frame its
+  first sample is at (u64), then 16-bit samples, left and right. At most 48 kHz: higher PCM
+  is converted to 44.1 or 48 kHz by the engine's converter, DSD as it is goes through the
+  engine's DSD filters first (`dsd::RawPcm`; DSD64 — 3% of a core of the development
+  server, DSD512 — 15%); in a thread of its own at the ordinary priority (the audio thread
+  only hands it copies, dropped when it lags). The page plays the frames silently into its
+  analysers at the moment they are heard: `time` says where the hearing is, the device's
+  buffer ahead of it.
 - The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
   its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
 - One controller at a time: a newer one takes over (the older is closed); one leaving
@@ -90,7 +102,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
-  network gives what `play` does. `send` is a controller for checks: it plays a local file
+  network gives what `play` does; with `--realtime` at a device's pace, half a second
+  ahead (a check of what goes by the clock: the position, the analyzer's sound). `send` is a controller for checks: it plays a local file
   through a `serve` the way the page does (no more than 8 MB ahead, `want` for MP4, a
   pause with `--pause`).
 
@@ -119,7 +132,7 @@ the local network (mixed content); the extension's own frame may.
   the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
   protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
   the frame tells the device the page's site (`site` in `hello`: downloads only from there)
-  and adds `gone` when the connection ends. The frame serves only pages of the allowed
+  adds `gone` when the connection ends and passes the device's binary frames (the analyzer's sound, `vis`) as `{ t: "vis", buf }`. The frame serves only pages of the allowed
   sites; at most 4 connections a page.
 - The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`) lists the devices under Options → Output; what
   it does with them — its README, "Output and casting".
@@ -134,7 +147,10 @@ textplayer 0.26.0): the same bytes, the page fetching only each file's first 512
 the DSD tag's 10 bytes; after a seek only the file's head), the device the rest; the
 site's signed links checked against the site application (a link without a cookie — the
 file; another file or signature, the session ended — 403; logged as the user's, with the
-device's agent).
+device's agent). With `vis` (13.12.2026, quasar-sink 0.4.0, textplayer 0.26.0, `serve --dump
+--realtime`): the analyzer on the page moves with FLAC 24/96 and DSD64 played by the device,
+settles on a pause and goes on after it and after a seek; the frames come about 0.45 s
+before they are heard and are started on time; the device's output stays bit for bit.
 
 ## Install (Linux service)
 

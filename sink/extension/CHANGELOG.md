@@ -8,6 +8,8 @@ All notable changes to the quasar-sink browser extension. Versions follow
 - The device is told the page's site (`site` in `hello`): quasar-sink 0.4.0 downloads a
   stream itself by the link the player hands it (a signed one for a closed section's
   file), only from that site.
+- The device's sound back for the player's analyzer (its binary frames) goes to the page as
+  `{ t: "vis", buf }`.
 
 ## 0.2.0
 

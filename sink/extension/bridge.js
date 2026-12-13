@@ -6,6 +6,8 @@
 // other messages as JSON text; the device's text as objects. To the page: "hello" once in,
 // "denied" (a wrong token), "gone" (the connection ended or never came). The device is told
 // the page's site (`site` in hello): it downloads a stream's bytes by a link only from there.
+// The device's binary frames (the sound back for the analyzer) go to the page as { t: "vis",
+// buf }.
 "use strict";
 const PIECE = 1 << 20;
 let used = false;
@@ -31,6 +33,11 @@ addEventListener("message", async (e) => {
     for (const x of queue.splice(0)) ws.send(x);
   };
   ws.onmessage = (x) => {
+    // the sound back for the analyzer (quasar-sink's `vis`: a binary frame, its kind first)
+    if (x.data instanceof ArrayBuffer) {
+      if (x.data.byteLength > 24 && new Uint8Array(x.data, 0, 1)[0] === 1) port.postMessage({ t: "vis", buf: x.data }, [x.data]);
+      return;
+    }
     if (typeof x.data !== "string") return;
     let v;
     try { v = JSON.parse(x.data); } catch { return; }

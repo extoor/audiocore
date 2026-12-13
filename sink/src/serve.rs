@@ -23,6 +23,7 @@ use crate::device::{self, DsdMode, Out};
 use crate::fetch;
 use crate::out;
 use crate::stream::{Kind, Start, Stream};
+use crate::vis::{self, Vis};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -72,6 +73,9 @@ pub struct Options {
     pub token: String,
     /// The sound to a file instead of the device (a check: as fast as it decodes).
     pub dump: Option<String>,
+    /// The file at the pace of a device, half a second ahead (a check of what goes by the
+    /// clock: the analyzer's sound, the position).
+    pub realtime: bool,
     /// The mDNS name's label (`<label>.local`); `None`: no mDNS.
     pub mdns: Option<String>,
 }
@@ -80,12 +84,14 @@ pub struct Options {
 enum Event {
     /// A controller passed its hello: what it is sent goes through `Sender`; the site its
     /// extension let it on (`fetch` only from there).
-    Hello(u64, Sender<String>, Option<String>),
+    Hello(u64, Sender<Message>, Option<String>),
     Cmd(u64, Cmd),
     Data(u64, u32, Bytes),
     /// A piece of a `fetch` (its stream, the request's number), and how it ended.
     Fetched(u64, u32, u32, Bytes),
     FetchDone(u64, u32, u32, fetch::Done),
+    /// A piece of the sound for the controller's analyzer (see `vis`).
+    Vis(Vec<u8>),
     Gone(u64),
 }
 
@@ -158,6 +164,11 @@ enum Cmd {
     },
     Pause,
     Resume,
+    /// The sound back for the analyzer, or not (see `vis`).
+    Vis {
+        #[serde(default)]
+        on: bool,
+    },
     Gapless {
         #[serde(default)]
         on: bool,
@@ -195,6 +206,7 @@ pub fn serve(o: Options) -> Result<()> {
     }
     let (tx, rx) = mpsc::sync_channel(256);
     let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone(), tx.clone())?;
+    player.realtime = o.realtime;
     let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -368,7 +380,7 @@ fn pump(
     ws: &mut WebSocket<TcpStream>,
     n: u64,
     tx: &SyncSender<Event>,
-    orx: &Receiver<String>,
+    orx: &Receiver<Message>,
 ) -> Result<()> {
     let stopped = || anyhow!("поток звука остановлен");
     loop {
@@ -401,8 +413,8 @@ fn pump(
         let mut wrote = false;
         loop {
             match orx.try_recv() {
-                Ok(s) => {
-                    ws.write(Message::text(s))?;
+                Ok(m) => {
+                    ws.write(m)?;
                     wrote = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -526,7 +538,43 @@ impl Track {
 /// Where the sound goes.
 enum Target {
     Alsa(Pcm),
-    Dump(std::io::BufWriter<std::fs::File>),
+    Dump(std::io::BufWriter<std::fs::File>, Option<Pace>),
+}
+
+/// A file written at a device's pace: at most `AHEAD` of the clock.
+struct Pace {
+    start: std::time::Instant,
+    frames: u64,
+    rate: u64,
+    frame: usize,
+}
+
+impl Pace {
+    const AHEAD: f64 = 0.5;
+
+    /// Frames the clock has played.
+    fn played(&self) -> u64 {
+        (self.start.elapsed().as_secs_f64() * self.rate as f64) as u64
+    }
+
+    fn wrote(&mut self, bytes: usize) {
+        let played = self.played();
+        // fed late (an underrun): the clock goes on from now, as a device's would
+        if played > self.frames {
+            self.start += std::time::Duration::from_secs_f64(
+                (played - self.frames) as f64 / self.rate as f64,
+            );
+        }
+        self.frames += (bytes / self.frame.max(1)) as u64;
+        let ahead = self.frames.saturating_sub(self.played()) as f64 / self.rate as f64;
+        if ahead > Self::AHEAD {
+            std::thread::sleep(std::time::Duration::from_secs_f64(ahead - Self::AHEAD));
+        }
+    }
+
+    fn delay(&self) -> u64 {
+        self.frames.saturating_sub(self.played())
+    }
 }
 
 struct Dev {
@@ -542,7 +590,12 @@ impl Dev {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
         match &mut self.target {
             Target::Alsa(p) => p.write(bytes, &mut self.underruns)?,
-            Target::Dump(f) => f.write_all(bytes)?,
+            Target::Dump(f, pace) => {
+                f.write_all(bytes)?;
+                if let Some(p) = pace {
+                    p.wrote(bytes.len());
+                }
+            }
         }
         if self.tail_max > 0 {
             self.tail.extend(bytes);
@@ -556,7 +609,7 @@ impl Dev {
     fn delay(&self) -> u64 {
         match &self.target {
             Target::Alsa(p) => p.delay(),
-            Target::Dump(_) => 0,
+            Target::Dump(_, pace) => pace.as_ref().map_or(0, Pace::delay),
         }
     }
 
@@ -577,7 +630,7 @@ impl Dev {
                     qlog::warn!("ЦАП: {e:#}");
                 }
             }
-            Target::Dump(f) => {
+            Target::Dump(f, _) => {
                 let _ = f.flush();
             }
             Target::Alsa(_) => {}
@@ -594,12 +647,17 @@ struct Player {
     path: String,
     mode: DsdMode,
     dump: Option<String>,
+    /// The file at a device's pace (`Options::realtime`).
+    realtime: bool,
     /// The controller: its number and what goes to it.
-    ctl: Option<(u64, Sender<String>)>,
+    ctl: Option<(u64, Sender<Message>)>,
     /// Its site (`fetch` only from there).
     site: Option<String>,
     /// The audio thread's own channel: where fetches send their pieces.
     me: SyncSender<Event>,
+    /// The analyzer's feed (see `vis`), and whether the controller wants it.
+    vis: Option<Vis>,
+    vis_on: bool,
     tracks: HashMap<u32, Track>,
     cur: Option<u32>,
     next: Option<u32>,
@@ -633,8 +691,18 @@ impl Player {
             path: String::new(),
             mode,
             dump,
+            realtime: false,
             ctl: None,
             site: None,
+            vis: {
+                let me = me.clone();
+                // full: the piece is dropped, the page's view skips a beat
+                Vis::start(move |f| match me.try_send(Event::Vis(f)) {
+                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
+                    Err(mpsc::TrySendError::Disconnected(_)) => false,
+                })
+            },
+            vis_on: false,
             me,
             tracks: HashMap::new(),
             cur: None,
@@ -690,7 +758,7 @@ impl Player {
 
     fn send(&mut self, v: &Value) {
         if let Some((_, tx)) = &self.ctl
-            && tx.send(v.to_string()).is_err()
+            && tx.send(Message::text(v.to_string())).is_err()
         {
             self.ctl = None;
         }
@@ -698,7 +766,7 @@ impl Player {
 
     fn event(&mut self, e: Event) {
         let ours =
-            |n: u64, ctl: &Option<(u64, Sender<String>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
+            |n: u64, ctl: &Option<(u64, Sender<Message>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
         match e {
             Event::Hello(n, tx, site) => {
                 if self.ctl.is_some() {
@@ -715,6 +783,8 @@ impl Player {
                     "dsd": format!("{:?}", self.mode).to_lowercase(),
                     // the stream's bytes by a link, from its site (`fetch`)
                     "fetch": self.site.is_some(),
+                    // the sound back for the analyzer (`vis`)
+                    "vis": self.vis.is_some(),
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
@@ -725,6 +795,13 @@ impl Player {
             }
             Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),
             Event::Data(n, id, b) if ours(n, &self.ctl) => self.data(id, &b),
+            Event::Vis(f) => {
+                if self.vis_on
+                    && let Some((_, tx)) = &self.ctl
+                {
+                    let _ = tx.send(Message::binary(f));
+                }
+            }
             Event::Fetched(n, id, k, b) if ours(n, &self.ctl) => {
                 if self.tracks.get(&id).is_some_and(|t| t.fetching == k) {
                     self.data(id, &b);
@@ -759,6 +836,7 @@ impl Player {
     fn stop(&mut self) {
         self.tracks.clear();
         self.site = None;
+        self.vis_on = false;
         self.cur = None;
         self.next = None;
         self.paused = false;
@@ -905,6 +983,7 @@ impl Player {
             }
             Cmd::Resume => self.paused = false,
             Cmd::Gapless { on } => self.gapless = on,
+            Cmd::Vis { on } => self.vis_on = on && self.vis.is_some(),
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
@@ -1125,6 +1204,23 @@ impl Player {
             return;
         }
         if let Some(t) = self.tracks.get_mut(&id) {
+            if self.vis_on
+                && let Some(v) = &self.vis
+            {
+                let sound = match kind {
+                    Kind::Pcm { .. } => vis::Sound::Pcm(self.pcm[..n].to_vec()),
+                    Kind::Dsd { rate, .. } => vis::Sound::Dsd {
+                        dsd_rate: rate,
+                        bytes: self.dsd[..n].to_vec(),
+                    },
+                };
+                v.send(vis::Piece {
+                    id,
+                    pos: t.frames(),
+                    rate: t.rate,
+                    sound,
+                });
+            }
             t.written += n as u64 / 2;
         }
     }
@@ -1186,7 +1282,17 @@ impl Player {
                     .append(true)
                     .open(f)
                     .with_context(|| format!("{f}: не открывается"))?;
-                (Target::Dump(std::io::BufWriter::new(file)), 0, f.clone())
+                let pace = self.realtime.then(|| Pace {
+                    start: std::time::Instant::now(),
+                    frames: 0,
+                    rate: u64::from(out.rate),
+                    frame: out.format.bytes() * 2,
+                });
+                (
+                    Target::Dump(std::io::BufWriter::new(file), pace),
+                    0,
+                    f.clone(),
+                )
             }
             None => {
                 let p = device::open(&self.path, out)?;

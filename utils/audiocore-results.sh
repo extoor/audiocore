@@ -173,6 +173,10 @@ if [[ -x $ZXTUNE ]]; then
     timeout 600 nice $ZXTUNE --quiet --wav filename=$out/render/$b.ref.wav "$file" > /dev/null 2>&1
     printf '%s\t' "$b"; timeout 600 nice $X/render "$file" $out/render/$b.ours.wav $out/render/$b.ref.wav 2>&1 | tail -1
   done > $out/logs/chips-render.log
+  # the OPL chips' samples against C++ ymfm (built in build/ymfm/), bit for bit
+  log "VGM: сэмплы чипа против ymfm"
+  OUT=$out/ymfm nice utils/ymfm-ref.sh $m/opl2.vgm $m/opl3.vgm $(ls $TM/vgm-opl/*.vg[mz] 2>/dev/null) \
+    > $out/logs/ymfm.log 2>&1 || true
  fi
   # tracker modules of the library, and of build/test-media/modarchive/ (S3M, IT, XM the
   # library lacks): renders against the reference's
@@ -328,6 +332,11 @@ if t:
     print("|---|---|---|---|")
     for ext in sorted(per):
         a = per[ext]; print(f"| {ext.upper()} | {a[0]} | {a[1]} | {a[2]} |")
+t = L("ymfm.log")
+if t:
+    same = re.findall(r"(\d+) chip samples the same", t)
+    print(f"\nVGM against C++ ymfm: {len(same)} files, {sum(map(int, same))} chip samples the same"
+          + ("." if "test result: ok" in t else " — the test FAILED, see ymfm.log."))
 def renders(text):
     rows = []
     for l in text.splitlines():

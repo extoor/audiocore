@@ -484,6 +484,11 @@ struct Track {
     wanted: Option<u64>,
     /// Reads that gave nothing with all of it in (a decoder that does not say it ended).
     dry: u32,
+    /// A read gave nothing with bytes still in (a FLAC's metadata cut in the middle of
+    /// its picture, a frame not whole): not ready again until more bytes come, however
+    /// many are in — else the loop reads again at once, round and round (a core spun
+    /// after each seek on a Pi until the device's download went on).
+    stuck: bool,
     /// The `fetch` under way: its number (pieces of an older one are dropped) and what
     /// stops it.
     fetching: u32,
@@ -510,7 +515,13 @@ impl Track {
 
     /// The bytes that are the seconds it waits for (the worklet's `prime`).
     fn primed(&self) -> bool {
-        if self.stream.all || self.secs <= 0.0 {
+        if self.stream.all {
+            return true;
+        }
+        if self.stuck {
+            return false;
+        }
+        if self.secs <= 0.0 {
             return true;
         }
         let kbps = if self.told { self.stream.bitrate() } else { 0 };
@@ -528,10 +539,12 @@ impl Track {
         if self.stream.ended() {
             return true;
         }
-        if self.stream.all && self.stream.pending() == 0 {
+        // all of it in and nothing comes out (none left, or bytes it can't use: a file cut
+        // short): a few tries, then it ended
+        if self.stream.all && self.stream.want().is_none() {
             self.dry += 1;
         }
-        self.dry > 2
+        self.dry > if self.stream.pending() == 0 { 2 } else { 16 }
     }
 }
 
@@ -893,6 +906,7 @@ impl Player {
                                 tools: 0,
                                 wanted: None,
                                 dry: 0,
+                                stuck: false,
                                 fetching: 0,
                                 cancel: None,
                             },
@@ -904,6 +918,7 @@ impl Player {
             Cmd::End { id } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
                     t.stream.finish();
+                    t.stuck = false;
                 }
                 self.want(id);
             }
@@ -1049,6 +1064,7 @@ impl Player {
             return;
         }
         t.stream.push(b);
+        t.stuck = false;
         self.want(id);
     }
 
@@ -1130,14 +1146,18 @@ impl Player {
             if t.ended() {
                 self.end(id);
             } else {
-                // the bytes ran out before the end: a few seconds are waited for again
+                // the bytes ran out before the end: a few seconds are waited for again,
+                // and at least one more piece
                 t.hold = true;
+                t.stuck = true;
                 self.want(id);
                 self.wait(id);
             }
             return;
         }
         self.waiting = None;
+        t.stuck = false;
+        t.dry = 0;
         let Some(kind) = t.stream.kind() else { return };
         if let Kind::Dsd { decimation, .. } = kind {
             t.decimation = decimation;

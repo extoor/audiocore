@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "quasar-sink",
+  "version": "0.1.0",
+  "description": "__MSG_extDescription__",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "storage",
+    "scripting",
+    "activeTab"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "quasar-sink"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "bridge.html"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "use_dynamic_url": true
+    }
+  ],
+  "default_locale": "en"
+}

@@ -37,7 +37,7 @@ quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
 ## Over the network
 
 `serve` is the player's worklet moved out of the browser: the page (through the browser
-extension, later) sends it the worklet's messages on a WebSocket — `open`, the bytes,
+extension, below) sends it the worklet's messages on a WebSocket — `open`, the bytes,
 `end`, `play`, `next`, `pause` … — and gets the worklet's answers: `format`, `time`,
 `waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page fetches the file as it
 does now (ranges, its cookies, its buffering), so seeks, gapless playback and private
@@ -75,6 +75,37 @@ sections work the same; the engine decodes here, natively.
 Checked (13.12.2026): FLAC 16/44.1 and 24/96, AAC in MP4 (`moov` at the end too), MP3,
 DSF, DSDIFF and DST through `serve --dump` give the same bytes as `play --dump`, with a
 pause too; a wrong token and a web page's `Origin` are refused.
+
+## Browser extension
+
+`sink/extension/` — the extension that lets a site's player play on these devices (Chrome,
+Edge 116+; for the owner for now: not in a store, loaded unpacked — `chrome://extensions`,
+developer mode, "Load unpacked", this folder). A page on HTTPS may not open `ws://` into
+the local network (mixed content); the extension's own frame may.
+
+- Its window (the toolbar button): the devices — a name (what the player shows: `‹ Pi ›`),
+  the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
+  /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
+  mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
+  browser's permission for it and registers the content script there (HTTPS sites, and
+  `http://localhost` for development).
+- On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
+  answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
+  only, never an address or a token; `connect` — a hidden frame of the extension
+  (`bridge.html`, at a per-session address: `use_dynamic_url`) opens the WebSocket, says
+  the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
+  protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
+  the frame adds `gone` when the connection ends. The frame serves only pages of the allowed
+  sites; at most 4 connections a page.
+- The player (textplayer 0.25.0 of the site) lists the devices under Options → Output; what
+  it does with them — its README, "Output and casting".
+- Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their
+  names, the sites.
+
+Checked (13.12.2026, headless Chromium with the extension, the player's test page and
+`serve --dump`): FLAC 24/96, DSD64 and MP3 one after another give the same bytes as `play
+--dump` (the change from FLAC to DSD gapless), a seek too; a PT3 between them played in the
+browser, the next file went back to the device.
 
 ## Install (Linux service)
 

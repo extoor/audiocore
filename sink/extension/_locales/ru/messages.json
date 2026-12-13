@@ -1,0 +1,81 @@
+{
+ "extDescription": {
+  "message": "Играет плеер сайта на устройстве quasar-sink в домашней сети: на его ЦАП, бит в бит."
+ },
+ "devices": {
+  "message": "Устройства"
+ },
+ "none": {
+  "message": "пока нет"
+ },
+ "name": {
+  "message": "Название"
+ },
+ "address": {
+  "message": "Адрес"
+ },
+ "token": {
+  "message": "Токен"
+ },
+ "add": {
+  "message": "Добавить"
+ },
+ "save": {
+  "message": "Сохранить"
+ },
+ "remove": {
+  "message": "Удалить"
+ },
+ "check": {
+  "message": "Проверить"
+ },
+ "checking": {
+  "message": "соединяюсь…"
+ },
+ "ok": {
+  "message": "отвечает: quasar-sink $A$, DSD $B$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   },
+   "b": {
+    "content": "$2"
+   }
+  }
+ },
+ "denied": {
+  "message": "не пустил: токен не тот, что на устройстве"
+ },
+ "unreachable": {
+  "message": "не отвечает"
+ },
+ "sites": {
+  "message": "Сайты"
+ },
+ "allow": {
+  "message": "Разрешить на $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
+ },
+ "allowed": {
+  "message": "разрешено"
+ },
+ "noSite": {
+  "message": "откройте страницу сайта, чтобы разрешить его"
+ },
+ "badName": {
+  "message": "название: 1–40 символов"
+ },
+ "badUrl": {
+  "message": "адрес: ws://<хост>:7700"
+ },
+ "badToken": {
+  "message": "токен: то, что записал quasar-sink token --new (64 шестнадцатеричные цифры)"
+ },
+ "hint": {
+  "message": "В плеере: настройки (O) → Выход — эти устройства, на разрешённых сайтах."
+ }
+}

@@ -1,0 +1,81 @@
+{
+ "extDescription": {
+  "message": "Plays a site's player on a quasar-sink device in the home network: on its DAC, bit for bit."
+ },
+ "devices": {
+  "message": "Devices"
+ },
+ "none": {
+  "message": "none yet"
+ },
+ "name": {
+  "message": "Name"
+ },
+ "address": {
+  "message": "Address"
+ },
+ "token": {
+  "message": "Token"
+ },
+ "add": {
+  "message": "Add"
+ },
+ "save": {
+  "message": "Save"
+ },
+ "remove": {
+  "message": "Remove"
+ },
+ "check": {
+  "message": "Check"
+ },
+ "checking": {
+  "message": "connecting…"
+ },
+ "ok": {
+  "message": "answers: quasar-sink $A$, DSD $B$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   },
+   "b": {
+    "content": "$2"
+   }
+  }
+ },
+ "denied": {
+  "message": "refused: the token is not the device's"
+ },
+ "unreachable": {
+  "message": "does not answer"
+ },
+ "sites": {
+  "message": "Sites"
+ },
+ "allow": {
+  "message": "Allow on $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
+ },
+ "allowed": {
+  "message": "allowed"
+ },
+ "noSite": {
+  "message": "open a page of the site to allow it"
+ },
+ "badName": {
+  "message": "a name: 1–40 characters"
+ },
+ "badUrl": {
+  "message": "the address: ws://<host>:7700"
+ },
+ "badToken": {
+  "message": "the token: what quasar-sink token --new wrote (64 hex digits)"
+ },
+ "hint": {
+  "message": "The player's Options (O) → Output lists these devices on the allowed sites."
+ }
+}

@@ -6,6 +6,13 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.13.3
+
+- Tracker modules, in our copy of xmrs (`e6cff87`): an IT module's patterns are cut to the
+  channels it uses as it loads (xmrs widened every row to 64 channels and kept all patterns
+  so at once): `beyond_the_network.it` (4.5 MB) took 270 MB, now 111; the module played is
+  the same. The site's scan read it too, and the application ran out of memory on it.
+
 ## 0.13.2
 
 - Tracker modules, in our copies of xmrs (`87002b4`) and xmrsplayer (`490d3c7`), branch

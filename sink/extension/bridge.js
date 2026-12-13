@@ -4,7 +4,8 @@
 // carries the worklet's protocol both ways: the page's { t: "data", id, buf } as binary
 // frames (the stream's id, 4 bytes little-endian, then the bytes; at most a MB each), its
 // other messages as JSON text; the device's text as objects. To the page: "hello" once in,
-// "denied" (a wrong token), "gone" (the connection ended or never came).
+// "denied" (a wrong token), "gone" (the connection ended or never came). The device is told
+// the page's site (`site` in hello): it downloads a stream's bytes by a link only from there.
 "use strict";
 const PIECE = 1 << 20;
 let used = false;
@@ -25,7 +26,7 @@ addEventListener("message", async (e) => {
   let open = false;
   const send = (x) => (open ? ws.send(x) : queue.push(x));
   ws.onopen = () => {
-    ws.send(JSON.stringify({ t: "hello", token: dev.token }));
+    ws.send(JSON.stringify({ t: "hello", token: dev.token, site: e.origin }));
     open = true;
     for (const x of queue.splice(0)) ws.send(x);
   };

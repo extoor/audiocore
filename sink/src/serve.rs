@@ -13,9 +13,14 @@
 //! sends it) and the audio thread, which owns the streams and the device (its blocking
 //! writes are the clock). The connection's messages go to the audio thread through a
 //! bounded channel: a fast sender waits, its socket fills, the page slows down.
+//!
+//! A stream's bytes may come from the site instead (`fetch`: a range by a link, the page
+//! asks for each as it would fetch it itself; see `fetch`), each request in a thread of
+//! its own, its pieces through the same channel; `got` tells the page how it went.
 
 use crate::alsa::{self, Busy, Pcm};
 use crate::device::{self, DsdMode, Out};
+use crate::fetch;
 use crate::out;
 use crate::stream::{Kind, Start, Stream};
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,7 +30,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 use tungstenite::HandshakeError;
@@ -73,10 +78,14 @@ pub struct Options {
 
 /// A message from a connection to the audio thread.
 enum Event {
-    /// A controller passed its hello: what it is sent goes through `Sender`.
-    Hello(u64, Sender<String>),
+    /// A controller passed its hello: what it is sent goes through `Sender`; the site its
+    /// extension let it on (`fetch` only from there).
+    Hello(u64, Sender<String>, Option<String>),
     Cmd(u64, Cmd),
     Data(u64, u32, Bytes),
+    /// A piece of a `fetch` (its stream, the request's number), and how it ended.
+    Fetched(u64, u32, u32, Bytes),
+    FetchDone(u64, u32, u32, fetch::Done),
     Gone(u64),
 }
 
@@ -86,6 +95,9 @@ enum Event {
 enum Cmd {
     Hello {
         token: String,
+        /// The page's site (`https://host`), as the extension's bridge says.
+        #[serde(default)]
+        site: Option<String>,
     },
     /// Before `hello`, instead of it: the device's name and version, and the connection
     /// closed (how the extension finds a device by the common name and keeps its own)
@@ -115,6 +127,13 @@ enum Cmd {
     Jump {
         id: u32,
         at: u64,
+    },
+    /// Bytes `from..=to` of the stream's file, fetched from `url` (see `fetch`).
+    Fetch {
+        id: u32,
+        url: String,
+        from: u64,
+        to: u64,
     },
     Prime {
         id: u32,
@@ -175,7 +194,7 @@ pub fn serve(o: Options) -> Result<()> {
         },
     }
     let (tx, rx) = mpsc::sync_channel(256);
-    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone())?;
+    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone(), tx.clone())?;
     let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -314,8 +333,10 @@ fn connection(
         Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
         _ => None,
     };
-    match hello {
-        Some(Cmd::Hello { token: t }) if same(t.as_bytes(), token.as_bytes()) => {}
+    let site = match hello {
+        Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
+            s.filter(|s| s.len() <= 256)
+        }
         Some(Cmd::Who) => {
             let _ = ws.send(Message::text(
                 json!({ "t": "who", "name": me, "version": env!("CARGO_PKG_VERSION") }).to_string(),
@@ -330,11 +351,11 @@ fn connection(
             let _ = ws.flush();
             bail!("отказ: не тот токен");
         }
-    }
+    };
     drop(pending);
     qlog::info!("{peer}: пульт подключён");
     let (otx, orx) = mpsc::channel();
-    tx.send(Event::Hello(n, otx))
+    tx.send(Event::Hello(n, otx, site))
         .map_err(|_| anyhow!("поток звука остановлен"))?;
     ws.get_mut().set_read_timeout(Some(POLL))?;
     let r = pump(&mut ws, n, tx, &orx);
@@ -451,6 +472,18 @@ struct Track {
     wanted: Option<u64>,
     /// Reads that gave nothing with all of it in (a decoder that does not say it ended).
     dry: u32,
+    /// The `fetch` under way: its number (pieces of an older one are dropped) and what
+    /// stops it.
+    fetching: u32,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Track {
@@ -563,6 +596,10 @@ struct Player {
     dump: Option<String>,
     /// The controller: its number and what goes to it.
     ctl: Option<(u64, Sender<String>)>,
+    /// Its site (`fetch` only from there).
+    site: Option<String>,
+    /// The audio thread's own channel: where fetches send their pieces.
+    me: SyncSender<Event>,
     tracks: HashMap<u32, Track>,
     cur: Option<u32>,
     next: Option<u32>,
@@ -585,13 +622,20 @@ struct Player {
 }
 
 impl Player {
-    fn new(spec: String, mode: DsdMode, dump: Option<String>) -> Result<Self> {
+    fn new(
+        spec: String,
+        mode: DsdMode,
+        dump: Option<String>,
+        me: SyncSender<Event>,
+    ) -> Result<Self> {
         Ok(Self {
             spec,
             path: String::new(),
             mode,
             dump,
             ctl: None,
+            site: None,
+            me,
             tracks: HashMap::new(),
             cur: None,
             next: None,
@@ -656,7 +700,7 @@ impl Player {
         let ours =
             |n: u64, ctl: &Option<(u64, Sender<String>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
         match e {
-            Event::Hello(n, tx) => {
+            Event::Hello(n, tx, site) => {
                 if self.ctl.is_some() {
                     qlog::info!("новый пульт: прежний отключён");
                 }
@@ -664,10 +708,13 @@ impl Player {
                 // the device may have changed meanwhile
                 self.memo.clear();
                 self.ctl = Some((n, tx));
+                self.site = site;
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
                     "dsd": format!("{:?}", self.mode).to_lowercase(),
+                    // the stream's bytes by a link, from its site (`fetch`)
+                    "fetch": self.site.is_some(),
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
@@ -678,6 +725,32 @@ impl Player {
             }
             Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),
             Event::Data(n, id, b) if ours(n, &self.ctl) => self.data(id, &b),
+            Event::Fetched(n, id, k, b) if ours(n, &self.ctl) => {
+                if self.tracks.get(&id).is_some_and(|t| t.fetching == k) {
+                    self.data(id, &b);
+                }
+            }
+            Event::FetchDone(n, id, k, d) if ours(n, &self.ctl) => {
+                let Some(t) = self.tracks.get_mut(&id) else {
+                    return;
+                };
+                if t.fetching != k {
+                    return;
+                }
+                t.cancel = None;
+                if let Some(e) = &d.error {
+                    qlog::warn!("загрузка потока {id}: {e}");
+                }
+                self.send(&json!({
+                    "t": "got",
+                    "id": id,
+                    "status": d.status,
+                    "size": d.size,
+                    "n": d.got,
+                    "error": d.error,
+                    "cancelled": d.cancelled,
+                }));
+            }
             _ => {}
         }
     }
@@ -685,6 +758,7 @@ impl Player {
     /// Everything stops and is forgotten; the device is let go.
     fn stop(&mut self) {
         self.tracks.clear();
+        self.site = None;
         self.cur = None;
         self.next = None;
         self.paused = false;
@@ -741,6 +815,8 @@ impl Player {
                                 tools: 0,
                                 wanted: None,
                                 dry: 0,
+                                fetching: 0,
+                                cancel: None,
                             },
                         );
                     }
@@ -755,10 +831,16 @@ impl Player {
             }
             Cmd::Jump { id, at } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
+                    // bytes from elsewhere: a fetch under way is not wanted any more
+                    if let Some(c) = t.cancel.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
+                    t.fetching += 1;
                     t.stream.jump(at);
                     t.wanted = None;
                 }
             }
+            Cmd::Fetch { id, url, from, to } => self.fetch(id, url, from, to),
             Cmd::Prime { id, seconds, bytes } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
                     t.prime = bytes;
@@ -824,6 +906,55 @@ impl Player {
             Cmd::Resume => self.paused = false,
             Cmd::Gapless { on } => self.gapless = on,
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
+        }
+    }
+
+    /// A range of the stream's file from its site, in a thread of its own; refused (`got`
+    /// with status 0) if not the site's, too large, or the stream has a fetch under way.
+    fn fetch(&mut self, id: u32, url: String, from: u64, to: u64) {
+        let Some((n, _)) = self.ctl.as_ref().map(|c| (c.0, ())) else {
+            return;
+        };
+        let ok = self
+            .site
+            .as_deref()
+            .is_some_and(|s| fetch::allowed(&url, s))
+            && to >= from
+            && to - from < fetch::MAX_RANGE;
+        let Some(t) = self.tracks.get_mut(&id) else {
+            return;
+        };
+        let refuse = |why: &str| json!({ "t": "got", "id": id, "status": 0, "n": 0, "error": why });
+        if !ok {
+            qlog::warn!("загрузка потока {id}: адрес не своего сайта или слишком много");
+            let v = refuse("refused");
+            self.send(&v);
+            return;
+        }
+        if t.cancel.is_some() {
+            let v = refuse("busy");
+            self.send(&v);
+            return;
+        }
+        t.fetching += 1;
+        let k = t.fetching;
+        let cancel = Arc::new(AtomicBool::new(false));
+        t.cancel = Some(cancel.clone());
+        let me = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("fetch{id}"))
+            .spawn(move || {
+                let done = fetch::range(&url, from, to, &cancel, |b| {
+                    !cancel.load(Ordering::Relaxed) && me.send(Event::Fetched(n, id, k, b)).is_ok()
+                });
+                let _ = me.send(Event::FetchDone(n, id, k, done));
+            });
+        if spawned.is_err()
+            && let Some(t) = self.tracks.get_mut(&id)
+        {
+            t.cancel = None;
+            let v = refuse("no thread");
+            self.send(&v);
         }
     }
 

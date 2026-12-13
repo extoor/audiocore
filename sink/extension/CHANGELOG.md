@@ -3,6 +3,12 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.0
+
+- The device is told the page's site (`site` in `hello`): quasar-sink 0.4.0 downloads a
+  stream itself by the link the player hands it (a signed one for a closed section's
+  file), only from that site.
+
 ## 0.2.0
 
 - "Find in the network": the devices that answer at the common names quasar-sink 0.3.0

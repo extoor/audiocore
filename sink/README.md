@@ -39,9 +39,11 @@ quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
 `serve` is the player's worklet moved out of the browser: the page (through the browser
 extension, below) sends it the worklet's messages on a WebSocket — `open`, the bytes,
 `end`, `play`, `next`, `pause` … — and gets the worklet's answers: `format`, `time`,
-`waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page fetches the file as it
-does now (ranges, its cookies, its buffering), so seeks, gapless playback and private
-sections work the same; the engine decodes here, natively.
+`waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page paces the download as it
+does now (its ranges, its buffering), so seeks and gapless playback work the same; the
+engine decodes here, natively. The bytes either come from the page or are downloaded here
+(`fetch`, below): then a track goes from the site to this device once, not through the
+computer, and a closed section's file by a link the site signs for the visitor.
 
 - Messages: JSON text frames, as the worklet's (`{ "t": "open", "id": 1, "kind": "flac" }`);
   a stream's bytes are binary frames — its id first (4 bytes, little-endian), then the
@@ -49,6 +51,19 @@ sections work the same; the engine decodes here, natively.
   the program's version — and `engine`, or `denied` and the connection closed), and
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
   `Out:` line). An `error` may carry `busy`: the program holding the device.
+- Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
+  the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
+  "from", "to" }` has this program fetch those bytes of the stream's file itself (one
+  request a stream at a time, at most 32 MB, a thread each; HTTPS through rustls with ring
+  and the roots of webpki-roots; a connection kept for the next ranges), answered with `{
+  "t": "got", "id", "status", "size", "n", "error", "cancelled" }`. Only that site's
+  addresses: HTTPS on its origin (plain HTTP to this machine only), redirects only to HTTPS
+  (Audius's storage); `jump` cancels a fetch under way. The player hands a closed
+  section's file a signed link (`/sig/<session>.<until>.<signature>/lib/…`, a quarter of an
+  hour, asked anew before; the site checks it at each request — the section still the
+  visitor's, the limits, its file log — and it dies with the visitor's session), any other
+  file of the site its own address; the page still fetches a track's first request (its
+  tags, its picture) and the small parts it reads.
 - The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
   its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
 - One controller at a time: a newer one takes over (the older is closed); one leaving
@@ -103,9 +118,10 @@ the local network (mixed content); the extension's own frame may.
   (`bridge.html`, at a per-session address: `use_dynamic_url`) opens the WebSocket, says
   the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
   protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
-  the frame adds `gone` when the connection ends. The frame serves only pages of the allowed
+  the frame tells the device the page's site (`site` in `hello`: downloads only from there)
+  and adds `gone` when the connection ends. The frame serves only pages of the allowed
   sites; at most 4 connections a page.
-- The player (textplayer 0.25.0 of the site) lists the devices under Options → Output; what
+- The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`) lists the devices under Options → Output; what
   it does with them — its README, "Output and casting".
 - Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their
   names, the sites.
@@ -113,7 +129,12 @@ the local network (mixed content); the extension's own frame may.
 Checked (13.12.2026, headless Chromium with the extension, the player's test page and
 `serve --dump`): FLAC 24/96, DSD64 and MP3 one after another give the same bytes as `play
 --dump` (the change from FLAC to DSD gapless), a seek too; a PT3 between them played in the
-browser, the next file went back to the device.
+browser, the next file went back to the device. With `fetch` (13.12.2026, quasar-sink 0.4.0,
+textplayer 0.26.0): the same bytes, the page fetching only each file's first 512 KB (and
+the DSD tag's 10 bytes; after a seek only the file's head), the device the rest; the
+site's signed links checked against the site application (a link without a cookie — the
+file; another file or signature, the session ended — 403; logged as the user's, with the
+device's agent).
 
 ## Install (Linux service)
 
@@ -164,9 +185,11 @@ Multichannel sources are mixed to stereo for now (not bit for bit).
 
 ## Build
 
-For a Raspberry Pi (aarch64, static, no C toolchain needed):
+For a Raspberry Pi (aarch64, static; no aarch64 C library needed — only clang and
+`llvm-ar` for ring, the TLS of the downloads):
 
 ```
+CC_aarch64_unknown_linux_musl=clang AR_aarch64_unknown_linux_musl=llvm-ar \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C target-feature=+crt-static" \
 cargo build --release -p quasar-sink --target aarch64-unknown-linux-musl

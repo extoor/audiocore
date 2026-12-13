@@ -15,6 +15,7 @@ static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 mod alsa;
 mod client;
 mod device;
+mod fetch;
 mod mdns;
 mod net;
 mod out;

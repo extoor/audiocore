@@ -46,12 +46,16 @@ jobs:
             cargo clippy --locked -p audiocore --all-targets --no-default-features ${f:+--features $f} -- -D warnings
             echo "::endgroup::"
           done
-      # quasar-sink for a Raspberry Pi: a static aarch64 program, linked by rust-lld
+      # quasar-sink for a Raspberry Pi: a static aarch64 program, linked by rust-lld (ring's
+      # C part — the TLS of its downloads — by clang, no aarch64 C library needed)
       - name: quasar-sink for aarch64
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C linker-flavor=ld.lld -C target-feature=+crt-static
+          CC_aarch64_unknown_linux_musl: clang
+          AR_aarch64_unknown_linux_musl: llvm-ar
         run: |
+          command -v llvm-ar || sudo apt-get install -y -qq llvm
           rustup target add aarch64-unknown-linux-musl
           cargo build --locked --release -p quasar-sink --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/quasar-sink

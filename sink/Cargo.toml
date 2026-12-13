@@ -1,6 +1,6 @@
 [package]
 name = "quasar-sink"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -26,3 +26,8 @@ getrandom = "0.4.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 socket2 = { version = "0.6.7", features = ["all"] }
+# downloads by a signed link (the site's files, HTTPS): ureq over rustls, the roots of
+# webpki-roots (no system store needed), the crypto of ring (its own code for CPUs without
+# crypto instructions: the Raspberry Pi 4 has none; its C part is built by clang)
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

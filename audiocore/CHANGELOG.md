@@ -6,6 +6,15 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.13.4
+
+- Tracker modules, in our copy of xmrs (`bc95f27`): loading takes less memory again — IT
+  rows are unpacked at the width the module uses (not 64 channels and cut afterwards), the
+  loader hands its patterns to the import instead of copying them, and the import grid holds
+  only the patterns an order list names and the channels with anything in them:
+  `beyond_the_network.it` 111 → 76 MB, a 40 KB S3M 39.5 → 15.7 MB, XM 38–47 → 35–43 MB.
+  All 301 modules at hand (MOD, XM, S3M, IT) load the same as before.
+
 ## 0.13.3
 
 - Tracker modules, in our copy of xmrs (`e6cff87`): an IT module's patterns are cut to the

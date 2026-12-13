@@ -1,6 +1,6 @@
 [package]
 name = "audiocore"
-version = "0.13.3"
+version = "0.13.4"
 description = "Audio engine of the text player: streaming gapless MP3, FLAC, WAV, DSD, Ogg Vorbis, AAC, tracker modules, ZX Spectrum AY music and VGM (OPL chips, a port of ymfm), built to WebAssembly"
 edition.workspace = true
 # MIT; src/fm is a port of ymfm (BSD-3-Clause)

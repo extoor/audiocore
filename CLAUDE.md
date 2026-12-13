@@ -379,9 +379,11 @@
          устройства в админке, пульт с телефона); 6) Windows — по необходимости.
        - Установка на GentooPlayer (решено 13.12.2026): статические бинарники — в релиз GitHub по тегу
          `sink-v<версия>` (с sha256); на Pi — `sink/deploy/install.sh` (повторяемый): бинарник в
-         `/usr/local/bin` (старый — `.prev`), пользователь `quasar` (группы `audio`, `realtime`), без
-         root, `/etc/quasar-sink/config` (0600: устройство, режим DSD, порт, токен), служба OpenRC
-         `/etc/init.d/quasar-sink` под `supervise-daemon`, лог `/var/log/quasar-sink.log`; в
+         `/usr/local/bin` (старый — `.prev`), пользователь `quasar` (группа `audio`: на GentooPlayer она
+         даёт rtprio 99 и memlock), без root, настройки службы — `/etc/conf.d/quasar-sink` (устройство,
+         режим DSD, порт 7700), токен — `/etc/quasar-sink/token` (0600), служба OpenRC
+         `/etc/init.d/quasar-sink` под `supervise-daemon` (наше — вне `/usr/bin`, `/opt/.gentooplayer` и
+         скриптов gp*), лог `/var/log/quasar-sink.log`; в
          автозапуск — только по слову владельца. Работает рядом с mpd, Roon и Diretta (решено
          владельцем): ЦАП держит только во время игры, занят — сообщает («ЦАП занят: mpd»), сам их
          не останавливает. Ставит и обновляет — сессия на маке владельца по SSH, с его одобрения.

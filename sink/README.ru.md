@@ -114,7 +114,9 @@ DSDIFF и DST через `serve --dump` дают те же байты, что и
 
 `sink/extension/` — расширение, с которым плеер сайта играет на этих устройствах (Chrome,
 Edge 116+; пока только для владельца: не в магазине, загружается распакованным —
-`chrome://extensions`, режим разработчика, «Загрузить распакованное», эта папка). Странице на
+`chrome://extensions`, режим разработчика, «Загрузить распакованное», эта папка или папка
+`quasar-sink-extension` из zip его выпуска `extension-v<версия>`; обновление — распаковать
+поверх и нажать ↻). Странице на
 HTTPS нельзя открывать `ws://` в локальную сеть (смешанное содержимое); собственному кадру
 расширения можно.
 
@@ -189,9 +191,18 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 `LimitRTPRIO`), слушает все адреса, IPv6 и IPv4 (порт 7700), отвечает по mDNS как `quasar-<хост>.local` и открывает устройство только пока играет.
 Её токен для плеера: `cat /etc/quasar-sink/token` от root.
 
-Выпуски: тег `sink-v<версия>` (версия из `sink/Cargo.toml`) — workflow `sink-release`
-собирает статические программы для arm64 и amd64, вписывает их суммы в `install.sh` и
-публикует их как последний выпуск.
+Выпуски — все через GoReleaser (workflow `release`, какой — говорит тег):
+- `sink-v<версия>` (версия из `sink/Cargo.toml`) — `sink/.goreleaser.yaml` собирает
+  статические программы для arm64 и amd64, SHA256SUMS и `install.sh` с их суммами
+  (`sink/deploy/install-sums.sh`) и публикует их как последний выпуск;
+- `extension-v<версия>` (версия из `sink/extension/manifest.json`) —
+  `sink/extension/.goreleaser.yaml`: zip расширения и SHA256SUMS, никогда не последний
+  (`releases/latest` — выпуск quasar-sink: оттуда берётся его `install.sh`).
+
+GoReleaser без Pro принимает только теги semver без префикса, поэтому workflow запускает его с
+`--skip=validate` (а чистое дерево проверяет сам). Локально, без публикации:
+`goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (файлы — в
+`dist/`).
 
 ## Проверки
 

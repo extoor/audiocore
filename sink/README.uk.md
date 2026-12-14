@@ -114,7 +114,8 @@ DSDIFF і DST через `serve --dump` дають ті самі байти, щ�
 
 `sink/extension/` — розширення, з яким плеєр сайту грає на цих пристроях (Chrome, Edge 116+;
 поки лише для власника: не в магазині, завантажується розпакованим — `chrome://extensions`,
-режим розробника, «Завантажити розпаковане», ця тека). Сторінці на HTTPS не можна відкривати
+режим розробника, «Завантажити розпаковане», ця тека або тека `quasar-sink-extension` із zip
+його випуску `extension-v<версія>`; оновлення — розпакувати поверх і натиснути ↻). Сторінці на HTTPS не можна відкривати
 `ws://` у локальну мережу (змішаний вміст); власному кадру розширення можна.
 
 - Його вікно (кнопка на панелі): пристрої — «Знайти в мережі» (спільні імена вище; коли
@@ -188,9 +189,18 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 `LimitRTPRIO`), слухає всі адреси, IPv6 і IPv4 (порт 7700), відповідає на mDNS як `quasar-<хост>.local` і відкриває пристрій лише поки грає. Її токен
 для плеєра: `cat /etc/quasar-sink/token` від root.
 
-Випуски: тег `sink-v<версія>` (версія з `sink/Cargo.toml`) — workflow `sink-release` збирає
-статичні програми для arm64 і amd64, вписує їхні суми в `install.sh` і публікує їх як
-останній випуск.
+Випуски — усі через GoReleaser (workflow `release`, який — каже тег):
+- `sink-v<версія>` (версія з `sink/Cargo.toml`) — `sink/.goreleaser.yaml` збирає статичні
+  програми для arm64 і amd64, SHA256SUMS та `install.sh` з їхніми сумами
+  (`sink/deploy/install-sums.sh`) і публікує їх як останній випуск;
+- `extension-v<версія>` (версія з `sink/extension/manifest.json`) —
+  `sink/extension/.goreleaser.yaml`: zip розширення і SHA256SUMS, ніколи не останній
+  (`releases/latest` — випуск quasar-sink: звідти береться його `install.sh`).
+
+GoReleaser без Pro приймає лише теги semver без префікса, тож workflow запускає його з
+`--skip=validate` (а чисте дерево перевіряє сам). Локально, без публікації:
+`goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (файли — у
+`dist/`).
 
 ## Перевірки
 

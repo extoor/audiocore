@@ -115,7 +115,8 @@ pause too; a wrong token and a web page's `Origin` are refused.
 
 `sink/extension/` — the extension that lets a site's player play on these devices (Chrome,
 Edge 116+; for the owner for now: not in a store, loaded unpacked — `chrome://extensions`,
-developer mode, "Load unpacked", this folder). A page on HTTPS may not open `ws://` into
+developer mode, "Load unpacked", this folder, or the folder `quasar-sink-extension` of the zip
+in its release `extension-v<version>`; an update: unpack over it and press ↻). A page on HTTPS may not open `ws://` into
 the local network (mixed content); the extension's own frame may.
 
 - Its window (the toolbar button): the devices — "Find in the network" (the common names
@@ -191,9 +192,18 @@ The service runs as `quasar` with real-time priority for its audio thread (`rc_u
 `LimitRTPRIO`), listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
 plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 
-Releases: the tag `sink-v<version>` (the version in `sink/Cargo.toml`) — the workflow
-`sink-release` builds the static programs for arm64 and amd64, writes their sums into
-`install.sh` and publishes them as the latest release.
+Releases, all by GoReleaser (the workflow `release`, the tag says which):
+- `sink-v<version>` (the version in `sink/Cargo.toml`) — `sink/.goreleaser.yaml` builds the
+  static programs for arm64 and amd64, SHA256SUMS and `install.sh` with their sums
+  (`sink/deploy/install-sums.sh`) and publishes them as the latest release;
+- `extension-v<version>` (the version in `sink/extension/manifest.json`) —
+  `sink/extension/.goreleaser.yaml`: a zip of the extension and SHA256SUMS, never the latest
+  (`releases/latest` is quasar-sink's: its `install.sh` is fetched from there).
+
+GoReleaser without Pro takes only plain semver tags, so the workflow runs it with
+`--skip=validate` (and checks the clean tree itself). Locally, without publishing:
+`goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (the files in
+`dist/`).
 
 ## Checks
 

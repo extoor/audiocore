@@ -90,7 +90,10 @@
   время (на сайте — `built_time` в `sitegen/src/html.rs`, в приложении — `ui::time` и
   `/admin/admin.<хеш>.js`: свой файл, CSP без inline-скриптов). Хранится и передаётся время в UTC
   (Unix-секунды), в логах — UTC.
-- `/target` и `/build` в `.gitignore`.
+- `/target` и `/build` в `.gitignore` (и `/dist` — файлы GoReleaser).
+- Выпуски — только через GoReleaser (правило владельца, 14.12.2026): `.goreleaser.yaml` у
+  каждой программы и workflow `release` на теге, без самописных `gh release create`; конфиг
+  проверяется локально (`goreleaser check`, `release --clean --skip=publish,validate`) до тега.
 - Долгие прогоны в разработке (сверки, пресеты, замеры на dev-сервере; не прод и не кластер) — с наибольшей нагрузкой (правило владельца,
   12.12.2026): все ядра заняты, нагрузка проверяется по ходу (`vmstat`, `uptime`), простаивает —
   больше параллельных задач; при этом `nice`, `timeout` и сторож свободной памяти (не меньше
@@ -468,12 +471,16 @@
          README — и способ «скачать, прочитать, запустить». Сделано 13.12.2026: `sink/deploy/install.sh` (OpenRC и
          systemd, ключи `--enable --device --dsd --port --version --uninstall --dry-run`; бинарник
          пробуется рядом с местом — `/tmp` бывает noexec; папка токена открыта, токен 0600 у `quasar`:
-         служба идёт с группой `audio`), workflow `sink-release` (тег `sink-v<версия>` = версия
-         `sink/Cargo.toml`, arm64 и amd64 musl, суммы в `install.sh`, выпуск — latest), CI —
+         служба идёт с группой `audio`), выпуск (с 14.12.2026 — GoReleaser, правило владельца: все выпуски
+         через него; workflow `release`: тег `sink-v<версия>` = версия `sink/Cargo.toml` —
+         `sink/.goreleaser.yaml`, arm64 и amd64 musl, суммы в `install.sh` — `sink/deploy/install-sums.sh`
+         шагом `signs`, выпуск — latest; тег `extension-v<версия>` = версия `manifest.json` —
+         `sink/extension/.goreleaser.yaml`, zip расширения, не latest; GoReleaser без Pro не берёт теги с
+         префиксом — запуск с `--skip=validate`, чистое дерево проверяет workflow), CI —
          `sh -n` и shellcheck; проверено в Alpine с OpenRC: установка, повтор с ключом, удаление;
          служба не падает без ЦАПа (устройство ищется при каждом открытии), поток звука —
-         `SCHED_FIFO` 45 при `rc_ulimit="-r 50"`/`LimitRTPRIO`. Выпуска ещё нет (тег — по слову
-         владельца, вместе с push).
+         `SCHED_FIFO` 45 при `rc_ulimit="-r 50"`/`LimitRTPRIO`. Выпуски `sink-v0.2.0` … `0.4.1` (13.12.2026) —
+         ещё прежним самописным workflow; теги — по слову владельца, вместе с push.
        - Первый запуск на Pi (13.12.2026): ЦАП I-Sabre Q2M на I2S — драйвер даёт только `S16_LE` и
          `S32_LE`, 44,1–1536 кГц (DSD-форматов ALSA нет: native DSD через этот драйвер невозможен, хотя
          чип его умеет; DSD — DoP, до DSD512 = 1411,2 кГц); 24 бита — в `S32_LE`. Проиграны FLAC

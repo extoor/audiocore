@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# The quasar-sink browser extension's release (the tag extension-v<version>, the version of
+# sink/extension/manifest.json), by GoReleaser from the repository's root
+# (.github/workflows/release.yml):
+#   goreleaser release -f sink/extension/.goreleaser.yaml --clean --skip=validate
+# a zip of the extension's folder (unpack it, then chrome://extensions → Developer mode →
+# Load unpacked; not signed, not in a store: for the owner only) and SHA256SUMS. Never the
+# latest release: that is quasar-sink's (its install.sh is fetched from releases/latest).
+# Locally, without publishing: … --skip=publish,validate
+version: 2
+project_name: quasar-sink-extension
+dist: dist/extension
+
+git:
+  ignore_tags: ["sink-v*", "milkdrop-*", "soundfonts-*"]
+
+before:
+  hooks:
+    # the tag is the version of manifest.json
+    - >-
+      sh -c 'v=$(sed -n "s/^  \"version\": \"\([0-9.]*\)\",$/\1/p" sink/extension/manifest.json); [ "extension-v$v" = "{{ .Tag }}" ] || { echo "tag {{ .Tag }}, manifest.json $v" >&2; exit 1; }'
+
+# nothing to build: the extension is its files
+builds:
+  - builder: rust
+    skip: true
+
+archives:
+  - id: extension
+    meta: true
+    formats: [zip]
+    name_template: 'quasar-sink-extension-{{ trimprefix .Tag "extension-v" }}'
+    wrap_in_directory: quasar-sink-extension
+    # the extension's own files (not this one)
+    files:
+      - src: "sink/extension/*.{json,js,html,css,md}"
+        dst: .
+      - src: "sink/extension/_locales/**"
+        dst: _locales
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    include: ['^[a-z]+\(extension\)']
+
+release:
+  github:
+    owner: extoor
+    name: audiocore
+  name_template: 'quasar-sink extension {{ trimprefix .Tag "extension-v" }}'
+  make_latest: false
+  header: |
+    The quasar-sink browser extension {{ trimprefix .Tag "extension-v" }} (Chrome, Edge 116+): unpack the zip, then chrome://extensions → Developer mode → Load unpacked → the folder `quasar-sink-extension` (an update: unpack over it and press ↻ on the extension). Not signed and not in a store: for the owner only (sink/README.md).

@@ -3,6 +3,14 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.3
+
+- The page's question for the device list no longer loops for ever: the content script heard
+  its own answer (a window message reaches every world of the page) as a new question and
+  answered again, thousands of times a second — from the player's first opening, and on
+  after it closed. The tab took a whole core (101.5% in headless Chromium, 102.5% in the
+  owner's Chrome); now none. Only a question (no `list`) is answered.
+
 ## 0.3.2
 
 - Its own icon instead of the browser's grey letter: a white speaker sending sound on DOS

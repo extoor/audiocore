@@ -135,12 +135,17 @@ the local network (mixed content); the extension's own frame may.
 - On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
   answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
   only, never an address or a token; `connect` — a hidden frame of the extension
-  (`bridge.html`, at a per-session address: `use_dynamic_url`) opens the WebSocket, says
-  the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
-  protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
-  the frame tells the device the page's site (`site` in `hello`: downloads only from there)
-  adds `gone` when the connection ends and passes the device's binary frames (the analyzer's sound, `vis`) as `{ t: "vis", buf }`. The frame serves only pages of the allowed
-  sites; at most 4 connections a page.
+  (`bridge.html`, at a per-session address: `use_dynamic_url`) hands the page a
+  `MessagePort` and its other end to the extension's service worker (`link.js`), which opens
+  the WebSocket and says the token (since 0.3.4: a `ws://` connection made in a frame of the
+  tab counts as the page's mixed content, and Chrome called the HTTPS page "not secure"; the
+  worker belongs to no tab); `close`. The port carries the worklet's protocol both ways (the
+  page's `{ t: "data", id, buf }` as binary frames of at most a MB); the worker tells the
+  device the page's site (`site` in `hello`: downloads only from there), adds `gone` when
+  the connection ends, passes the device's binary frames (the analyzer's sound, `vis`) as
+  `{ t: "vis", buf }`, keeps itself alive through a pause with a word the device ignores
+  (`keep`, every 20 s) and ends the connection when the page's port closes. Only pages of
+  the allowed sites are served; at most 4 connections a page.
 - The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`) lists the devices under Options → Output; what
   it does with them — its README, "Output and casting".
 - Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their

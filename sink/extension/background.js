@@ -1,6 +1,6 @@
-// quasar-sink: the extension's background, for one thing only — the content scripts of the
-// allowed sites registered again at each start (see sites.js)
+// quasar-sink: the extension's background — the content scripts of the allowed sites
+// registered again at each start (sites.js) and the connections to the devices (link.js)
 "use strict";
-importScripts("sites.js");
+importScripts("sites.js", "link.js");
 chrome.runtime.onInstalled.addListener(() => { syncSites(); });
 chrome.runtime.onStartup.addListener(() => { syncSites(); });

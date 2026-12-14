@@ -3,6 +3,19 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.4
+
+- The site's page stays "secure" with a device connected: the WebSocket to the device moves
+  from the hidden frame into the extension's service worker (`link.js`). A `ws://`
+  connection made in a frame of the tab counted as the page's own mixed content ("ran
+  mixed content"), and Chrome showed the HTTPS page as not secure. The frame now only hands
+  the page's `MessagePort` to the worker; the protocol is the same. The worker keeps itself
+  alive through a pause with a word the device ignores (`{"t":"keep"}` every 20 s; a browser
+  stops an idle worker after 30 s) and ends the connection when the page's port closes.
+  Checked in headless Chromium on the site: the page "secure" before and after, the sound
+  on the device bit for bit with `play --dump`, a 45 s pause survived, the analyzer's sound
+  from the device.
+
 ## 0.3.3
 
 - The page's question for the device list no longer loops for ever: the content script heard

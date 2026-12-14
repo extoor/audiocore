@@ -37,6 +37,8 @@ archives:
         dst: .
       - src: "sink/extension/_locales/**"
         dst: _locales
+      - src: "sink/extension/icons/*.png"
+        dst: icons
 
 checksum:
   name_template: SHA256SUMS

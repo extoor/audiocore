@@ -119,6 +119,9 @@ developer mode, "Load unpacked", this folder, or the folder `quasar-sink-extensi
 in its release `extension-v<version>`; an update: unpack over it and press ↻). A page on HTTPS may not open `ws://` into
 the local network (mixed content); the extension's own frame may.
 
+- Its icon — a white speaker sending sound on DOS blue, the waves in the player
+  analyzer's colors — is drawn by `icon.py` (pixel art on a 32 × 32 grid → `icons/`; CI
+  checks the PNGs are up to date: change the script, then run it).
 - Its window (the toolbar button): the devices — "Find in the network" (the common names
   above; with no device yet at once: a device found fills in its own address), a name (what
   the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat

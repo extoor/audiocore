@@ -3,6 +3,12 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.2
+
+- Its own icon instead of the browser's grey letter: a white speaker sending sound on DOS
+  blue, the waves in the player analyzer's green, yellow and red — `icons/` (16, 32, 48,
+  128), drawn by `icon.py` from a 32 × 32 pixel grid.
+
 ## 0.3.1
 
 - The allowed sites keep working after the extension is reloaded or updated: the browser

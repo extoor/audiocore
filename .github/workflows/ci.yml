@@ -70,12 +70,14 @@ jobs:
           distribution: goreleaser
           version: v2.20.6
           args: check sink/.goreleaser.yaml sink/extension/.goreleaser.yaml
-      # the browser extension: its scripts parse (node is on the runner), its JSON reads, its
-      # changelog starts with the manifest's version, every text in every language
+      # the browser extension: its scripts parse (node is on the runner), its icons are what
+      # icon.py draws, its JSON reads, its changelog starts with the manifest's version,
+      # every text in every language
       - name: quasar-sink browser extension
         run: |
           cd sink/extension
           for f in *.js; do node --check "$f"; done
+          python3 icon.py --check
           # shellcheck disable=SC2016 # JavaScript, not shell
           node -e '
             const fs = require("fs"), m = JSON.parse(fs.readFileSync("manifest.json"));

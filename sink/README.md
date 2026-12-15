@@ -322,8 +322,13 @@ the SHA-256 the release wrote into the script; the whole script is one function 
 its last line, so a download cut short runs nothing. Running again upgrades (the service
 restarts if it was running).
 
-The service runs as `quasar` with real-time priority for its audio thread (`rc_ulimit`,
-`LimitRTPRIO`), listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
+The service runs as `quasar` with real-time priority for its audio thread and its writer
+into the device (`rc_ulimit`, `LimitRTPRIO`). On ALSA the sound goes through a buffer of its own,
+about 0.5 s with the device's: some drivers give little (the Pi's I2S DAC: about 450 KB, 40 ms
+at 1411.2 kHz DoP), and the writer thread, above the audio thread, copies from ours into the
+device's a period at a time. The log says both: `у ЦАПа буфер N кадров (M мс, больше не даёт),
+запас R мс`. An underrun is logged with how full ours was: empty — the sound came late
+(decoding, the network); not empty — the writer did. The service listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
 plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 
 Releases, all by GoReleaser (the workflow `release`, the tag says which):

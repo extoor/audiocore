@@ -7,9 +7,24 @@
 #![allow(unsafe_code)] // ioctls on the device file: the only unsafe module
 
 use crate::format::{Busy, Caps, Format, Listed};
+use crate::ring::Ring;
 use anyhow::{Context, Result, bail};
 use std::ffi::CString;
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// The writer thread's priority (`SCHED_FIFO`): above the audio thread's (45) — it only
+/// copies, and the device's buffer may be short — below the kernel's interrupt threads (50).
+const WRITER_PRIO: i32 = 47;
+/// What the writer thread is asked to do (`Shared::ask`), between two of its writes.
+const ASK_NONE: u8 = 0;
+const ASK_CUT: u8 = 1;
+const ASK_DRAIN: u8 = 2;
+const ASK_STOP: u8 = 3;
+/// A writer thread that doesn't answer this long: the device is gone.
+const ASK_WAIT: Duration = Duration::from_secs(3);
 
 /// A format's number (`SNDRV_PCM_FORMAT_*`).
 fn code(f: Format) -> u32 {
@@ -184,14 +199,35 @@ impl HwParams {
     }
 }
 
-/// An open playback device.
+/// An open playback device: its own buffer, and ours before it — some drivers give a short
+/// one (the I2S DAC of a Raspberry Pi: about 450 KB, 40 ms at 1411.2 kHz DoP), too short for
+/// the audio thread, which also takes the network's messages, reads and decodes. So it
+/// writes into a ring (`buffer` in all, as `open` was asked), and a thread of our own at a
+/// higher priority copies from it into the device, a period at a time.
 pub struct Pcm {
-    fd: c_int,
-    pub format: Format,
-    pub channels: u32,
+    shared: Arc<Shared>,
+    writer: Option<std::thread::JoinHandle<()>>,
+    /// Frames held in all (ours and the device's), and the device's period.
     pub buffer: u64,
     pub period: u64,
+    /// The device's own buffer, the most it would give, and the rate.
+    device: u64,
+    device_max: u64,
+    rate: u32,
     proto: u32,
+}
+
+/// What the audio thread and the writer thread share.
+struct Shared {
+    fd: c_int,
+    ring: Ring,
+    frame: usize,
+    period_bytes: usize,
+    rate: u32,
+    ask: AtomicU8,
+    underruns: AtomicU32,
+    /// The writer's error (it stops writing): the next write tells it.
+    failed: std::sync::Mutex<Option<String>>,
 }
 
 /// `hw:<card>,<device>` or `hw:CARD=<id>,DEV=<device>` → the device file.
@@ -408,6 +444,8 @@ impl Pcm {
                 format.name()
             );
         }
+        // the most the device would hold in this format and rate
+        let device_max = u64::from(p.range(P_BUFFER_SIZE).1);
         // the buffer at most `buffer_us`, the periods at least `period_us` (the kernel
         // then takes the largest buffer and the smallest period left); too tight for the
         // device: its own choice
@@ -462,82 +500,230 @@ impl Pcm {
             close(fd);
             bail!("{path}: PREPARE: {e}");
         }
-        Ok(Self {
+        // ours: up to `buffer_us` in all, at least four of the device's periods
+        let frame = format.bytes() * channels as usize;
+        let total = u64::from(rate) * u64::from(buffer_us) / 1_000_000;
+        let ours = total.saturating_sub(buffer).max(period * 4);
+        let shared = Arc::new(Shared {
             fd,
-            format,
-            channels,
-            buffer,
+            // its memory touched now (zeros): no page faults while playing
+            ring: Ring::new(usize::try_from(ours).unwrap_or(usize::MAX), frame),
+            frame,
+            period_bytes: usize::try_from(period).unwrap_or(1).max(1) * frame,
+            rate,
+            ask: AtomicU8::new(ASK_NONE),
+            underruns: AtomicU32::new(0),
+            failed: std::sync::Mutex::new(None),
+        });
+        let writer = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("alsa".into())
+                .spawn(move || shared.run())
+        };
+        let writer = match writer {
+            Ok(w) => w,
+            Err(e) => {
+                close(fd);
+                bail!("поток записи в ЦАП: {e}");
+            }
+        };
+        Ok(Self {
+            shared,
+            writer: Some(writer),
+            buffer: buffer + ours,
             period,
+            device: buffer,
+            device_max,
+            rate,
             proto,
         })
     }
 
-    /// Bytes of a frame (all channels).
-    pub fn frame_bytes(&self) -> usize {
-        self.format.bytes() * self.channels as usize
-    }
-
-    /// Writes whole frames (blocks until the device has room); an underrun is restarted
-    /// and counted.
+    /// Writes whole frames into our buffer (blocks while it is full: the device's pace);
+    /// underruns of the device since the last write are added to `underruns`.
     pub fn write(&mut self, bytes: &[u8], underruns: &mut u32) -> Result<()> {
-        let fb = self.frame_bytes();
-        let mut at = 0;
-        while at + fb <= bytes.len() {
-            let mut x = XferI {
-                result: 0,
-                buf: bytes[at..].as_ptr().cast_mut().cast(),
-                frames: ((bytes.len() - at) / fb) as c_ulong,
-            };
-            match ioctl(self.fd, WRITEI_FRAMES, &mut x) {
-                Ok(()) => at += x.result as usize * fb,
-                Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {
-                    *underruns += 1;
-                    ioctl::<()>(self.fd, PREPARE, std::ptr::null_mut()).context("PREPARE")?;
-                }
-                Err(e) if e.raw_os_error() == Some(libc::EINTR) => {}
-                Err(e) => return Err(e).context("WRITEI"),
-            }
-        }
+        self.check()?;
+        let nap = Duration::from_micros(
+            (self.period * 500_000 / u64::from(self.rate.max(1))).clamp(500, 20_000),
+        );
+        self.shared.ring.write(bytes, nap)?;
+        *underruns += self.shared.underruns.swap(0, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Frames written and not played yet.
+    /// The writer's error, if it stopped.
+    fn check(&self) -> Result<()> {
+        let failed = self
+            .shared
+            .failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*failed {
+            Some(e) => bail!("{e}"),
+            None => Ok(()),
+        }
+    }
+
+    /// Frames written and not played yet (ours and the device's).
     pub fn delay(&self) -> u64 {
         let mut d: c_long = 0;
-        if ioctl(self.fd, DELAY, &mut d).is_ok() {
+        let device = if ioctl(self.shared.fd, DELAY, &mut d).is_ok() {
             u64::try_from(d).unwrap_or(0)
         } else {
             0
-        }
+        };
+        self.shared.ring.frames() + device
     }
 
     /// Stops at once, what is written and not played thrown away; ready for new frames.
     pub fn cut(&mut self) -> Result<()> {
-        ioctl::<()>(self.fd, DROP, std::ptr::null_mut()).context("DROP")?;
-        ioctl::<()>(self.fd, PREPARE, std::ptr::null_mut()).context("PREPARE")?;
-        Ok(())
+        self.shared.ring.cut();
+        self.ask(ASK_CUT)
     }
 
     /// Plays what is written to its end.
     pub fn drain(&mut self) -> Result<()> {
-        ioctl::<()>(self.fd, DRAIN, std::ptr::null_mut()).context("DRAIN")?;
-        Ok(())
+        let nap = Duration::from_millis(2);
+        self.shared.ring.drain(Duration::ZERO, nap)?;
+        self.ask(ASK_DRAIN)
     }
 
-    /// The output's own words for the log.
+    /// Asks the writer thread and waits until it is done.
+    fn ask(&self, what: u8) -> Result<()> {
+        self.check()?;
+        self.shared.ask.store(what, Ordering::Release);
+        let since = Instant::now();
+        while self.shared.ask.load(Ordering::Acquire) != ASK_NONE {
+            if since.elapsed() > ASK_WAIT {
+                bail!("ЦАП не отвечает");
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        self.check()
+    }
+
+    /// The output's own words for the log: its buffer (and whether it could hold more),
+    /// ours before it.
     pub fn describe(&self) -> String {
+        let ms = |frames: u64| frames * 1000 / u64::from(self.rate.max(1));
         format!(
-            "ALSA {}.{}.{}",
+            "ALSA {}.{}.{}; у ЦАПа буфер {} кадров ({} мс{}), запас {} мс",
             self.proto >> 16,
             self.proto >> 8 & 0xFF,
-            self.proto & 0xFF
+            self.proto & 0xFF,
+            self.device,
+            ms(self.device),
+            if self.device >= self.device_max {
+                ", больше не даёт"
+            } else {
+                ""
+            },
+            ms(self.buffer - self.device)
         )
+    }
+}
+
+impl Shared {
+    /// The writer thread: our buffer into the device, a period at a time.
+    fn run(&self) {
+        if !realtime(WRITER_PRIO) {
+            qlog::warn!(
+                "запись в ЦАП — без приоритета реального времени (нужен RLIMIT_RTPRIO {WRITER_PRIO})"
+            );
+        }
+        let nap = Duration::from_micros(
+            (self.period_bytes as u64 / self.frame as u64 * 500_000 / u64::from(self.rate.max(1)))
+                .clamp(500, 20_000),
+        );
+        loop {
+            match self.ask.load(Ordering::Acquire) {
+                ASK_NONE => {}
+                ASK_CUT => {
+                    let r = ioctl::<()>(self.fd, DROP, std::ptr::null_mut())
+                        .and_then(|()| ioctl::<()>(self.fd, PREPARE, std::ptr::null_mut()));
+                    if let Err(e) = r {
+                        self.fail(format!("DROP: {e}"));
+                    }
+                    self.ask.store(ASK_NONE, Ordering::Release);
+                }
+                ASK_DRAIN => {
+                    if let Err(e) = ioctl::<()>(self.fd, DRAIN, std::ptr::null_mut()) {
+                        self.fail(format!("DRAIN: {e}"));
+                    }
+                    self.ask.store(ASK_NONE, Ordering::Release);
+                }
+                _ => return,
+            }
+            if self.failed() {
+                std::thread::sleep(nap);
+                continue;
+            }
+            let n = self.ring.take(self.period_bytes, |b| self.put(b));
+            if n == 0 {
+                std::thread::sleep(nap);
+            }
+        }
+    }
+
+    /// Whole frames into the device (blocks until it has room); an underrun is restarted,
+    /// counted and told with how full our buffer was then (empty: the sound came late —
+    /// decoding, the network; not empty: this thread did).
+    fn put(&self, bytes: &[u8]) {
+        let mut at = 0;
+        while at + self.frame <= bytes.len() && !self.failed() {
+            let mut x = XferI {
+                result: 0,
+                buf: bytes[at..].as_ptr().cast_mut().cast(),
+                frames: ((bytes.len() - at) / self.frame) as c_ulong,
+            };
+            match ioctl(self.fd, WRITEI_FRAMES, &mut x) {
+                Ok(()) => at += x.result as usize * self.frame,
+                Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {
+                    self.underruns.fetch_add(1, Ordering::Relaxed);
+                    qlog::warn!(
+                        "ЦАП опустел; запас был {} мс",
+                        self.ring.frames() * 1000 / u64::from(self.rate.max(1))
+                    );
+                    if let Err(e) = ioctl::<()>(self.fd, PREPARE, std::ptr::null_mut()) {
+                        self.fail(format!("PREPARE: {e}"));
+                    }
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EINTR) => {}
+                // stopped by a cut (DROP) from the other thread: this piece is not wanted
+                Err(e) if e.raw_os_error() == Some(libc::EBADFD) => return,
+                Err(e) => self.fail(format!("WRITEI: {e}")),
+            }
+        }
+    }
+
+    fn fail(&self, e: String) {
+        let mut failed = self
+            .failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if failed.is_none() {
+            qlog::error!("ЦАП: {e}");
+            *failed = Some(e);
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 }
 
 impl Drop for Pcm {
     fn drop(&mut self) {
-        let _ = ioctl::<()>(self.fd, DROP, std::ptr::null_mut());
-        close(self.fd);
+        self.shared.ask.store(ASK_STOP, Ordering::Release);
+        // a write waiting for room ends with this
+        let _ = ioctl::<()>(self.shared.fd, DROP, std::ptr::null_mut());
+        if let Some(w) = self.writer.take() {
+            let _ = w.join();
+        }
+        close(self.shared.fd);
     }
 }

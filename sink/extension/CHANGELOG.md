@@ -3,6 +3,14 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.1
+
+- "Allow on <site>" works at the first click: the browser's question closed the window, and
+  what came after it never ran — the permission was granted, the site not added until a
+  second click. The window now only notes the site as it asks; the background adds it,
+  registers its script and reloads its tab when the permission comes
+  (`permissions.onAdded`), or at its next start.
+
 ## 0.5.0
 
 - quasar-sink on this computer joins by itself, token and all (with quasar-sink 0.9.0): at

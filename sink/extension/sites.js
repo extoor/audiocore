@@ -47,6 +47,26 @@ async function findHere() {
   return true;
 }
 const scriptId = (origin) => `site:${origin}`;
+// A site asked for in the extension's window (popup.js: permit): added to "sites" once the
+// browser's permission for it is there, its script registered, its tab reloaded. Run when a
+// permission is added, at each start, and by the window itself. A question unanswered for
+// ten minutes is forgotten.
+async function settle() {
+  const { pending, sites = [] } = await chrome.storage.local.get(["pending", "sites"]);
+  if (!pending) return;
+  const old = Date.now() - pending.at > 600000;
+  const granted = !old && (await chrome.permissions.contains({ origins: [`${pending.origin}/*`] }));
+  if (!granted && !old) return;
+  // taken first: a second settle (the window's and the background's) finds nothing to do
+  const { pending: still } = await chrome.storage.local.get("pending");
+  if (!still || still.at !== pending.at) return;
+  await chrome.storage.local.remove("pending");
+  if (!granted) return;
+  if (!sites.includes(pending.origin)) await chrome.storage.local.set({ sites: [...sites, pending.origin] });
+  await syncSites();
+  if (pending.tabId) chrome.tabs.reload(pending.tabId).catch(() => {});
+}
+
 async function syncSites() {
   const { sites = [] } = await chrome.storage.local.get("sites");
   const there = new Set((await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id));

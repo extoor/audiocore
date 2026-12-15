@@ -60,6 +60,35 @@ impl DsdMode {
     }
 }
 
+/// How DSD goes out: the mode, and the rate DSD made PCM is made at — the stream's (88.2
+/// or 96 kHz) times `up` (1, 2, 4, 8, 16), 0: the highest of them the device takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DsdWay {
+    pub mode: DsdMode,
+    pub up: u32,
+}
+
+impl DsdWay {
+    /// `--dsd-rate`: 88.2, 176.4, 352.8, 705.6, 1411.2 (kHz; the 48 kHz family's DSD at the
+    /// same multiple: 96 … 1536) or max.
+    pub fn parse_up(s: &str) -> Result<u32> {
+        Ok(match s {
+            "max" => 0,
+            "88.2" => 1,
+            "176.4" => 2,
+            "352.8" => 4,
+            "705.6" => 8,
+            "1411.2" => 16,
+            r => bail!("--dsd-rate: 88.2, 176.4, 352.8, 705.6, 1411.2 или max, не «{r}»"),
+        })
+    }
+
+    /// `up` as the controller says it (`rate` of `dsd`): 1, 2, 4, 8, 16 or 0.
+    pub fn up_ok(up: u32) -> bool {
+        matches!(up, 0 | 1 | 2 | 4 | 8 | 16)
+    }
+}
+
 /// How the device is opened (two channels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Out {
@@ -118,7 +147,8 @@ pub fn pcm_formats(bits: u32) -> Vec<Format> {
 }
 
 /// What the device at `path` is opened with for `kind` (it is asked: it must be free).
-pub fn choose(path: &str, kind: Kind, mode: DsdMode) -> Result<Out> {
+pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
+    let mode = way.mode;
     match kind {
         Kind::Pcm { rate, bits } => {
             let formats = pcm_formats(bits);
@@ -157,7 +187,7 @@ pub fn choose(path: &str, kind: Kind, mode: DsdMode) -> Result<Out> {
                     dsd: 0,
                 });
             }
-            for r in pcm_rates(rate) {
+            for r in pcm_rates(rate, way.up) {
                 if let Some((format, r)) = pick(path, &DSD_PCM, |_| r)? {
                     return Ok(Out {
                         format,
@@ -170,7 +200,7 @@ pub fn choose(path: &str, kind: Kind, mode: DsdMode) -> Result<Out> {
             bail!(
                 "{path}: не принимает DSD{} ни native, ни DoP, ни PCM 24 бит на {} Гц",
                 rate / 44_100,
-                pcm_rates(rate)[0]
+                pcm_rates(rate, 1)[0]
             )
         }
     }
@@ -179,14 +209,40 @@ pub fn choose(path: &str, kind: Kind, mode: DsdMode) -> Result<Out> {
 /// DSD made PCM: 24 bits (the filters' noise is far below), never 16.
 const DSD_PCM: [Format; 3] = [Format::S32Le, Format::S24Le, Format::S24_3Le];
 
-/// The rates DSD at `dsd_rate` is made PCM at, best first: the engine's (88.2 kHz, 96 for
-/// the 48 kHz family), then that halved (`audiocore::dsd::RawPcm::halved`).
-pub fn pcm_rates(dsd_rate: u32) -> [u32; 2] {
+/// The stream's own PCM rate for DSD at `dsd_rate`: 88.2 kHz (96 for the 48 kHz family).
+pub fn pcm_base(dsd_rate: u32) -> u32 {
     let mut r = dsd_rate / 8;
     while r > 100_000 && r.is_multiple_of(2) {
         r /= 2;
     }
-    [r, r / 2]
+    r
+}
+
+/// The rates DSD at `dsd_rate` is made PCM at, best first (`audiocore::dsd::RawPcm::at`):
+/// the stream's own times `up` (0: times 16), then each lower multiple down to the stream's,
+/// then that halved — a device that does not take the rate asked gets the next below.
+pub fn pcm_rates(dsd_rate: u32, up: u32) -> Vec<u32> {
+    let base = pcm_base(dsd_rate);
+    let top = if up == 0 { 16 } else { up.min(16) };
+    let mut v: Vec<u32> = [16, 8, 4, 2, 1]
+        .into_iter()
+        .filter(|&k| k <= top)
+        .map(|k| base * k)
+        .collect();
+    v.push(base / 2);
+    v
+}
+
+/// The multiples of the 44.1 kHz family's 88.2 kHz (1, 2, 4, 8, 16) the output at `path`
+/// takes in 24 bits or more: what DSD made PCM can be made at there, for the player to offer.
+pub fn pcm_ups(path: &str) -> Result<Vec<u32>> {
+    let mut v = Vec::new();
+    for k in [1u32, 2, 4, 8, 16] {
+        if pick(path, &DSD_PCM, |_| 88_200 * k)?.is_some() {
+            v.push(k);
+        }
+    }
+    Ok(v)
 }
 
 /// The DSD modes the output at `path` can do, for the player to offer: `native` (a DSD
@@ -206,7 +262,8 @@ pub fn modes(path: &str) -> Result<Vec<DsdMode>> {
 }
 
 /// Without a device (a dump): the widest PCM format, DSD_U32_BE or S32_LE DoP.
-pub fn assume(kind: Kind, mode: DsdMode) -> Out {
+pub fn assume(kind: Kind, way: DsdWay) -> Out {
+    let mode = way.mode;
     match kind {
         Kind::Pcm { rate, .. } => Out {
             format: Format::S32Le,
@@ -216,7 +273,7 @@ pub fn assume(kind: Kind, mode: DsdMode) -> Out {
         },
         Kind::Dsd { rate, .. } if mode == DsdMode::Pcm => Out {
             format: Format::S32Le,
-            rate: pcm_rates(rate)[0],
+            rate: pcm_rates(rate, way.up.max(1))[0],
             dop: false,
             dsd: rate,
         },

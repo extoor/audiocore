@@ -48,7 +48,11 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   `S24_3LE`), then PCM: the engine's own filters (the player's in the browser: 120 dB, flat
   to 40 kHz) to 88.2 kHz (96 for the 48 kHz family; 44.1 or 48 if the device takes no
   more), 24 bits in `S32_LE`, `S24_LE` or `S24_3LE` — not bit for bit, but DSD always
-  plays. `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
+  plays. `--dsd-rate 88.2|176.4|352.8|705.6|1411.2|max` (0.8.0): that rate instead (the 48
+  kHz family's DSD at the same multiple, 96 … 1536; `max` — the highest the device takes; a
+  rate it does not take — the next below): the same sound, made at that rate by half-band
+  doublings (the band to 40 kHz flat, nothing from 48.2 kHz on, 120 dB), so the DAC's own
+  filters need not raise it. `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
   for a rate the device does not take so; `auto` (the default) — native, else DoP, else
   PCM. A DAC that takes the PCM rate DoP needs but does not decode DoP plays it as loud
   noise: nothing tells, so choose DoP only for a DAC known to take it.
@@ -77,6 +81,7 @@ computer, and a closed section's file by a link the site signs for the visitor.
   `{ "t": "outputs", "list": [{ "id", "name", "usb", "default", "dsd" }], "auto", "chosen" }`
   — the device's outputs (`id`: what `--device` takes; `dsd`, 0.7.0: the DSD modes it can
   do — `native` if it takes a DSD format, `dop` if 24 bits at 176.4 kHz, `pcm` always;
+  `pcm`, 0.8.0: the multiples of 88.2 kHz it takes in 24 bits, for DSD made PCM;
   asked of a free output, remembered while it plays, absent if never asked), the one `auto`
   would take now, the one picked; `{ "t": "outputs", "token" }` instead of `hello` answers the same and closes,
   without taking the device over (the extension asks so for the player's Output page while
@@ -86,8 +91,10 @@ computer, and a closed section's file by a link the site signs for the visitor.
   plays goes on there: the old device let go as a pause lets it. A new controller starts on
   `--device` again (the player says its output first thing). The device is looked up when it
   is opened, not at each write (listing the outputs costs: 50 times a second it was).
-- DSD (0.7.0): `{ "t": "dsd", "mode" }` — `native`, `dop`, `pcm`, `auto` from now on (`null`:
-  as `--dsd`), answered `{ "t": "dsd", "mode", "ok" }`; a DSD track playing goes on that way
+- DSD (0.7.0): `{ "t": "dsd", "mode", "rate" }` — `native`, `dop`, `pcm`, `auto` from now on
+  (`null`: as `--dsd`), and (0.8.0) DSD made PCM at 88.2 kHz times `rate` (1, 2, 4, 8, 16;
+  0: the most the device takes; `null`: as `--dsd-rate`), answered `{ "t": "dsd", "mode",
+  "rate", "ok" }`; a DSD track playing goes on that way
   (the device let go and opened again). A new controller starts on `--dsd` again. DSD made
   PCM says its rate in `out` (`dsd`: bits a second a channel).
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not

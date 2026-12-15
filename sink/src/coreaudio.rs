@@ -356,14 +356,31 @@ fn integer(f: &Asbd, bits: u32) -> bool {
         && f.channels >= 2
 }
 
-/// The physical format for `format` at `rate` (stereo first), if the device has one.
+/// A 32-bit float linear PCM format with two channels or more.
+fn float32(f: &Asbd) -> bool {
+    f.format_id == LPCM && f.flags & FLAG_FLOAT != 0 && f.bits == 32 && f.channels >= 2
+}
+
+/// The physical format for `format` at `rate` (stereo first), if the device has one: an
+/// integer one of its bits; for S32_LE, on a device with no integer format at all (the
+/// built-in speakers), 32-bit float — the samples it gets are ours exactly (16 and 24 bits
+/// fit a float's 24-bit mantissa), but not DoP (`exact`).
 fn physical(formats: &[Ranged], format: Format, rate: u32) -> Option<Asbd> {
     let bits = format.pcm_bits()?;
     let r = f64::from(rate);
+    let at = |f: &&Ranged| f.min <= r && r <= f.max;
+    let floats =
+        format == Format::S32Le && !formats.iter().any(|f| integer(&f.format, f.format.bits));
     formats
         .iter()
-        .filter(|f| integer(&f.format, bits) && f.min <= r && r <= f.max)
+        .filter(|f| at(f) && integer(&f.format, bits))
         .min_by_key(|f| f.format.channels)
+        .or_else(|| {
+            formats
+                .iter()
+                .filter(|f| floats && at(f) && float32(&f.format))
+                .min_by_key(|f| f.format.channels)
+        })
         .map(|f| Asbd {
             rate: r,
             ..f.format
@@ -389,6 +406,10 @@ pub fn caps(path: &str) -> Result<Caps> {
             }
         }
     }
+    // float only: played as S32_LE (`physical`)
+    if c.formats.is_empty() && formats.iter().any(|f| float32(&f.format)) {
+        c.formats.push(Format::S32Le);
+    }
     Ok(c)
 }
 
@@ -398,6 +419,13 @@ pub fn takes(path: &str, format: Format, channels: u32, rate: u32) -> Result<boo
     }
     let (_, formats) = stream(find(path)?)?;
     Ok(physical(&formats, format, rate).is_some())
+}
+
+/// `takes` with the samples reaching the device as integers (DoP needs it: a float-only
+/// device is no DAC that would see its markers).
+pub fn exact(path: &str, format: Format, rate: u32) -> Result<bool> {
+    let (_, formats) = stream(find(path)?)?;
+    Ok(physical(&formats, format, rate).is_some_and(|f| f.flags & FLAG_FLOAT == 0))
 }
 
 /// The IOProc's thread is CoreAudio's own, real-time: the writing thread needs no more.
@@ -674,8 +702,14 @@ impl Pcm {
                 after,
                 rate,
                 what: format!(
-                    "{name}: {} бит {} Гц, монопольно",
-                    want.bits, want.rate as u32
+                    "{name}: {} бит{} {} Гц, монопольно",
+                    want.bits,
+                    if want.flags & FLAG_FLOAT != 0 {
+                        " float"
+                    } else {
+                        ""
+                    },
+                    want.rate as u32
                 ),
             })
         })();

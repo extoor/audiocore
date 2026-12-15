@@ -10,7 +10,8 @@ PCM идёт на собственной частоте и разрядност�
 - Linux — устройства ALSA `hw:`, без libasound (файл устройства и его ioctl), статическая;
   native DSD, где его даёт драйвер (USB-ЦАПы на XMOS, Amanero …), иначе DoP;
 - macOS — CoreAudio в режиме hog, физический формат устройства — под трек; DSD как DoP
-  (native DSD в CoreAudio нет);
+  (native DSD в CoreAudio нет); выход только с форматами float (встроенные динамики)
+  получает 32-битный float — наши 16- и 24-битные отсчёты точно, но DoP там нет (0.8.1);
 - Windows — WASAPI exclusive (PCM бит в бит, DSD как DoP) и ASIO-драйверы производителей
   ЦАПов (native DSD, где его даёт драйвер; программа для Windows — под GPLv3, ниже).
 

@@ -359,6 +359,11 @@ pub fn caps(path: &str) -> Result<Caps> {
 
 /// Whether the device at `path` takes `format` at `rate` with `channels` (opened for a
 /// moment).
+/// `takes` with the samples reaching the device as integers: here always so.
+pub fn exact(path: &str, format: Format, rate: u32) -> Result<bool> {
+    takes(path, format, 2, rate)
+}
+
 pub fn takes(path: &str, format: Format, channels: u32, rate: u32) -> Result<bool> {
     let fd = open(path)?;
     let mut p = HwParams::any();

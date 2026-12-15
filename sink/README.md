@@ -10,7 +10,8 @@ without anything to install around it:
 - Linux — ALSA `hw:` devices, no libasound (the device file and its ioctls), static; native
   DSD where the driver has it (USB DACs with XMOS, Amanero …), else DoP;
 - macOS — CoreAudio in hog mode, the device's physical format set to the track; DSD as DoP
-  (CoreAudio has no native DSD);
+  (CoreAudio has no native DSD); an output with float formats only (the built-in speakers)
+  gets 32-bit float — our 16- and 24-bit samples exactly, but no DoP there (0.8.1);
 - Windows — WASAPI exclusive (PCM bit for bit, DSD as DoP) and ASIO drivers of DAC makers
   (native DSD where the driver has it; the Windows program is GPLv3, see below).
 

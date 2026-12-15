@@ -10,7 +10,8 @@ DSD — як є: native DSD або DoP. Завжди монопольно, од�
 - Linux — пристрої ALSA `hw:`, без libasound (файл пристрою та його ioctl), статична;
   native DSD, де його дає драйвер (USB-ЦАПи на XMOS, Amanero …), інакше DoP;
 - macOS — CoreAudio в режимі hog, фізичний формат пристрою — під трек; DSD як DoP
-  (native DSD у CoreAudio немає);
+  (native DSD у CoreAudio немає); вихід лише з форматами float (вбудовані динаміки)
+  отримує 32-бітний float — наші 16- і 24-бітні відліки точно, але DoP там немає (0.8.1);
 - Windows — WASAPI exclusive (PCM біт у біт, DSD як DoP) та ASIO-драйвери виробників ЦАПів
   (native DSD, де його дає драйвер; програма для Windows — під GPLv3, нижче).
 

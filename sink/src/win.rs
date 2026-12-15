@@ -31,6 +31,11 @@ pub fn caps(path: &str) -> Result<Caps> {
     }
 }
 
+/// `takes` with the samples reaching the device as integers: here always so.
+pub fn exact(path: &str, format: Format, rate: u32) -> Result<bool> {
+    takes(path, format, 2, rate)
+}
+
 pub fn takes(path: &str, format: Format, channels: u32, rate: u32) -> Result<bool> {
     match asio::name_of(path) {
         Some(_) => asio::takes(path, format, channels, rate),

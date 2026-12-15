@@ -45,8 +45,9 @@ use tungstenite::{Bytes, Message, WebSocket};
 pub const PORT: u16 = 7700;
 /// A WebSocket message at most (the page sends a stream in pieces of up to ~1 MB).
 const MAX_MESSAGE: usize = 4 << 20;
-/// Bytes a stream may hold not decoded yet (the page keeps at most 32 MB ahead).
-const MAX_AHEAD: usize = 64 << 20;
+/// Bytes a stream may hold not decoded yet (the page keeps at most 32 MB ahead, 128 MB
+/// when the device downloads itself — 45 s of DSD512 — and a piece of 16 MB on top).
+const MAX_AHEAD: usize = 192 << 20;
 /// Streams open at once (playing, the next one, a seek's new one, a spare).
 const MAX_STREAMS: usize = 4;
 /// Connections not past their hello yet, and how long one has for it.
@@ -141,6 +142,9 @@ enum Cmd {
         url: String,
         from: u64,
         to: u64,
+        /// Bytes a second at most (0, or an older page: as fast as they come).
+        #[serde(default)]
+        pace: u64,
     },
     Prime {
         id: u32,
@@ -528,8 +532,27 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// The next piece's request, sent while the one before still comes (`fetch`).
+struct Spare {
+    url: String,
+    from: u64,
+    to: u64,
+    head: mpsc::Receiver<fetch::Opened>,
+}
+
+/// What the downloads of a stream took (said when it goes).
+#[derive(Default)]
+struct Loads {
+    pieces: u32,
+    bytes: u64,
+    secs: f64,
+    ttfb: f64,
+    worst: f64,
+}
+
 /// A stream the page opened.
 struct Track {
+    id: u32,
     stream: Stream,
     /// Silent until enough is in (`prime`): at its start, after a seek, after a stall.
     hold: bool,
@@ -565,6 +588,10 @@ struct Track {
     /// says how fast it comes when the sound runs out).
     fetch_at: Option<Instant>,
     fetched: u64,
+    /// The next piece asked for ahead, and the file's size (0: not known yet).
+    spare: Option<Spare>,
+    size: u64,
+    loads: Loads,
     /// The sound ran out before the end of the file: since when (once said in the log).
     stalled: Option<Instant>,
 }
@@ -573,6 +600,18 @@ impl Drop for Track {
     fn drop(&mut self) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
+        }
+        let l = &self.loads;
+        if l.pieces > 0 {
+            qlog::info!(
+                "поток {}: загрузок {}, {:.1} МБ, {:.2} МБ/с; первый байт — в среднем через {:.2} с, худший {:.2} с",
+                self.id,
+                l.pieces,
+                l.bytes as f64 / 1e6,
+                l.bytes as f64 / l.secs.max(0.001) / 1e6,
+                l.ttfb / f64::from(l.pieces),
+                l.worst
+            );
         }
     }
 }
@@ -933,15 +972,28 @@ impl Player {
                 if let Some(e) = &d.error {
                     qlog::warn!("загрузка потока {id}: {e}");
                 }
-                // slower than the sound plays: said (the bitrate known)
+                if d.size > 0 {
+                    t.size = d.size;
+                }
+                // slower than the sound plays, or the first byte late: said (the bitrate
+                // known); all of them when the stream goes (`Loads`)
                 let secs = t.fetch_at.take().map_or(0.0, |a| a.elapsed().as_secs_f64());
+                let l = &mut t.loads;
+                l.pieces += 1;
+                l.bytes += d.got;
+                l.secs += secs;
+                l.ttfb += d.ttfb;
+                l.worst = l.worst.max(d.ttfb);
                 let need = f64::from(t.stream.bitrate()) * 125.0;
-                if t.told && need > 0.0 && secs >= 1.0 && (d.got as f64) < need * secs {
+                if (t.told && need > 0.0 && secs >= 1.0 && (d.got as f64) < need * secs)
+                    || d.ttfb >= 1.0
+                {
                     qlog::warn!(
-                        "загрузка потока {id}: {:.1} МБ за {secs:.1} с — {:.2} МБ/с, а звук идёт {:.2} МБ/с",
+                        "загрузка потока {id}: {:.1} МБ за {secs:.1} с — {:.2} МБ/с (звук — {:.2}), первый байт через {:.2} с",
                         d.got as f64 / 1e6,
-                        d.got as f64 / secs / 1e6,
-                        need / 1e6
+                        d.got as f64 / secs.max(0.001) / 1e6,
+                        need / 1e6,
+                        d.ttfb
                     );
                 }
                 self.send(&json!({
@@ -1010,6 +1062,7 @@ impl Player {
                         self.tracks.insert(
                             id,
                             Track {
+                                id,
                                 stream,
                                 hold: true,
                                 prime,
@@ -1027,6 +1080,9 @@ impl Player {
                                 cancel: None,
                                 fetch_at: None,
                                 fetched: 0,
+                                spare: None,
+                                size: 0,
+                                loads: Loads::default(),
                                 stalled: None,
                             },
                         );
@@ -1052,7 +1108,13 @@ impl Player {
                     t.wanted = None;
                 }
             }
-            Cmd::Fetch { id, url, from, to } => self.fetch(id, url, from, to),
+            Cmd::Fetch {
+                id,
+                url,
+                from,
+                to,
+                pace,
+            } => self.fetch(id, url, from, to, pace),
             Cmd::Prime { id, seconds, bytes } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
                     t.prime = bytes;
@@ -1130,7 +1192,7 @@ impl Player {
 
     /// A range of the stream's file from its site, in a thread of its own; refused (`got`
     /// with status 0) if not the site's, too large, or the stream has a fetch under way.
-    fn fetch(&mut self, id: u32, url: String, from: u64, to: u64) {
+    fn fetch(&mut self, id: u32, url: String, from: u64, to: u64, pace: u64) {
         let Some((n, _)) = self.ctl.as_ref().map(|c| (c.0, ())) else {
             return;
         };
@@ -1161,11 +1223,49 @@ impl Player {
         let k = t.fetching;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
+        // this piece asked for ahead (the same link, from here, as far at least)
+        let ahead = t
+            .spare
+            .take()
+            .filter(|s| s.url == url && s.from == from && s.to >= to)
+            .map(|s| s.head);
+        // and the next one now, as long as this, unless this one reaches the end: its
+        // head comes while this one's body does
+        let (a, len) = (to + 1, to - from + 1);
+        if t.size == 0 || a < t.size {
+            let b = if t.size > 0 {
+                (a + len - 1).min(t.size - 1)
+            } else {
+                a + len - 1
+            };
+            let (tx, head) = mpsc::sync_channel(1);
+            let u = url.clone();
+            if std::thread::Builder::new()
+                .name(format!("next{id}"))
+                .spawn(move || {
+                    let _ = tx.send(fetch::open(&u, a, b));
+                })
+                .is_ok()
+            {
+                t.spare = Some(Spare {
+                    url: url.clone(),
+                    from: a,
+                    to: b,
+                    head,
+                });
+            }
+        }
         let me = self.me.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("fetch{id}"))
             .spawn(move || {
-                let done = fetch::range(&url, from, to, &cancel, |b| {
+                let at = Instant::now();
+                let mut head = ahead
+                    .and_then(|h| h.recv().ok())
+                    .filter(fetch::Opened::ok)
+                    .unwrap_or_else(|| fetch::open(&url, from, to));
+                head.ttfb = at.elapsed().as_secs_f64();
+                let done = fetch::read(head, from, to, pace, &cancel, |b| {
                     !cancel.load(Ordering::Relaxed) && me.send(Event::Fetched(n, id, k, b)).is_ok()
                 });
                 let _ = me.send(Event::FetchDone(n, id, k, done));
@@ -1275,7 +1375,8 @@ impl Player {
             } else {
                 // the bytes ran out before the end: a few seconds are waited for again,
                 // and at least one more piece
-                if t.stalled.is_none() && t.told {
+                // (not at the start: the page's first piece is a fraction of a second)
+                if t.stalled.is_none() && t.rate > 0 && t.frames() >= u64::from(t.rate) {
                     t.stalled = Some(Instant::now());
                     let how = match t.fetch_at {
                         Some(a) => {

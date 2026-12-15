@@ -100,9 +100,13 @@ computer, and a closed section's file by a link the site signs for the visitor.
   PCM says its rate in `out` (`dsd`: bits a second a channel).
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
   the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
-  "from", "to" }` has this program fetch those bytes of the stream's file itself (one
+  "from", "to", "pace" }` has this program fetch those bytes of the stream's file itself (one
   request a stream at a time, at most 32 MB, a thread each; HTTPS through rustls with ring
-  and the roots of webpki-roots; a connection kept for the next ranges), answered with `{
+  and the roots of webpki-roots; a connection kept for the next ranges; `pace` — bytes a
+  second at most, which the player sends once enough is ahead, so that DSD512's 45 Mbit/s
+  doesn't hold up the visitor's own requests to the site; the next piece's request, as long
+  as this one, is sent while this one's body comes, so that a server slow to answer costs
+  its wait once), answered with `{
   "t": "got", "id", "status", "size", "n", "error", "cancelled" }`. Only that site's
   addresses: HTTPS on its origin (plain HTTP to this machine only), redirects only to HTTPS
   (Audius's storage); `jump` cancels a fetch under way. The player hands a closed
@@ -328,7 +332,10 @@ about 0.5 s with the device's: some drivers give little (the Pi's I2S DAC: about
 at 1411.2 kHz DoP), and the writer thread, above the audio thread, copies from ours into the
 device's a period at a time. The log says both: `у ЦАПа буфер N кадров (M мс, больше не даёт),
 запас R мс`. An underrun is logged with how full ours was: empty — the sound came late
-(decoding, the network); not empty — the writer did. The service listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
+(decoding, the network); not empty — the writer did. Downloads too: the sound running out
+before the end of the file (and when it comes again), a piece slower than the sound or its
+first byte later than 1 s, and when a stream goes — its pieces, megabytes, speed and first
+bytes. The service listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
 plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 
 Releases, all by GoReleaser (the workflow `release`, the tag says which):

@@ -4,6 +4,10 @@
 // which opens the WebSocket. Not here: a connection to ws:// made in a frame of the tab
 // counts as the page's own mixed content, and the browser then calls an HTTPS page "not
 // secure"; the worker belongs to no tab. A port the worker can't take: { t: "gone" }.
+// The worker learns that the page is gone from this frame's runtime port, which the browser
+// disconnects when the frame goes (the page left, reloaded, or kept frozen in the
+// back/forward cache). The MessagePort's own "close" did not come then, and the device
+// played on for nobody (0.4.1).
 "use strict";
 let used = false;
 addEventListener("message", async (e) => {
@@ -12,8 +16,10 @@ addEventListener("message", async (e) => {
   used = true;
   const port = e.ports[0];
   try {
+    const key = crypto.randomUUID();
+    chrome.runtime.connect({ name: "quasar-sink-life" }).postMessage({ key });
     const reg = await navigator.serviceWorker.ready;
-    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin, peek: m.peek === true }, [port]);
+    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin, peek: m.peek === true, key }, [port]);
   } catch {
     port.postMessage({ t: "gone" });
     port.close();

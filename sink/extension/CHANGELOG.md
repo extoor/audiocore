@@ -3,6 +3,14 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.4.1
+
+- A page that leaves (another site, a reload, or kept frozen in the back/forward cache) now
+  ends its connection to the device at once: the worker hears it from the bridge frame's
+  runtime port, which the browser disconnects with the frame. The MessagePort's own
+  `close` did not come then, and the device played on (it downloads by itself) until
+  another page took it.
+
 ## 0.4.0
 
 - The player can list a device's outputs and pick one (quasar-sink 0.6.0): a page's

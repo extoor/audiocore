@@ -18,9 +18,10 @@
 //! asks for each as it would fetch it itself; see `fetch`), each request in a thread of
 //! its own, its pieces through the same channel; `got` tells the page how it went.
 
-use crate::alsa::{self, Busy, Pcm};
 use crate::device::{self, DsdMode, Out};
 use crate::fetch;
+use crate::format::Busy;
+use crate::hw::{self, Pcm};
 use crate::out;
 use crate::stream::{Kind, Start, Stream};
 use crate::vis::{self, Vis};
@@ -180,16 +181,18 @@ enum Cmd {
 pub fn serve(o: Options) -> Result<()> {
     let listener = listen(&o.listen)?;
     if let Some(label) = &o.mdns {
-        let port = listener.local_addr()?.port();
+        #[cfg(unix)]
         crate::mdns::start(&crate::mdns::Config {
             label: label.clone(),
-            port,
+            port: listener.local_addr()?.port(),
         });
+        #[cfg(windows)]
+        qlog::warn!("mDNS на Windows нет: {label}.local не отвечает");
     }
     match &o.dump {
         Some(d) => qlog::info!("слушаю {}; звук — в файл {d}", o.listen),
         // looked up again at each opening: a DAC switched on later, or plugged in anew
-        None => match alsa::device_path(&o.device) {
+        None => match hw::device_path(&o.device) {
             Ok(path) => qlog::info!(
                 "слушаю {}; устройство {} ({path}), DSD: {:?}",
                 o.listen,
@@ -212,7 +215,7 @@ pub fn serve(o: Options) -> Result<()> {
         .name("audio".into())
         .spawn(move || {
             // below the kernel's interrupt threads (50), above every ordinary program
-            if dump.is_none() && !alsa::realtime(REALTIME) {
+            if dump.is_none() && !hw::realtime(REALTIME) {
                 qlog::warn!("поток звука — без приоритета реального времени (нужен RLIMIT_RTPRIO {REALTIME})");
             }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player.run(&rx)));
@@ -228,7 +231,7 @@ pub fn serve(o: Options) -> Result<()> {
     let me: Arc<str> = o
         .mdns
         .clone()
-        .unwrap_or_else(|| crate::net::hostname().to_ascii_lowercase())
+        .unwrap_or_else(|| hostname().to_ascii_lowercase())
         .into();
     let unknown = Arc::new(AtomicUsize::new(0));
     let mut n = 0u64;
@@ -286,7 +289,7 @@ fn listen(at: &str) -> Result<TcpListener> {
         Ok(l) => Ok(l),
         Err(e)
             if addr.ip() == std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
-                && e.raw_os_error() == Some(libc::EAFNOSUPPORT) =>
+                && e.raw_os_error() == Some(NO_FAMILY) =>
         {
             let v4 = SocketAddr::from(([0, 0, 0, 0], addr.port()));
             qlog::warn!("IPv6 нет: слушаю {v4}");
@@ -294,6 +297,41 @@ fn listen(at: &str) -> Result<TcpListener> {
         }
         Err(e) => Err(e).with_context(|| format!("{at}: не слушается")),
     }
+}
+
+/// The error of a socket of a family the machine lacks.
+#[cfg(unix)]
+const NO_FAMILY: i32 = libc::EAFNOSUPPORT;
+#[cfg(windows)]
+const NO_FAMILY: i32 = 10047; // WSAEAFNOSUPPORT
+
+/// The machine's name.
+pub fn hostname() -> String {
+    #[cfg(unix)]
+    return crate::net::hostname();
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").unwrap_or_default();
+}
+
+#[cfg(unix)]
+pub use crate::mdns::{default_label, valid_label};
+
+/// The mDNS name's label of this machine (without mDNS on Windows: only for the log).
+#[cfg(windows)]
+pub fn default_label() -> String {
+    let host: String = hostname()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("quasar-{}", host.trim_matches('-'))
+}
+
+#[cfg(windows)]
+pub fn valid_label(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 /// A connection not past its hello: counted until dropped.
@@ -550,7 +588,7 @@ impl Track {
 
 /// Where the sound goes.
 enum Target {
-    Alsa(Pcm),
+    Device(Pcm),
     Dump(std::io::BufWriter<std::fs::File>, Option<Pace>),
 }
 
@@ -602,7 +640,7 @@ struct Dev {
 impl Dev {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
         match &mut self.target {
-            Target::Alsa(p) => p.write(bytes, &mut self.underruns)?,
+            Target::Device(p) => p.write(bytes, &mut self.underruns)?,
             Target::Dump(f, pace) => {
                 f.write_all(bytes)?;
                 if let Some(p) = pace {
@@ -621,13 +659,13 @@ impl Dev {
     /// Frames written and not played yet.
     fn delay(&self) -> u64 {
         match &self.target {
-            Target::Alsa(p) => p.delay(),
+            Target::Device(p) => p.delay(),
             Target::Dump(_, pace) => pace.as_ref().map_or(0, Pace::delay),
         }
     }
 
     fn cut(&mut self) {
-        if let Target::Alsa(p) = &mut self.target
+        if let Target::Device(p) = &mut self.target
             && let Err(e) = p.cut()
         {
             qlog::warn!("сброс буфера ЦАП: {e:#}");
@@ -638,7 +676,7 @@ impl Dev {
     /// Lets the device go; `drain`: what is in it plays out first.
     fn close(mut self, drain: bool) {
         match &mut self.target {
-            Target::Alsa(p) if drain => {
+            Target::Device(p) if drain => {
                 if let Err(e) = p.drain() {
                     qlog::warn!("ЦАП: {e:#}");
                 }
@@ -646,7 +684,7 @@ impl Dev {
             Target::Dump(f, _) => {
                 let _ = f.flush();
             }
-            Target::Alsa(_) => {}
+            Target::Device(_) => {}
         }
         if self.underruns > 0 {
             qlog::warn!("опустошений буфера ЦАП: {}", self.underruns);
@@ -1262,7 +1300,7 @@ impl Player {
     /// The device opened for `kind` (as it is, or anew: another format plays out first).
     fn device(&mut self, kind: Kind) -> Result<Out> {
         if self.dump.is_none() {
-            let path = alsa::device_path(&self.spec)?;
+            let path = hw::device_path(&self.spec)?;
             // another card under the name: what it takes is asked anew
             if path != self.path {
                 self.memo.clear();
@@ -1319,9 +1357,11 @@ impl Player {
                 let tail = usize::try_from(p.buffer).unwrap_or(0) * out.format.bytes() * 2;
                 let what = format!(
                     "{}, буфер {} кадров, период {}",
-                    self.path, p.buffer, p.period
+                    p.describe(),
+                    p.buffer,
+                    p.period
                 );
-                (Target::Alsa(p), tail, what)
+                (Target::Device(p), tail, what)
             }
         };
         qlog::info!("ЦАП: {} ({what})", out.describe());
@@ -1395,11 +1435,17 @@ pub fn new_token() -> Result<String> {
 
 /// The token from `file` (it must not be readable by others).
 pub fn read_token(file: &str) -> Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(file).with_context(|| format!("{file}: нет файла токена"))?;
-    if m.mode() & 0o077 != 0 {
-        qlog::warn!("{file}: его читают и другие пользователи (нужно 0600)");
+    let m = std::fs::metadata(file)
+        .with_context(|| format!("{file}: нет файла токена (создать: quasar-sink token --new)"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if m.mode() & 0o077 != 0 {
+            qlog::warn!("{file}: его читают и другие пользователи (нужно 0600)");
+        }
     }
+    // Windows: the user's own folder (%LOCALAPPDATA%) is closed to others already
+    let _ = m;
     let t = std::fs::read_to_string(file)?.trim().to_string();
     if t.len() < 32 {
         bail!("{file}: токен короче 32 знаков");
@@ -1409,13 +1455,12 @@ pub fn read_token(file: &str) -> Result<String> {
 
 /// Writes a new token to `file` (0600) and returns it.
 pub fn write_token(file: &str) -> Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let t = new_token()?;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o
         .open(file)
         .with_context(|| format!("{file}: не создаётся"))?;
     writeln!(f, "{t}")?;

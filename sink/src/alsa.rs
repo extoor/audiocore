@@ -6,77 +6,30 @@
 //! `long` (aarch64, x86_64).
 #![allow(unsafe_code)] // ioctls on the device file: the only unsafe module
 
+use crate::format::{Busy, Caps, Format, Listed};
 use anyhow::{Context, Result, bail};
 use std::ffi::CString;
 use std::os::raw::{c_int, c_long, c_ulong, c_void};
 
-/// Sample formats (`SNDRV_PCM_FORMAT_*`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    S16Le,
-    /// 24 bits in the low three bytes of four.
-    S24Le,
-    S32Le,
-    /// 24 bits in three bytes.
-    S24_3Le,
-    DsdU8,
-    DsdU16Le,
-    DsdU32Le,
-    DsdU16Be,
-    DsdU32Be,
-}
-
-impl Format {
-    fn code(self) -> u32 {
-        match self {
-            Self::S16Le => 2,
-            Self::S24Le => 6,
-            Self::S32Le => 10,
-            Self::S24_3Le => 32,
-            Self::DsdU8 => 48,
-            Self::DsdU16Le => 49,
-            Self::DsdU32Le => 50,
-            Self::DsdU16Be => 51,
-            Self::DsdU32Be => 52,
-        }
-    }
-
-    pub const ALL: [Self; 9] = [
-        Self::S16Le,
-        Self::S24Le,
-        Self::S32Le,
-        Self::S24_3Le,
-        Self::DsdU8,
-        Self::DsdU16Le,
-        Self::DsdU32Le,
-        Self::DsdU16Be,
-        Self::DsdU32Be,
-    ];
-
-    /// Bytes of one channel's sample.
-    pub fn bytes(self) -> usize {
-        match self {
-            Self::DsdU8 => 1,
-            Self::S16Le | Self::DsdU16Le | Self::DsdU16Be => 2,
-            Self::S24_3Le => 3,
-            Self::S24Le | Self::S32Le | Self::DsdU32Le | Self::DsdU32Be => 4,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::S16Le => "S16_LE",
-            Self::S24Le => "S24_LE",
-            Self::S32Le => "S32_LE",
-            Self::S24_3Le => "S24_3LE",
-            Self::DsdU8 => "DSD_U8",
-            Self::DsdU16Le => "DSD_U16_LE",
-            Self::DsdU32Le => "DSD_U32_LE",
-            Self::DsdU16Be => "DSD_U16_BE",
-            Self::DsdU32Be => "DSD_U32_BE",
-        }
+/// A format's number (`SNDRV_PCM_FORMAT_*`).
+fn code(f: Format) -> u32 {
+    match f {
+        Format::S16Le => 2,
+        Format::S24Le => 6,
+        Format::S32Le => 10,
+        Format::S24_3Le => 32,
+        Format::DsdU8 => 48,
+        Format::DsdU16Le => 49,
+        Format::DsdU32Le => 50,
+        Format::DsdU16Be => 51,
+        Format::DsdU32Be => 52,
     }
 }
+
+/// The output's name (for the log).
+pub const NAME: &str = "ALSA";
+/// The device when none is named.
+pub const DEFAULT: &str = "hw:0,0";
 
 // --- the kernel's structures -----------------------------------------------------------
 
@@ -231,14 +184,6 @@ impl HwParams {
     }
 }
 
-/// What a device takes: its formats, channels and rates (the rate range, and of a list
-/// of common rates those it takes for the format).
-pub struct Caps {
-    pub formats: Vec<Format>,
-    pub channels: (u32, u32),
-    pub rates: (u32, u32),
-}
-
 /// An open playback device.
 pub struct Pcm {
     fd: c_int,
@@ -271,6 +216,48 @@ pub fn device_path(spec: &str) -> Result<String> {
     Ok(format!("/dev/snd/pcmC{card}D{dev}p"))
 }
 
+/// The playback devices (`/proc/asound`): `hw:CARD=<id>,DEV=<n>`, the card's name and
+/// the device's.
+pub fn list() -> Vec<Listed> {
+    let mut v = Vec::new();
+    for card in 0..32 {
+        let dir = format!("/proc/asound/card{card}");
+        let Ok(id) = std::fs::read_to_string(format!("{dir}/id")) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut devs: Vec<u32> = entries
+            .filter_map(|e| {
+                let n = e.ok()?.file_name().into_string().ok()?;
+                n.strip_prefix("pcm")?.strip_suffix('p')?.parse().ok()
+            })
+            .collect();
+        devs.sort_unstable();
+        for dev in devs {
+            let info = std::fs::read_to_string(format!("{dir}/pcm{dev}p/info")).unwrap_or_default();
+            let field = |k: &str| {
+                info.lines()
+                    .find_map(|l| Some(l.strip_prefix(k)?.trim().to_string()))
+                    .unwrap_or_default()
+            };
+            let name = field("name:");
+            v.push(Listed {
+                spec: format!("hw:CARD={},DEV={dev}", id.trim()),
+                name: if name.is_empty() {
+                    id.trim().to_string()
+                } else {
+                    format!("{}: {name}", id.trim())
+                },
+                usb: std::fs::metadata(format!("{dir}/usbid")).is_ok(),
+                default: card == 0 && dev == 0,
+            });
+        }
+    }
+    v
+}
+
 fn ioctl<T>(fd: c_int, req: c_ulong, arg: *mut T) -> std::io::Result<()> {
     // SAFETY: `arg` points to a value of the size the request encodes (checked above by
     // the size asserts), alive for the call
@@ -294,21 +281,6 @@ pub fn realtime(prio: i32) -> bool {
         libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0
     }
 }
-
-/// The device is held by another program (its name and pid, when /proc tells).
-#[derive(Debug)]
-pub struct Busy(pub Option<String>);
-
-impl std::fmt::Display for Busy {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match &self.0 {
-            Some(who) => write!(f, "ЦАП занят: {who}"),
-            None => write!(f, "ЦАП занят другой программой"),
-        }
-    }
-}
-
-impl std::error::Error for Busy {}
 
 /// The program holding the device at `path` open, if any (its name and pid, from /proc).
 pub fn owner(path: &str) -> Option<String> {
@@ -378,7 +350,7 @@ pub fn caps(path: &str) -> Result<Caps> {
     Ok(Caps {
         formats: Format::ALL
             .into_iter()
-            .filter(|f| p.has(P_FORMAT, f.code()))
+            .filter(|&f| p.has(P_FORMAT, code(f)))
             .collect(),
         channels: p.range(P_CHANNELS),
         rates: p.range(P_RATE),
@@ -391,7 +363,7 @@ pub fn takes(path: &str, format: Format, channels: u32, rate: u32) -> Result<boo
     let fd = open(path)?;
     let mut p = HwParams::any();
     p.set_mask(P_ACCESS, ACCESS_RW_INTERLEAVED);
-    p.set_mask(P_FORMAT, format.code());
+    p.set_mask(P_FORMAT, code(format));
     p.set_mask(P_SUBFORMAT, SUBFORMAT_STD);
     p.set(P_CHANNELS, channels, channels);
     p.set(P_RATE, rate, rate);
@@ -417,7 +389,7 @@ impl Pcm {
         let base = {
             let mut p = HwParams::any();
             p.set_mask(P_ACCESS, ACCESS_RW_INTERLEAVED);
-            p.set_mask(P_FORMAT, format.code());
+            p.set_mask(P_FORMAT, code(format));
             p.set_mask(P_SUBFORMAT, SUBFORMAT_STD);
             p.set(P_CHANNELS, channels, channels);
             p.set(P_RATE, rate, rate);
@@ -547,9 +519,10 @@ impl Pcm {
         Ok(())
     }
 
-    pub fn protocol(&self) -> String {
+    /// The output's own words for the log.
+    pub fn describe(&self) -> String {
         format!(
-            "{}.{}.{}",
+            "ALSA {}.{}.{}",
             self.proto >> 16,
             self.proto >> 8 & 0xFF,
             self.proto & 0xFF

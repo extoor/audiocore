@@ -352,8 +352,8 @@
          MilkDrop с поправкой на задержку), устройства и их форматы, ошибки.
        - Выход: Linux — ALSA `hw:` монопольно, native DSD (`DSD_U32_BE` …) или DoP (DSD64 —
          176,4 кГц, DSD128 — 352,8, DSD256 — 705,6); macOS — CoreAudio hog mode и физический
-         формат под трек, DSD только DoP; Windows — WASAPI exclusive, DSD — DoP (ASIO — закрытый
-         SDK, не берём).
+         формат под трек, DSD только DoP; Windows — WASAPI exclusive, DSD — DoP, и ASIO-драйверы ЦАПов
+         (native DSD; ASIO SDK под GPLv3 — решено владельцем 15.12.2026, программа для Windows — GPLv3).
        - Транспорты: 1) Native Messaging — локально через расширение браузера (браузер сам
          запускает программу; USB-ЦАП компьютера; JSON с base64, упрётся — байты через локальный
          WebSocket программы, команды по-прежнему NM); 2) локальная сеть — расширение говорит с
@@ -497,10 +497,33 @@
          покрывает, проверить на настоящем USB-ЦАПе (`/proc/asound/cardN/stream0`, DSD64–DSD512);
          macOS — CoreAudio native DSD не умеет, только DoP (свой драйвер USB Audio в обход CoreAudio —
          исследовать отдельно, тяжело); Windows — native только через ASIO драйвера ЦАПа (SDK
-         Steinberg — проверить лицензию: исходники SDK распространять нельзя), WASAPI exclusive — PCM бит
+         Steinberg — двойная лицензия, берём GPLv3, ниже), WASAPI exclusive — PCM бит
          в бит и DoP, если ASIO нет. Решено владельцем (13.12.2026): `quasar-sink` — на Linux, macOS и
          Windows, с USB-ЦАП, native DSD там, где система позволяет; выпуски — linux amd64/arm64,
          darwin amd64/arm64, windows amd64. Порядок работы — спросить владельца.
+         Сделано 15.12.2026 (просьба владельца: «сборки для локального использования с USB-ЦАП — Linux, Mac,
+         Windows»; quasar-sink 0.5.0): выходы — модуль `hw` (`format.rs` — общие `Format`, `Caps`, `Listed`,
+         `Busy`; `alsa.rs` — Linux, `coreaudio.rs` — macOS, `win.rs` над `wasapi.rs` и `asio.rs` — Windows),
+         у CoreAudio и Windows — кольцевой буфер `ring.rs` (без блокировок; запись ждёт, как в ALSA: такт —
+         устройство; звук — с полного буфера, опустошение — тишина и счёт). CoreAudio: hog mode, физический
+         формат потока — целый под трек, IOProc получает float32 (целые до 24 бит в нём точны), DSD — DoP;
+         фреймворки — `dlopen` (сборка без SDK macOS). WASAPI exclusive: WAVEFORMATEXTENSIBLE (32 бита — 32
+         и 24 значащих), по событию, поток под MMCSS «Pro Audio», DSD — DoP. ASIO: драйверы из
+         `HKLM\SOFTWARE\ASIO`, `--device asio:<драйвер>`, свой поток (STA, сообщения), DSD — `kAsioSetIoFormat`
+         (native DSD, `ASIOSTDSDInt8MSB1`/`LSB1`), PCM — Int16/24/32 и Float32. ASIO SDK — двойная лицензия
+         (Steinberg или GPLv3); решено владельцем 15.12.2026: GPLv3 — `sink/src/asio.rs` GPL-3.0-only (описания
+         интерфейса написаны по `asio.h`/`iasiodrv.h` SDK 2.3.5, сам SDK в репозитории не лежит), программа
+         для Windows — под GPLv3 (`sink/LICENSE-GPL-3.0`, `sink/deploy/NOTICE-windows.txt` → `NOTICE.txt` в
+         zip), остальное и сборки Linux/macOS — MIT; логотип ASIO не используем, строка «ASIO is a registered
+         trademark of Steinberg Media Technologies GmbH» — в README, NOTICE и заголовке выпуска. Новое:
+         `devices` (список выходов, USB помечены), `token --new` без файла — в папку пользователя; на macOS и
+         Windows `serve` слушает `127.0.0.1:7700` без mDNS (расширение — устройство `ws://127.0.0.1:7700`),
+         на Windows mDNS нет. Выпуск — GoReleaser: `quasar-sink-darwin-{arm64,amd64}.tar.gz`,
+         `quasar-sink-windows-amd64.zip`, кросс-сборкой cargo-zigbuild (Zig 0.17.1 — `.github/zig.sh`, суммы
+         как в образе сайта), macOS 11+; CI — clippy и сборка под обе. Проверено: clippy трёх систем, тесты
+         `ring`, локальный snapshot выпуска (5 программ), программа для Windows под Wine — `devices`, `caps`
+         (WASAPI-устройство Wine); воспроизведение под Wine — нет (exclusive Wine не открыл). Не проверено на
+         настоящем железе: CoreAudio (мак владельца с USB-ЦАП), WASAPI и ASIO (нужна машина с Windows).
          TODO на будущее (владелец, 13.12.2026: «хорошо бы, но не сейчас»): Android. Android 14+ (API 34)
          даёт PCM бит в бит на USB-ЦАП (`AudioMixerAttributes`, `MIXER_BEHAVIOR_BIT_PERFECT`); native DSD
          и бит в бит на старых версиях — только свой драйвер USB Audio Class в пространстве

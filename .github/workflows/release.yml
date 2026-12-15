@@ -1,7 +1,8 @@
 # Releases, all by GoReleaser: the tag says what is released, its config builds and
 # publishes it —
 #   sink-v<version>       quasar-sink (sink/.goreleaser.yaml): the static Linux programs,
-#                         SHA256SUMS and install.sh with their sums, the latest release
+#                         the macOS and Windows ones, SHA256SUMS and install.sh with the
+#                         Linux sums, the latest release
 #   extension-v<version>  the browser extension (sink/extension/.goreleaser.yaml): a zip
 #                         of it and SHA256SUMS, never the latest
 # The version in the tag is the one in sink/Cargo.toml or the extension's manifest.json
@@ -41,6 +42,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           command -v llvm-ar || sudo apt-get install -y -qq llvm
+      # macOS and Windows: cross-built with cargo-zigbuild (Zig the C compiler and linker);
+      # both release downloads pinned by version and sha256 (as the site's image)
+      - name: Zig and cargo-zigbuild
+        if: startsWith(github.ref_name, 'sink-v')
+        run: sh .github/zig.sh
       # GoReleaser (without Pro) takes only a plain semver tag, not a prefixed one (sink-v…):
       # its validation is skipped (--skip=validate); what it checked besides — nothing
       # changed in the working tree — is checked here

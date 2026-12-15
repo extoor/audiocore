@@ -1,0 +1,254 @@
+//! The device's buffer of the outputs that take their sound from a thread of the system
+//! (CoreAudio's IOProc, WASAPI's event): the audio thread writes into it and waits while
+//! it is full — as into ALSA, its blocking writes are the clock; the system's thread takes
+//! from it and never waits (no lock: one writer, one reader, the positions atomic).
+//!
+//! As ALSA with our parameters: the sound starts once the buffer is full (or drained, at
+//! the end); emptied before its end (an underrun) the device plays silence, counted, until
+//! it is full again; `cut` throws away what is not played.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+#![allow(unsafe_code)] // the bytes shared by the two threads
+
+use anyhow::{Result, bail};
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// A writer waiting on a full buffer that the reader leaves untouched this long: the
+/// device is gone (unplugged, taken away).
+const STALLED: Duration = Duration::from_secs(3);
+
+pub struct Ring {
+    buf: Box<[UnsafeCell<u8>]>,
+    /// Bytes of a frame: positions move by whole frames.
+    frame: usize,
+    /// Bytes written and read since the start (the writer's and the reader's own).
+    written: AtomicU64,
+    read: AtomicU64,
+    /// Where `cut` asks the reader to go on from (the writer's position then).
+    skip: AtomicU64,
+    playing: AtomicBool,
+    draining: AtomicBool,
+    underruns: AtomicU32,
+}
+
+// SAFETY: the writer only touches bytes between `written` and `read + len` (not the
+// reader's), the reader only those between `read` and `written`; the positions are
+// published with Release after the bytes and taken with Acquire before them
+unsafe impl Sync for Ring {}
+
+impl Ring {
+    /// A buffer of `frames` frames of `frame` bytes.
+    pub fn new(frames: usize, frame: usize) -> Self {
+        let frame = frame.max(1);
+        Self {
+            buf: (0..frames.max(1) * frame)
+                .map(|_| UnsafeCell::new(0))
+                .collect(),
+            frame,
+            written: AtomicU64::new(0),
+            read: AtomicU64::new(0),
+            skip: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            underruns: AtomicU32::new(0),
+        }
+    }
+
+    fn len(&self) -> u64 {
+        self.buf.len() as u64
+    }
+
+    /// Frames written and not taken yet.
+    pub fn frames(&self) -> u64 {
+        let w = self.written.load(Ordering::Acquire);
+        let r = self
+            .read
+            .load(Ordering::Acquire)
+            .max(self.skip.load(Ordering::Acquire));
+        w.saturating_sub(r) / self.frame as u64
+    }
+
+    /// Underruns since the last call.
+    pub fn underruns(&self) -> u32 {
+        self.underruns.swap(0, Ordering::Relaxed)
+    }
+
+    /// Writes whole frames of `bytes`, waiting while the buffer is full (`nap`: how long
+    /// a wait sleeps — about half the device's period).
+    pub fn write(&self, bytes: &[u8], nap: Duration) -> Result<()> {
+        let mut bytes = &bytes[..bytes.len() / self.frame * self.frame];
+        let mut stalled = None::<(u64, Instant)>;
+        while !bytes.is_empty() {
+            let w = self.written.load(Ordering::Relaxed);
+            let r = self.read.load(Ordering::Acquire);
+            // a cut not taken by the reader yet: its bytes are free already
+            let r = r.max(self.skip.load(Ordering::Relaxed));
+            let free = (self.len() - (w - r)) as usize / self.frame * self.frame;
+            if free == 0 {
+                // full (started when it filled up): we wait for the reader
+                match stalled {
+                    Some((at, since)) if at == r => {
+                        if since.elapsed() > STALLED {
+                            bail!("устройство не берёт звук (отключено?)");
+                        }
+                    }
+                    _ => stalled = Some((r, Instant::now())),
+                }
+                std::thread::sleep(nap);
+                continue;
+            }
+            let n = free.min(bytes.len());
+            let at = (w % self.len()) as usize;
+            let first = n.min(self.buf.len() - at);
+            // SAFETY: bytes the reader doesn't read (see `Sync`)
+            unsafe {
+                let base = UnsafeCell::raw_get(self.buf.as_ptr());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(at), first);
+                std::ptr::copy_nonoverlapping(bytes[first..].as_ptr(), base, n - first);
+            }
+            self.written.store(w + n as u64, Ordering::Release);
+            // full now: it starts (as ALSA's start threshold)
+            if n == free {
+                self.playing.store(true, Ordering::Release);
+            }
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+
+    /// The reader's side: up to `max` bytes (whole frames) handed to `take` (in one or
+    /// two pieces); returns the bytes taken. Before the start, or empty, nothing: the
+    /// caller plays silence for the rest.
+    pub fn read(&self, max: usize, mut take: impl FnMut(&[u8])) -> usize {
+        let mut r = self.read.load(Ordering::Relaxed);
+        let skip = self.skip.load(Ordering::Acquire);
+        if skip > r {
+            r = skip;
+            self.read.store(r, Ordering::Release);
+        }
+        if !self.playing.load(Ordering::Acquire) && !self.draining.load(Ordering::Acquire) {
+            return 0;
+        }
+        let w = self.written.load(Ordering::Acquire);
+        let n = ((w - r) as usize).min(max) / self.frame * self.frame;
+        if n < max / self.frame * self.frame {
+            if !self.draining.load(Ordering::Acquire) {
+                // emptied while playing: silence until it is full again
+                self.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            self.playing.store(false, Ordering::Release);
+        }
+        if n == 0 {
+            return 0;
+        }
+        let at = (r % self.len()) as usize;
+        let first = n.min(self.buf.len() - at);
+        // SAFETY: bytes the writer has published and doesn't touch (see `Sync`)
+        unsafe {
+            let base = UnsafeCell::raw_get(self.buf.as_ptr()).cast_const();
+            take(std::slice::from_raw_parts(base.add(at), first));
+            if n > first {
+                take(std::slice::from_raw_parts(base, n - first));
+            }
+        }
+        self.read.store(r + n as u64, Ordering::Release);
+        n
+    }
+
+    /// What is written and not played is thrown away; the next sound starts when the
+    /// buffer is full again.
+    pub fn cut(&self) {
+        self.playing.store(false, Ordering::Release);
+        self.skip
+            .store(self.written.load(Ordering::Relaxed), Ordering::Release);
+    }
+
+    /// Waits until all written is taken (it plays even if the buffer isn't full), then
+    /// `then` more (what the device holds after us).
+    pub fn drain(&self, then: Duration, nap: Duration) -> Result<()> {
+        self.draining.store(true, Ordering::Release);
+        let mut last = (u64::MAX, Instant::now());
+        while self.frames() > 0 {
+            let r = self.read.load(Ordering::Acquire);
+            if r != last.0 {
+                last = (r, Instant::now());
+            } else if last.1.elapsed() > STALLED {
+                self.draining.store(false, Ordering::Release);
+                bail!("устройство не берёт звук (отключено?)");
+            }
+            std::thread::sleep(nap);
+        }
+        std::thread::sleep(then);
+        self.draining.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A writer and a reader on two threads: every byte comes out once, in order, the
+    /// sound starting only once the buffer was full.
+    #[test]
+    fn bytes_go_through_in_order() {
+        let ring = Arc::new(Ring::new(1000, 4));
+        let total = 4 * 50_000usize;
+        let data: Vec<u8> = (0..total).map(|i| (i * 7 % 251) as u8).collect();
+        let reader = {
+            let ring = ring.clone();
+            std::thread::spawn(move || {
+                let mut got = Vec::with_capacity(total);
+                let mut first = None;
+                while got.len() < total {
+                    let n = ring.read(4 * 137, |b| got.extend_from_slice(b));
+                    if n > 0 && first.is_none() {
+                        first = Some(ring.frames() + n as u64 / 4);
+                    }
+                    if n == 0 {
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                }
+                (got, first)
+            })
+        };
+        for piece in data.chunks(4 * 333) {
+            ring.write(piece, Duration::from_micros(300)).unwrap();
+        }
+        ring.drain(Duration::ZERO, Duration::from_micros(300))
+            .unwrap();
+        let (got, first) = reader.join().unwrap();
+        assert_eq!(got, data);
+        // the first read came from a full buffer
+        assert!(first.unwrap() >= 1000 - 137, "{first:?}");
+    }
+
+    /// A cut throws away what is not read; what is written after it comes out.
+    #[test]
+    fn cut_skips_the_rest() {
+        let ring = Ring::new(4, 1);
+        ring.write(&[1, 2, 3, 4], Duration::ZERO).unwrap();
+        let mut got = Vec::new();
+        ring.read(2, |b| got.extend_from_slice(b));
+        assert_eq!(got, [1, 2]);
+        ring.cut();
+        assert_eq!(ring.frames(), 0);
+        ring.write(&[5, 6, 7, 8], Duration::ZERO).unwrap();
+        got.clear();
+        ring.read(8, |b| got.extend_from_slice(b));
+        assert_eq!(got, [5, 6, 7, 8]);
+    }
+
+    /// Emptied while playing: an underrun, and silence until full again.
+    #[test]
+    fn underrun_waits_for_a_full_buffer() {
+        let ring = Ring::new(4, 1);
+        ring.write(&[1, 2, 3, 4], Duration::ZERO).unwrap();
+        assert_eq!(ring.read(8, |_| {}), 4);
+        assert_eq!(ring.underruns(), 1);
+        ring.write(&[5, 6], Duration::ZERO).unwrap();
+        assert_eq!(ring.read(8, |_| {}), 0, "not full yet");
+    }
+}

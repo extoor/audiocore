@@ -199,7 +199,12 @@ fn scoped(addr: &str) -> Result<Option<(SocketAddrV6, &str)>> {
     let scope = match zone.parse::<u32>() {
         Ok(n) => n,
         Err(_) => {
-            crate::net::index_of(zone).with_context(|| format!("{addr}: нет интерфейса {zone}"))?
+            #[cfg(unix)]
+            let n = crate::net::index_of(zone);
+            // Windows: zones are the interfaces' numbers
+            #[cfg(windows)]
+            let n = None;
+            n.with_context(|| format!("{addr}: нет интерфейса {zone}"))?
         }
     };
     Ok(Some((SocketAddrV6::new(ip, port, 0, scope), zone)))

@@ -1,10 +1,10 @@
 [package]
 name = "quasar-sink"
-version = "0.4.1"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Bit-perfect player output: the engine's sound straight to an ALSA hw device"
+description = "Bit-perfect player output: the engine's sound straight to a DAC (ALSA hw, CoreAudio hog mode, WASAPI exclusive)"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -12,9 +12,6 @@ anyhow = "1.0.105"
 dlmalloc = { version = "0.2.14", features = ["global"] }
 # the decoders: only the streaming formats (no synthesis here yet)
 audiocore = { path = "../audiocore", default-features = false, features = ["mp3", "flac", "wav", "dsd", "ogg", "opus", "aac"] }
-# open, ioctl and poll of the ALSA device files (no libasound: a static program, and no
-# plugin between us and the device)
-libc = "0.2.191"
 # log lines: UTC time, a sign, the message
 qlog = { path = "../qlog" }
 # the player's protocol over the network: WebSocket (no TLS: the home network; a token
@@ -31,3 +28,26 @@ socket2 = { version = "0.6.7", features = ["all"] }
 # crypto instructions: the Raspberry Pi 4 has none; its C part is built by clang)
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(unix)'.dependencies]
+# Linux: open, ioctl and poll of the ALSA device files (no libasound: a static program,
+# and no plugin between us and the device); macOS: dlopen of CoreAudio (no SDK to build);
+# both: the network interfaces for mDNS
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# WASAPI exclusive: the COM interfaces of the audio endpoints, MMCSS for the render thread;
+# ASIO: the drivers in the registry, their window messages
+windows = { version = "0.101.0", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

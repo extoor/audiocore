@@ -10,7 +10,7 @@
 //! PCM, v1.1): two bytes a channel in a 24-bit sample under a marker byte, 0x05 and 0xFA
 //! in turn, at the DSD rate / 16.
 
-use crate::alsa::Format;
+use crate::format::Format;
 
 /// An integer sample of `bits` bits from the engine's float (exact up to 24 bits; clamped
 /// at full scale).

@@ -1,0 +1,13 @@
+# gitleaks: its own rules, and one exception.
+[extend]
+useDefault = true
+
+# The browser extension's manifest `key` is a PUBLIC key (an RSA SubjectPublicKeyInfo, DER
+# in base64): it fixes the extension's ID, for the native messaging host's manifest to name
+# it. The private key never was in the repository. Only this file, only that form.
+[[allowlists]]
+description = "the extension's public key (manifest `key`)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^sink/extension/manifest\.json$''']
+regexes = ['''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA[A-Za-z0-9+/]+={0,2}$''']

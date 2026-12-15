@@ -172,7 +172,8 @@ the local network (mixed content); the extension's own frame may.
 - Its window (the toolbar button): the devices — "Find in the network" (the common names
   above; with no device yet at once: a device found fills in its own address), a name (what
   the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
-  /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
+  /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
+  "On a computer") — with a check (`hello`: the version and the DSD
   mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
   browser's permission for it and registers the content script there (HTTPS sites, and
   `http://localhost` for development). The browser may drop such a registration when the
@@ -237,6 +238,14 @@ restarts it (the cask does it after an upgrade). Before `brew uninstall` — `se
 The cask takes the quarantine off itself. Its repository: github.com/extoor/homebrew-tap,
 written by each release.
 
+The extension (0.5.0 and later) then finds this service by itself, token and all: the cask
+also puts quasar-sink's native messaging host in place (`quasar-sink browser install`, for
+Chrome, Chromium, Edge and Brave of this user; `brew uninstall --zap` takes it away). The browser
+starts `quasar-sink` for our extension alone (the host's manifest names its ID; no web page
+can reach it), and it answers with the address and the token; the extension adds the device
+"this computer" when it starts and when its window opens, and renews the token after
+`token --new`. Nothing else to type.
+
 By hand, or on Windows:
 
 1. Download from the latest release: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) or
@@ -248,8 +257,13 @@ By hand, or on Windows:
    `%LOCALAPPDATA%\quasar-sink\token`).
 4. `quasar-sink serve` — keep it running (in a terminal; on macOS — `quasar-sink service
    start`); the USB DAC is found by itself, another output — `--device <device>`.
-5. In the extension: a device named e.g. `Mac: <DAC>`, the address `ws://127.0.0.1:7700`, the
-   token from step 3.
+5. `quasar-sink browser install` — the extension finds the service itself (see above;
+   `browser remove` takes it away). Or by hand in the extension: a device named e.g. `Mac:
+   <DAC>`, the address `ws://127.0.0.1:7700`, the token from step 3.
+
+On a Linux desktop the same: `quasar-sink browser install`; the host gives the token of
+`~/.config/quasar-sink/token` (a service run by the user: `serve --token-file` with it), else
+of `/etc/quasar-sink/token` if the user may read it.
 
 macOS: the programs are not signed by a developer (only ad hoc, as every arm64 program must
 be). Downloaded by a browser, the system puts them in quarantine — once:

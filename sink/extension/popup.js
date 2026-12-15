@@ -104,7 +104,10 @@ async function show() {
     test.onclick = () => check(d);
     const drop = el("button", "", t("remove"));
     drop.onclick = async () => { await keep((await load()).devices.filter((x) => x.id !== d.id)); show(); };
-    li.append(edit, el("span", "u", d.url), test, drop);
+    // this computer's: said so (the address is always the same), the address on hover
+    const u = el("span", "u", LOCAL.test(d.url) ? t("here") : d.url);
+    u.title = d.url;
+    li.append(edit, u, test, drop);
     return li;
   }) : [el("li", "none", t("none"))]));
 
@@ -174,4 +177,6 @@ form.onsubmit = async (e) => {
 };
 // the sites' scripts as they should be (sites.js); nothing known yet: look at once
 syncSites().catch(() => {});
-show().then(() => load()).then(({ devices }) => { if (!devices.length) find(); });
+// quasar-sink on this computer joins by itself; nothing known then: look in the network
+show().then(() => findHere()).then((added) => (added ? show() : null))
+  .then(() => load()).then(({ devices }) => { if (!devices.length) find(); });

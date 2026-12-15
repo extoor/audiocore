@@ -38,7 +38,7 @@ fn domain() -> String {
 
 /// The program's path for the agent: Homebrew's `bin` link when it is a cask's, else the
 /// program itself.
-fn program() -> Result<PathBuf> {
+pub(crate) fn program() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("путь программы")?;
     let s = exe.to_string_lossy();
     if let Some(at) = s.find("/Caskroom/") {

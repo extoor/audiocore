@@ -3,6 +3,20 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.0
+
+- quasar-sink on this computer joins by itself, token and all (with quasar-sink 0.9.0): at
+  the extension's start and each time its window opens it asks quasar-sink's native
+  messaging host (`io.github.extoor.quasar_sink`; Homebrew installs it, else `quasar-sink
+  browser install`) for the service's address and token, and adds the device as `Mac`,
+  `PC` or `Linux` — or renews its token. The service still lets no one in without it; only
+  this extension may start the host (its manifest names our ID), and no web page can.
+  New permission: `nativeMessaging`.
+- The extension's ID is fixed by a public key in the manifest (`key`), for the host's
+  manifest to name it. Its ID changes once with this version: the browser takes it for a
+  new extension — devices and allowed sites are to be added again (this computer's by
+  itself).
+
 ## 0.4.1
 
 - A page that leaves (another site, a reload, or kept frozen in the back/forward cache) now

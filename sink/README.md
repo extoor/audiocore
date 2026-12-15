@@ -239,7 +239,7 @@ The cask takes the quarantine off itself. Its repository: github.com/extoor/home
 written by each release.
 
 The extension (0.5.0 and later) then finds this service by itself, token and all: the cask
-also puts quasar-sink's native messaging host in place (`quasar-sink browser install`, for
+also puts quasar-sink's native messaging host in place (`quasar-sink browser install`; the service also does it when it starts, for
 Chrome, Chromium, Edge and Brave of this user; `brew uninstall --zap` takes it away). The browser
 starts `quasar-sink` for our extension alone (the host's manifest names its ID; no web page
 can reach it), and it answers with the address and the token; the extension adds the device

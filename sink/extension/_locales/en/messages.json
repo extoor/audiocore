@@ -95,5 +95,8 @@
  },
  "pasteToken": {
   "message": "now its token (cat /etc/quasar-sink/token on it)"
+ },
+ "here": {
+  "message": "this computer"
  }
 }

@@ -150,16 +150,23 @@ homebrew_casks:
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/quasar-sink"]
             run "{{ .StagedPath }}/quasar-sink", args: ["service", "restart"]
+            run "{{ .StagedPath }}/quasar-sink", args: ["browser", "install"]
           end
     zap:
       launchctl: [io.github.extoor.quasar-sink]
       trash:
         - ~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist
         - ~/Library/Logs/quasar-sink.log
+        # the native messaging host (`browser install`); not taken at uninstall: an upgrade
+        # uninstalls the old cask too, and a manifest left behind only fails to start
+        - ~/Library/Application Support/Google/Chrome/NativeMessagingHosts/io.github.extoor.quasar_sink.json
+        - ~/Library/Application Support/Chromium/NativeMessagingHosts/io.github.extoor.quasar_sink.json
+        - ~/Library/Application Support/Microsoft Edge/NativeMessagingHosts/io.github.extoor.quasar_sink.json
+        - ~/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/io.github.extoor.quasar_sink.json
     caveats: |
       quasar-sink devices                         the outputs (USB ones marked)
       quasar-sink service start                   the service (at login; a token is made);
                                                   a USB DAC is found by itself, or --device <DAC>
-      In the browser extension: a device ws://127.0.0.1:7700 with the token from
-        ~/Library/Application Support/quasar-sink/token
+      The browser extension (0.5.0+) finds this service by itself: Homebrew has put
+        its native messaging host in place (quasar-sink browser install | remove)
       Before `brew uninstall`: quasar-sink service stop.

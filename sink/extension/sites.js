@@ -16,6 +16,36 @@ async function syncNames() {
   const { devices = [] } = await chrome.storage.local.get("devices");
   await chrome.storage.local.set({ names: namesOf(devices) });
 }
+// quasar-sink on this computer: the browser starts it as our native messaging host (its
+// manifest names this extension's ID, fixed by the `key` in ours; quasar-sink browser
+// install puts it there — Homebrew does), and it answers with the service's address and
+// token. Added when no device of this computer is known, its token renewed when it changed.
+const HOST = "io.github.extoor.quasar_sink";
+function hereToken() {
+  return new Promise((done) => {
+    try {
+      chrome.runtime.sendNativeMessage(HOST, { t: "token" }, (r) => {
+        if (chrome.runtime.lastError || !r || r.t !== "token") { done(null); return; }
+        done(typeof r.token === "string" && /^[0-9a-f]{64}$/i.test(r.token) && LOCAL.test(r.url || "") ? r : null);
+      });
+    } catch { done(null); }
+  });
+}
+async function findHere() {
+  const got = await hereToken();
+  if (!got) return false;
+  const { devices = [] } = await chrome.storage.local.get("devices");
+  const there = devices.find((d) => d.url === got.url);
+  if (there) {
+    if (there.token === got.token) return false;
+    there.token = got.token;
+  } else {
+    const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    devices.push({ id: crypto.randomUUID(), name: /mac/i.test(p) ? "Mac" : /win/i.test(p) ? "PC" : "Linux", url: got.url, token: got.token });
+  }
+  await chrome.storage.local.set({ devices, names: namesOf(devices) });
+  return true;
+}
 const scriptId = (origin) => `site:${origin}`;
 async function syncSites() {
   const { sites = [] } = await chrome.storage.local.get("sites");

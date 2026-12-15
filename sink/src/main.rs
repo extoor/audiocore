@@ -34,6 +34,7 @@ pub(crate) use win as hw;
 #[cfg(target_os = "macos")]
 mod launchd;
 
+mod browser;
 mod client;
 mod device;
 mod fetch;
@@ -120,6 +121,10 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink service start [ключи serve] | stop | restart | status
       macOS: serve службой пользователя (launchd) — при входе в систему, перезапуск,
       журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
+  quasar-sink browser install | remove
+      расширение браузера само берёт адрес и токен службы этого компьютера (Chrome, Chromium,
+      Edge, Brave; native messaging — только нашему расширению): манифест для браузеров
+      этого пользователя (на macOS делает сам Homebrew)
   quasar-sink --version
 
   Устройство: {dev} — USB-ЦАП (первый, если их несколько), а без него — {sys}; ищется
@@ -162,6 +167,13 @@ fn run() -> Result<()> {
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
         Some("service") => service(&args[1..]),
+        // started by the browser for our extension (native messaging; see browser.rs)
+        Some(o) if o.starts_with("chrome-extension://") => browser::host(o),
+        Some("browser") => match args.get(1).map(String::as_str) {
+            Some("install") => browser::install(),
+            Some("remove") => browser::remove(),
+            _ => bail!("quasar-sink browser install | remove"),
+        },
         Some("token") => match args.get(1..).unwrap_or_default() {
             [flag, rest @ ..] if flag == "--new" && rest.len() <= 1 => {
                 let file = rest.first().cloned().unwrap_or_else(defaults::token_file);

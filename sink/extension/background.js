@@ -2,5 +2,5 @@
 // registered again at each start (sites.js) and the connections to the devices (link.js)
 "use strict";
 importScripts("sites.js", "link.js");
-chrome.runtime.onInstalled.addListener(() => { syncSites(); syncNames(); });
-chrome.runtime.onStartup.addListener(() => { syncSites(); });
+chrome.runtime.onInstalled.addListener(() => { syncSites(); syncNames(); findHere().catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { syncSites(); findHere().catch(() => {}); });

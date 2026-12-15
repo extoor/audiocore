@@ -12,17 +12,31 @@
 // With `peek` the device is only asked for its outputs (`outputs` with the token instead of
 // hello: it answers the list and closes; a controller playing there goes on).
 // The browser stops an idle worker after 30 s, WebSocket traffic keeps it: a word the
-// device ignores every 20 s while paused (`keep`). The page's port closed (the page gone,
-// the player let the device go): the connection ends.
+// device ignores every 20 s while paused (`keep`). The page's port closed (the player let the
+// device go), or the bridge frame's runtime port gone with its page: the connection ends.
 "use strict";
 const PIECE = 1 << 20, KEEP = 20000;
+// the bridge frames alive, by the key each gives its link: the link's end; a frame gone
+// before its link came — the key alone (the link ends as it comes)
+const lives = new Map(), early = new Set();
+chrome.runtime.onConnect.addListener((p) => {
+  if (p.name !== "quasar-sink-life") return;
+  let key = null;
+  p.onMessage.addListener((m) => { if (m && typeof m.key === "string" && key === null) key = m.key; });
+  p.onDisconnect.addListener(() => {
+    if (key === null) return;
+    const end = lives.get(key);
+    lives.delete(key);
+    if (end) end(); else { early.add(key); setTimeout(() => early.delete(key), 60000); }
+  });
+});
 self.addEventListener("message", (e) => {
   const m = e.data;
   // only the extension's own pages reach its worker; a port from the bridge frame
   if (!m || m.quasarSink !== "link" || !e.ports || !e.ports[0] || typeof m.device !== "string" || typeof m.site !== "string") return;
-  e.waitUntil(link(e.ports[0], m.device, m.site, m.peek === true));
+  e.waitUntil(link(e.ports[0], m.device, m.site, m.peek === true, typeof m.key === "string" ? m.key : null));
 });
-async function link(port, device, site, peek) {
+async function link(port, device, site, peek, key) {
   // only for a page of a site the visitor allowed
   const { devices = [], sites = [] } = await chrome.storage.local.get(["devices", "sites"]);
   const dev = devices.find((d) => d.id === device);
@@ -36,6 +50,7 @@ async function link(port, device, site, peek) {
   const end = () => {
     if (done) return;
     done = true;
+    if (key) lives.delete(key);
     clearInterval(keep);
     try { ws.close(); } catch { /* closed */ }
     port.postMessage({ t: "gone" });
@@ -60,7 +75,9 @@ async function link(port, device, site, peek) {
     if (v && typeof v.t === "string") port.postMessage(v);
   };
   ws.onclose = end;
-  port.addEventListener("close", end);         // the other end closed or its page gone
+  port.addEventListener("close", end);         // the other end closed
+  if (key && early.delete(key)) end();         // its page already gone
+  else if (key) lives.set(key, end);
   port.onmessage = (x) => {
     const v = x.data;
     if (!v || typeof v.t !== "string") return;

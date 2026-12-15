@@ -59,5 +59,7 @@ jobs:
           args: release --clean --skip=validate -f ${{ env.CONFIG }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # quasar-sink's Homebrew cask goes to the tap extoor/homebrew-tap by its deploy key
+          HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
           # the tag pushed (another program's tag on the same commit is not this release)
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}

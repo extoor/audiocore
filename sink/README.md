@@ -24,6 +24,7 @@ quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
                   [--mdns <name>|auto|off] [--dump <file> [--realtime]]
 quasar-sink token --new [<file>]
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
+quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
 quasar-sink caps [hw:CARD=DAC,DEV=0]
 quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
@@ -183,6 +184,23 @@ here and listens only to this computer (`127.0.0.1:7700`; no mDNS); the browser 
 talks to it as to a Raspberry Pi — the device's address is `ws://127.0.0.1:7700`. The
 player then shows it under "Output" and plays bit for bit to the DAC.
 
+On macOS with Homebrew — the cask from our tap (upgrades with `brew upgrade`):
+
+```
+brew install extoor/tap/quasar-sink
+quasar-sink devices                          # the DAC and its --device
+quasar-sink service start --device <DAC>     # the service: at login, restarted; a token is made
+```
+
+`service start` installs `serve` (with the keys given) as the user's launchd agent
+(`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, log
+`~/Library/Logs/quasar-sink.log`); `service stop` removes it, `status` tells, `restart`
+restarts it (the cask does it after an upgrade). Before `brew uninstall` — `service stop`.
+The cask takes the quarantine off itself. Its repository: github.com/extoor/homebrew-tap,
+written by each release.
+
+By hand, or on Windows:
+
 1. Download from the latest release: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) or
    `-darwin-amd64.tar.gz` (Intel), `quasar-sink-windows-amd64.zip`; unpack.
 2. `quasar-sink devices` — the DAC and its `--device`; `quasar-sink caps <device>` — what it
@@ -190,8 +208,8 @@ player then shows it under "Output" and plays bit for bit to the DAC.
 3. `quasar-sink token --new` — the pairing token, in the user's own folder
    (`~/Library/Application Support/quasar-sink/token`,
    `%LOCALAPPDATA%\quasar-sink\token`).
-4. `quasar-sink serve --device <device>` — keep it running (a terminal for now; a service —
-   later: Homebrew and `brew services` on macOS).
+4. `quasar-sink serve --device <device>` — keep it running (in a terminal; on macOS —
+   `quasar-sink service start --device <device>`).
 5. In the extension: a device named e.g. `Mac: <DAC>`, the address `ws://127.0.0.1:7700`, the
    token from step 3.
 
@@ -260,7 +278,9 @@ Releases, all by GoReleaser (the workflow `release`, the tag says which):
   static Linux programs for arm64 and amd64, the macOS ones (arm64, amd64; `.tar.gz`) and the
   Windows one (amd64; `.zip` with the licenses and `NOTICE.txt`) — those two cross-built by
   cargo-zigbuild (Zig, `.github/zig.sh`) —, SHA256SUMS and `install.sh` with the Linux sums
-  (`sink/deploy/install-sums.sh`) and publishes them as the latest release;
+  (`sink/deploy/install-sums.sh`) and publishes them as the latest release; then the
+  Homebrew cask (`homebrew_casks`) goes to the tap extoor/homebrew-tap (its deploy key — the
+  secret `HOMEBREW_TAP_KEY`);
 - `extension-v<version>` (the version in `sink/extension/manifest.json`) —
   `sink/extension/.goreleaser.yaml`: a zip of the extension and SHA256SUMS, never the latest
   (`releases/latest` is quasar-sink's: its `install.sh` is fetched from there).

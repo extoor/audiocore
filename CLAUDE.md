@@ -401,6 +401,13 @@
          в браузере (движок заново на трек), отказ или обрыв — сообщение и продолжение здесь; сверено в
          headless Chromium: страница → расширение → `serve --dump` — FLAC 24/96, DSD64 и MP3 подряд бит в бит
          с `play --dump`, перемотка тоже; анализатор с устройства — ниже («Анализатор на компьютере»).
+         Сделано 15.12.2026 (quasar-sink 0.5.1, просьба владельца: «brew-репозиторий, ставим и обновляем через
+         brew»): tap `extoor/homebrew-tap`, cask `Casks/quasar-sink.rb` пишет GoReleaser (`homebrew_casks`: формулы
+         `brews` у него устарели и валят `goreleaser check`) по ключу развёртывания tap — секрет `HOMEBREW_TAP_KEY`;
+         `brew services` у cask нет — служба своя: `quasar-sink service start [ключи serve] | stop | restart |
+         status` (агент launchd пользователя `io.github.extoor.quasar-sink`, путь программы — ссылка Homebrew
+         `bin/`, не версия в Caskroom; журнал `~/Library/Logs/quasar-sink.log`); хук cask снимает карантин и
+         после обновления делает `service restart`. Было:
          TODO (владелец, 13.12.2026: «на будущее»): установка на маке через Homebrew — `brew install
          quasar-sink` из своего tap (репозиторий `extoor/homebrew-tap`, формула с бинарниками darwin
          arm64/amd64 из релиза `sink-v<версия>` и их sha256; workflow выпуска обновляет формулу), служба —

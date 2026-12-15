@@ -178,7 +178,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                 });
             }
             if matches!(mode, DsdMode::Dop | DsdMode::Auto)
-                && let Some((format, r)) = pick(path, &DOP, |f| dsd_device_rate(rate, f, true))?
+                && let Some((format, r)) = pick_dop(path, |f| dsd_device_rate(rate, f, true))?
             {
                 return Ok(Out {
                     format,
@@ -254,7 +254,7 @@ pub fn modes(path: &str) -> Result<Vec<DsdMode>> {
     if pick(path, &NATIVE, |f| dsd_device_rate(DSD64, f, false))?.is_some() {
         v.push(DsdMode::Native);
     }
-    if pick(path, &DOP, |f| dsd_device_rate(DSD64, f, true))?.is_some() {
+    if pick_dop(path, |f| dsd_device_rate(DSD64, f, true))?.is_some() {
         v.push(DsdMode::Dop);
     }
     v.push(DsdMode::Pcm);
@@ -314,6 +314,17 @@ pub fn forced(kind: Kind, format: Format) -> Out {
 /// Opens the device for `out`.
 pub fn open(path: &str, out: Out) -> Result<hw::Pcm> {
     hw::Pcm::open(path, out.format, 2, out.rate, BUFFER_US, PERIOD_US)
+}
+
+/// `pick` of a DoP format: only one whose samples reach the device as integers.
+fn pick_dop(path: &str, rate: impl Fn(Format) -> u32) -> Result<Option<(Format, u32)>> {
+    for f in DOP {
+        let r = rate(f);
+        if hw::exact(path, f, r)? {
+            return Ok(Some((f, r)));
+        }
+    }
+    Ok(None)
 }
 
 /// The first of `formats` the device takes at its rate (`rate(format)`); an error: the

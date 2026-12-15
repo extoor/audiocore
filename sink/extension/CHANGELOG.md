@@ -3,6 +3,17 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.4.0
+
+- The player can list a device's outputs and pick one (quasar-sink 0.6.0): a page's
+  `connect` with `peek: true` asks the device for its outputs only (`outputs` with the
+  token instead of `hello`: the device answers the list and closes, a controller playing
+  there goes on).
+- The devices' names tell pages whether a device is this computer itself (`local`: its
+  address is 127.0.0.1, localhost or ::1), never the address: the player then leaves the
+  browser's own outputs out. The names are made again from the devices at each install or
+  update (older ones had no `local`).
+
 ## 0.3.4
 
 - The site's page stays "secure" with a device connected: the WebSocket to the device moves

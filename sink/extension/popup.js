@@ -1,7 +1,7 @@
 // quasar-sink: the extension's window. Devices (a name, a ws:// address, the token that
 // `quasar-sink token --new` wrote on the device) and the sites whose pages may use them.
-// Kept in chrome.storage.local: "devices" [{ id, name, url, token }], "names" [{ id, name }]
-// (what pages are told), "sites" [origin]. A site allowed: the browser's permission for
+// Kept in chrome.storage.local: "devices" [{ id, name, url, token }], "names" [{ id, name,
+// local }] (what pages are told: namesOf in sites.js), "sites" [origin]. A site allowed: the browser's permission for
 // it and the content script registered there (again at each start: sites.js).
 "use strict";
 const t = (k, ...a) => chrome.i18n.getMessage(k, a.map(String)) || k;
@@ -12,7 +12,7 @@ document.documentElement.lang = chrome.i18n.getUILanguage().split("-")[0];
 
 const load = () => chrome.storage.local.get(["devices", "sites"])
   .then(({ devices = [], sites = [] }) => ({ devices, sites }));
-const keep = (devices) => chrome.storage.local.set({ devices, names: devices.map(({ id, name }) => ({ id, name })) });
+const keep = (devices) => chrome.storage.local.set({ devices, names: namesOf(devices) });
 const say = (text, how = "") => { said.textContent = text; said.className = how; };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
 

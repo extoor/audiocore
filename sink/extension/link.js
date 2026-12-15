@@ -9,6 +9,8 @@
 // (the connection ended or never came). The device is told the page's site (`site` in
 // hello): it downloads a stream's bytes by a link only from there. The device's binary
 // frames (the sound back for the analyzer) go to the page as { t: "vis", buf }.
+// With `peek` the device is only asked for its outputs (`outputs` with the token instead of
+// hello: it answers the list and closes; a controller playing there goes on).
 // The browser stops an idle worker after 30 s, WebSocket traffic keeps it: a word the
 // device ignores every 20 s while paused (`keep`). The page's port closed (the page gone,
 // the player let the device go): the connection ends.
@@ -18,9 +20,9 @@ self.addEventListener("message", (e) => {
   const m = e.data;
   // only the extension's own pages reach its worker; a port from the bridge frame
   if (!m || m.quasarSink !== "link" || !e.ports || !e.ports[0] || typeof m.device !== "string" || typeof m.site !== "string") return;
-  e.waitUntil(link(e.ports[0], m.device, m.site));
+  e.waitUntil(link(e.ports[0], m.device, m.site, m.peek === true));
 });
-async function link(port, device, site) {
+async function link(port, device, site, peek) {
   // only for a page of a site the visitor allowed
   const { devices = [], sites = [] } = await chrome.storage.local.get(["devices", "sites"]);
   const dev = devices.find((d) => d.id === device);
@@ -40,6 +42,7 @@ async function link(port, device, site) {
     port.close();
   };
   ws.onopen = () => {
+    if (peek) { ws.send(JSON.stringify({ t: "outputs", token: dev.token })); return; }
     ws.send(JSON.stringify({ t: "hello", token: dev.token, site }));
     open = true;
     for (const x of queue.splice(0)) ws.send(x);

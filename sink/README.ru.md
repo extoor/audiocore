@@ -24,6 +24,7 @@ quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
                   [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
 quasar-sink token --new [<файл>]
 quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
+quasar-sink service start [ключи serve] | stop | restart | status        (macOS)
 quasar-sink devices
 quasar-sink caps [hw:CARD=DAC,DEV=0]
 quasar-sink play <файл> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
@@ -181,6 +182,23 @@ HTTPS нельзя открывать `ws://` в локальную сеть (с
 ним, как с Raspberry Pi, — адрес устройства `ws://127.0.0.1:7700`. Плеер показывает его в
 «Выходе» и играет на ЦАП бит в бит.
 
+На macOS через Homebrew — cask из нашего tap (обновляется `brew upgrade`):
+
+```
+brew install extoor/tap/quasar-sink
+quasar-sink devices                          # ЦАП и его --device
+quasar-sink service start --device <ЦАП>     # служба: при входе, с перезапуском; токен создаётся
+```
+
+`service start` ставит `serve` (с данными ключами) агентом launchd пользователя
+(`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, журнал
+`~/Library/Logs/quasar-sink.log`); `service stop` убирает его, `status` — состояние,
+`restart` перезапускает (cask делает это после обновления). Перед `brew uninstall` —
+`service stop`. Карантин cask снимает сам. Его репозиторий — github.com/extoor/homebrew-tap,
+его пишет каждый выпуск.
+
+Вручную или на Windows:
+
 1. Скачать из последнего выпуска: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) или
    `-darwin-amd64.tar.gz` (Intel), `quasar-sink-windows-amd64.zip`; распаковать.
 2. `quasar-sink devices` — ЦАП и его `--device`; `quasar-sink caps <устройство>` — что он
@@ -188,8 +206,8 @@ HTTPS нельзя открывать `ws://` в локальную сеть (с
 3. `quasar-sink token --new` — токен спаривания, в папке пользователя
    (`~/Library/Application Support/quasar-sink/token`,
    `%LOCALAPPDATA%\quasar-sink\token`).
-4. `quasar-sink serve --device <устройство>` — пусть работает (пока в терминале; службой —
-   потом: Homebrew и `brew services` на macOS).
+4. `quasar-sink serve --device <устройство>` — пусть работает (в терминале; на macOS —
+   `quasar-sink service start --device <устройство>`).
 5. В расширении: устройство, например, `Mac: <ЦАП>`, адрес `ws://127.0.0.1:7700`, токен из
    шага 3.
 
@@ -259,7 +277,9 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
   статические программы Linux для arm64 и amd64, программы macOS (arm64, amd64; `.tar.gz`)
   и Windows (amd64; `.zip` с лицензиями и `NOTICE.txt`) — эти две кросс-сборкой
   cargo-zigbuild (Zig, `.github/zig.sh`) —, SHA256SUMS и `install.sh` с суммами Linux
-  (`sink/deploy/install-sums.sh`) и публикует их как последний выпуск;
+  (`sink/deploy/install-sums.sh`) и публикует их как последний выпуск; потом cask Homebrew
+  (`homebrew_casks`) уходит в tap extoor/homebrew-tap (его ключ развёртывания — секрет
+  `HOMEBREW_TAP_KEY`);
 - `extension-v<версия>` (версия из `sink/extension/manifest.json`) —
   `sink/extension/.goreleaser.yaml`: zip расширения и SHA256SUMS, никогда не последний
   (`releases/latest` — выпуск quasar-sink: оттуда берётся его `install.sh`).

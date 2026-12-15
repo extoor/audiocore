@@ -118,3 +118,47 @@ release:
     quasar-sink {{ trimprefix .Tag "sink-v" }}: static Linux programs (arm64 — Raspberry Pi, amd64) and install.sh, macOS (arm64, amd64) and Windows (amd64) programs. Install or upgrade on Linux:
     `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh`; macOS and Windows — sink/README.md.
     The Windows program includes an ASIO host and is distributed under the GNU GPL v3 (its source: this repository); the rest of quasar-sink is MIT. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
+# Homebrew (macOS): the cask in the tap github.com/extoor/homebrew-tap —
+#   brew install extoor/tap/quasar-sink, brew upgrade; the service: quasar-sink service start
+# (launchd; Homebrew's `brew services` is for formulas, and GoReleaser's formulas are
+# deprecated). Written on each release, pushed with the tap's deploy key (the secret
+# HOMEBREW_TAP_KEY of this repository). The programs are not signed by a developer: the
+# hook takes the quarantine off, and restarts a running service on an upgrade.
+homebrew_casks:
+  - name: quasar-sink
+    ids: [macos]
+    binaries: [quasar-sink]
+    repository:
+      owner: extoor
+      name: homebrew-tap
+      branch: main
+      git:
+        url: git@github.com:extoor/homebrew-tap.git
+        private_key: "{{ .Env.HOMEBREW_TAP_KEY }}"
+    directory: Casks
+    homepage: https://github.com/extoor/audiocore/tree/main/sink
+    description: "Bit-perfect player output: the site's sound straight to a DAC"
+    license: MIT
+    commit_author:
+      name: quasar-sink release
+      email: 283982+extoor@users.noreply.github.com
+    commit_msg_template: 'quasar-sink {{ trimprefix .Tag "sink-v" }}'
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/quasar-sink"]
+            run "{{ .StagedPath }}/quasar-sink", args: ["service", "restart"]
+          end
+    zap:
+      launchctl: [io.github.extoor.quasar-sink]
+      trash:
+        - ~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist
+        - ~/Library/Logs/quasar-sink.log
+    caveats: |
+      quasar-sink devices                         the outputs (the DAC and its --device)
+      quasar-sink service start --device <DAC>    the service (at login; a token is made)
+      In the browser extension: a device ws://127.0.0.1:7700 with the token from
+        ~/Library/Application Support/quasar-sink/token
+      Before `brew uninstall`: quasar-sink service stop.

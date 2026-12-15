@@ -31,6 +31,9 @@ pub(crate) use coreaudio as hw;
 #[cfg(windows)]
 pub(crate) use win as hw;
 
+#[cfg(target_os = "macos")]
+mod launchd;
+
 mod client;
 mod device;
 mod fetch;
@@ -56,7 +59,7 @@ use stream::Kind;
 /// Where things are by default on each system: the device, the address listened on (a
 /// computer's own player: only itself; the Pi's: the home network), mDNS, the token.
 #[cfg(target_os = "linux")]
-mod defaults {
+pub(crate) mod defaults {
     pub fn listen() -> String {
         format!("[::]:{}", crate::serve::PORT)
     }
@@ -66,7 +69,7 @@ mod defaults {
     }
 }
 #[cfg(not(target_os = "linux"))]
-mod defaults {
+pub(crate) mod defaults {
     pub fn listen() -> String {
         format!("127.0.0.1:{}", crate::serve::PORT)
     }
@@ -112,6 +115,9 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       новый токен спаривания в файл (только владельцу)
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
       проверка: играет файл через работающий serve, как страница
+  quasar-sink service start [ключи serve] | stop | restart | status
+      macOS: serve службой пользователя (launchd) — при входе в систему, перезапуск,
+      журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
   quasar-sink --version
 
   Устройство: {devices}
@@ -146,6 +152,7 @@ fn run() -> Result<()> {
         Some("play") => play(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
+        Some("service") => service(&args[1..]),
         Some("token") => match args.get(1..).unwrap_or_default() {
             [flag, rest @ ..] if flag == "--new" && rest.len() <= 1 => {
                 let file = rest.first().cloned().unwrap_or_else(defaults::token_file);
@@ -384,6 +391,13 @@ fn play(args: &[String]) -> Result<()> {
 }
 
 fn serve(args: &[String]) -> Result<()> {
+    let (mut o, token_file) = serve_options(args)?;
+    o.token = serve::read_token(&token_file)?;
+    serve::serve(o)
+}
+
+/// `serve`'s keys → its options (the token not read yet) and the token's file.
+fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     let mut o = serve::Options {
         listen: defaults::listen(),
         device: hw::DEFAULT.into(),
@@ -418,8 +432,30 @@ fn serve(args: &[String]) -> Result<()> {
     if o.realtime && o.dump.is_none() {
         bail!("--realtime — только вместе с --dump");
     }
-    o.token = serve::read_token(&token_file)?;
-    serve::serve(o)
+    Ok((o, token_file))
+}
+
+#[cfg(target_os = "macos")]
+fn service(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("start") => {
+            // the keys are serve's: checked as serve would, before the agent has them
+            serve_options(&args[1..])?;
+            launchd::start(&args[1..])
+        }
+        Some("stop") if args.len() == 1 => launchd::stop(),
+        Some("restart") if args.len() == 1 => launchd::restart(),
+        Some("status") | None if args.len() <= 1 => launchd::status(),
+        _ => bail!("quasar-sink service start [ключи serve] | stop | restart | status"),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn service(_args: &[String]) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    bail!("на Linux служба ставится install.sh (OpenRC или systemd), см. README");
+    #[cfg(windows)]
+    bail!("на Windows службы пока нет: quasar-sink serve в окне терминала");
 }
 
 fn send(args: &[String]) -> Result<()> {

@@ -129,24 +129,26 @@ async function show() {
   allow.hidden = !ok || sites.includes(origin);
   $("#nosite").hidden = ok;
   allow.textContent = t("allow", origin);
-  allow.onclick = () => permit(origin, tab.id);
+  const had = ok && (await chrome.permissions.contains({ origins: [`${origin}/*`] }));
+  allow.onclick = () => permit(origin, tab.id, had);
 }
 
-async function permit(origin, tabId) {
-  // asked in the click itself: the browser shows its own question
-  const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
-  if (!granted) return;
-  const id = scriptId(origin);
-  const there = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
-  if (!there.length) {
-    await chrome.scripting.registerContentScripts([{ id, matches: [`${origin}/*`], js: ["content.js"],
-      runAt: "document_start", persistAcrossSessions: true }]);
+// The browser's question takes the focus, and that closes this window: whatever came after
+// `request` here never ran (the site stayed out until a second click). So the window only
+// notes the site ("pending") — in the same moment as it asks, nothing awaited before: the
+// question needs the click — and the background finishes when the permission comes
+// (permissions.onAdded → settle in sites.js). Granted already (onAdded won't come) — here.
+function permit(origin, tabId, had) {
+  const pending = { origin, tabId, at: Date.now() };
+  if (had) {
+    chrome.storage.local.set({ pending }).then(settle);
+    return;
   }
-  const { sites } = await load();
-  if (!sites.includes(origin)) await chrome.storage.local.set({ sites: [...sites, origin] });
-  if (tabId) chrome.tabs.reload(tabId);
-  show();
+  chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => {});
+  chrome.storage.local.set({ pending });
 }
+// the list as it is now (the background added the site while this window stayed open)
+chrome.storage.onChanged.addListener((c) => { if (c.sites) show(); });
 async function forbid(origin) {
   await chrome.scripting.unregisterContentScripts({ ids: [scriptId(origin)] }).catch(() => {});
   await chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => {});

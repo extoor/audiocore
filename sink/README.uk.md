@@ -233,7 +233,7 @@ USB-ЦАП знаходиться сам (`--device auto`), і коли його
 випуск.
 
 Розширення (0.5.0 і новіше) далі саме знаходить цю службу разом із токеном: cask ставить і
-native messaging host quasar-sink (`quasar-sink browser install`, для Chrome, Chromium, Edge і
+native messaging host quasar-sink (`quasar-sink browser install`; це робить і служба, коли запускається, для Chrome, Chromium, Edge і
 Brave цього користувача; `brew uninstall --zap` прибирає його). Браузер запускає `quasar-sink`
 тільки для нашого розширення (маніфест host називає його ID; жодна вебсторінка до нього не
 дістанеться), і той відповідає адресою й токеном; розширення додає пристрій «цей

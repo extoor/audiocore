@@ -425,6 +425,9 @@ fn play(args: &[String]) -> Result<()> {
 fn serve(args: &[String]) -> Result<()> {
     let (mut o, token_file) = serve_options(args)?;
     o.token = serve::read_token(&token_file)?;
+    // the browser extension's way to this service (see browser::ensure)
+    #[cfg(target_os = "macos")]
+    browser::ensure();
     serve::serve(o)
 }
 

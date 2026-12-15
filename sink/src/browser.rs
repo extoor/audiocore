@@ -163,6 +163,31 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
+/// macOS: at the service's start, the manifest where a browser is and it is not as it
+/// should be — the cask's own install step is not run by every Homebrew (7.0 ran none of
+/// it, silently). Quiet; written — one log line; failing — a warning, the service goes on.
+#[cfg(target_os = "macos")]
+pub fn ensure() {
+    let go = || -> Result<()> {
+        let text = manifest()?;
+        for (browser, hosts) in places()? {
+            let file = hosts.join(format!("{HOST}.json"));
+            if !browser.is_dir() || std::fs::read_to_string(&file).is_ok_and(|t| t == text) {
+                continue;
+            }
+            std::fs::create_dir_all(&hosts)
+                .with_context(|| format!("{}: не создаётся", hosts.display()))?;
+            std::fs::write(&file, &text)
+                .with_context(|| format!("{}: не пишется", file.display()))?;
+            qlog::info!("расширение браузера: {}", file.display());
+        }
+        Ok(())
+    };
+    if let Err(e) = go() {
+        qlog::warn!("расширение браузера: {e:#}");
+    }
+}
+
 #[cfg(unix)]
 pub fn remove() -> Result<()> {
     for (_, hosts) in places()? {

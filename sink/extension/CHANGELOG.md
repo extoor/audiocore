@@ -3,6 +3,11 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.2
+
+- "Allow on <site>": the site is noted before the browser is asked, not after (were the
+  permission there first, the background would have had nothing to add).
+
 ## 0.5.1
 
 - "Allow on <site>" works at the first click: the browser's question closed the window, and

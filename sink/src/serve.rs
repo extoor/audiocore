@@ -561,6 +561,12 @@ struct Track {
     /// stops it.
     fetching: u32,
     cancel: Option<Arc<AtomicBool>>,
+    /// The `fetch` under way: when it began and the bytes it brought so far (the log
+    /// says how fast it comes when the sound runs out).
+    fetch_at: Option<Instant>,
+    fetched: u64,
+    /// The sound ran out before the end of the file: since when (once said in the log).
+    stalled: Option<Instant>,
 }
 
 impl Drop for Track {
@@ -909,7 +915,10 @@ impl Player {
                 }
             }
             Event::Fetched(n, id, k, b) if ours(n, &self.ctl) => {
-                if self.tracks.get(&id).is_some_and(|t| t.fetching == k) {
+                if let Some(t) = self.tracks.get_mut(&id)
+                    && t.fetching == k
+                {
+                    t.fetched += b.len() as u64;
                     self.data(id, &b);
                 }
             }
@@ -923,6 +932,17 @@ impl Player {
                 t.cancel = None;
                 if let Some(e) = &d.error {
                     qlog::warn!("загрузка потока {id}: {e}");
+                }
+                // slower than the sound plays: said (the bitrate known)
+                let secs = t.fetch_at.take().map_or(0.0, |a| a.elapsed().as_secs_f64());
+                let need = f64::from(t.stream.bitrate()) * 125.0;
+                if t.told && need > 0.0 && secs >= 1.0 && (d.got as f64) < need * secs {
+                    qlog::warn!(
+                        "загрузка потока {id}: {:.1} МБ за {secs:.1} с — {:.2} МБ/с, а звук идёт {:.2} МБ/с",
+                        d.got as f64 / 1e6,
+                        d.got as f64 / secs / 1e6,
+                        need / 1e6
+                    );
                 }
                 self.send(&json!({
                     "t": "got",
@@ -984,6 +1004,9 @@ impl Player {
                 };
                 match Stream::new(&kind, start) {
                     Ok(stream) => {
+                        if seek {
+                            qlog::info!("поток {id}: перемотка");
+                        }
                         self.tracks.insert(
                             id,
                             Track {
@@ -1002,6 +1025,9 @@ impl Player {
                                 stuck: false,
                                 fetching: 0,
                                 cancel: None,
+                                fetch_at: None,
+                                fetched: 0,
+                                stalled: None,
                             },
                         );
                     }
@@ -1130,6 +1156,8 @@ impl Player {
             return;
         }
         t.fetching += 1;
+        t.fetch_at = Some(Instant::now());
+        t.fetched = 0;
         let k = t.fetching;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
@@ -1247,6 +1275,24 @@ impl Player {
             } else {
                 // the bytes ran out before the end: a few seconds are waited for again,
                 // and at least one more piece
+                if t.stalled.is_none() && t.told {
+                    t.stalled = Some(Instant::now());
+                    let how = match t.fetch_at {
+                        Some(a) => {
+                            let s = a.elapsed().as_secs_f64().max(0.001);
+                            format!(
+                                "загрузка идёт: {:.1} МБ за {s:.1} с ({:.2} МБ/с)",
+                                t.fetched as f64 / 1e6,
+                                t.fetched as f64 / s / 1e6
+                            )
+                        }
+                        None => "загрузки нет (байты шлёт страница)".into(),
+                    };
+                    qlog::warn!(
+                        "поток {id}: звук кончился раньше файла, жду {:.0} с звука; {how}",
+                        t.secs
+                    );
+                }
                 t.hold = true;
                 t.stuck = true;
                 self.want(id);
@@ -1257,6 +1303,12 @@ impl Player {
         self.waiting = None;
         t.stuck = false;
         t.dry = 0;
+        if let Some(a) = t.stalled.take() {
+            qlog::info!(
+                "поток {id}: звук снова через {:.1} с",
+                a.elapsed().as_secs_f64()
+            );
+        }
         let Some(kind) = t.stream.kind() else { return };
         if let Kind::Dsd { decimation, .. } = kind {
             t.decimation = decimation;

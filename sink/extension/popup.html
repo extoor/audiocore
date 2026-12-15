@@ -7,6 +7,8 @@
 <h1>╔═ quasar-sink ═╗</h1>
 <h2 data-t="devices"></h2>
 <ul id="devices"></ul>
+<p class="row"><button id="find" data-t="find"></button><span id="finding" role="status"></span></p>
+<ul id="found"></ul>
 <form id="form" autocomplete="off">
   <label><span data-t="name"></span><input name="name" maxlength="40" placeholder="Pi"></label>
   <label><span data-t="address"></span><input name="url" placeholder="ws://quasar-<host>.local:7700"></label>
@@ -18,6 +20,7 @@
 <ul id="sites"></ul>
 <p class="row"><button id="allow" hidden></button><span id="nosite" data-t="noSite" hidden></span></p>
 <p class="hint" data-t="hint"></p>
+<script src="sites.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

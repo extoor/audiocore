@@ -31,3 +31,4 @@ kubeconfig
 
 # real deployment values (internal addresses): kept out of the public repository
 /deploy/local/
+/dist

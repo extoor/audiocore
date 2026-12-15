@@ -13,11 +13,17 @@
 //! sends it) and the audio thread, which owns the streams and the device (its blocking
 //! writes are the clock). The connection's messages go to the audio thread through a
 //! bounded channel: a fast sender waits, its socket fills, the page slows down.
+//!
+//! A stream's bytes may come from the site instead (`fetch`: a range by a link, the page
+//! asks for each as it would fetch it itself; see `fetch`), each request in a thread of
+//! its own, its pieces through the same channel; `got` tells the page how it went.
 
 use crate::alsa::{self, Busy, Pcm};
 use crate::device::{self, DsdMode, Out};
+use crate::fetch;
 use crate::out;
 use crate::stream::{Kind, Start, Stream};
+use crate::vis::{self, Vis};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +31,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 use tungstenite::HandshakeError;
@@ -67,16 +73,25 @@ pub struct Options {
     pub token: String,
     /// The sound to a file instead of the device (a check: as fast as it decodes).
     pub dump: Option<String>,
+    /// The file at the pace of a device, half a second ahead (a check of what goes by the
+    /// clock: the analyzer's sound, the position).
+    pub realtime: bool,
     /// The mDNS name's label (`<label>.local`); `None`: no mDNS.
     pub mdns: Option<String>,
 }
 
 /// A message from a connection to the audio thread.
 enum Event {
-    /// A controller passed its hello: what it is sent goes through `Sender`.
-    Hello(u64, Sender<String>),
+    /// A controller passed its hello: what it is sent goes through `Sender`; the site its
+    /// extension let it on (`fetch` only from there).
+    Hello(u64, Sender<Message>, Option<String>),
     Cmd(u64, Cmd),
     Data(u64, u32, Bytes),
+    /// A piece of a `fetch` (its stream, the request's number), and how it ended.
+    Fetched(u64, u32, u32, Bytes),
+    FetchDone(u64, u32, u32, fetch::Done),
+    /// A piece of the sound for the controller's analyzer (see `vis`).
+    Vis(Vec<u8>),
     Gone(u64),
 }
 
@@ -86,7 +101,13 @@ enum Event {
 enum Cmd {
     Hello {
         token: String,
+        /// The page's site (`https://host`), as the extension's bridge says.
+        #[serde(default)]
+        site: Option<String>,
     },
+    /// Before `hello`, instead of it: the device's name and version, and the connection
+    /// closed (how the extension finds a device by the common name and keeps its own)
+    Who,
     Open {
         id: u32,
         #[serde(default)]
@@ -113,6 +134,13 @@ enum Cmd {
         id: u32,
         at: u64,
     },
+    /// Bytes `from..=to` of the stream's file, fetched from `url` (see `fetch`).
+    Fetch {
+        id: u32,
+        url: String,
+        from: u64,
+        to: u64,
+    },
     Prime {
         id: u32,
         #[serde(default)]
@@ -136,6 +164,11 @@ enum Cmd {
     },
     Pause,
     Resume,
+    /// The sound back for the analyzer, or not (see `vis`).
+    Vis {
+        #[serde(default)]
+        on: bool,
+    },
     Gapless {
         #[serde(default)]
         on: bool,
@@ -172,7 +205,8 @@ pub fn serve(o: Options) -> Result<()> {
         },
     }
     let (tx, rx) = mpsc::sync_channel(256);
-    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone())?;
+    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone(), tx.clone())?;
+    player.realtime = o.realtime;
     let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -190,6 +224,12 @@ pub fn serve(o: Options) -> Result<()> {
             std::process::exit(1);
         })?;
     let token: Arc<str> = o.token.into();
+    // what `who` answers: the device's own mDNS name, or the machine's
+    let me: Arc<str> = o
+        .mdns
+        .clone()
+        .unwrap_or_else(|| crate::net::hostname().to_ascii_lowercase())
+        .into();
     let unknown = Arc::new(AtomicUsize::new(0));
     let mut n = 0u64;
     for conn in listener.incoming() {
@@ -201,14 +241,14 @@ pub fn serve(o: Options) -> Result<()> {
         n += 1;
         // counted until past its hello (or the thread never starts)
         let pending = Unknown(unknown.clone());
-        let (tx, token) = (tx.clone(), token.clone());
+        let (tx, token, me) = (tx.clone(), token.clone(), me.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
             .spawn(move || {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
-                match connection(conn, n, &tx, &token, pending) {
+                match connection(conn, n, &tx, &token, &me, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -280,6 +320,7 @@ fn connection(
     n: u64,
     tx: &SyncSender<Event>,
     token: &str,
+    me: &str,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -304,19 +345,29 @@ fn connection(
         Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
         _ => None,
     };
-    match hello {
-        Some(Cmd::Hello { token: t }) if same(t.as_bytes(), token.as_bytes()) => {}
+    let site = match hello {
+        Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
+            s.filter(|s| s.len() <= 256)
+        }
+        Some(Cmd::Who) => {
+            let _ = ws.send(Message::text(
+                json!({ "t": "who", "name": me, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+            ));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(());
+        }
         _ => {
             let _ = ws.send(Message::text(json!({ "t": "denied" }).to_string()));
             let _ = ws.close(None);
             let _ = ws.flush();
             bail!("отказ: не тот токен");
         }
-    }
+    };
     drop(pending);
     qlog::info!("{peer}: пульт подключён");
     let (otx, orx) = mpsc::channel();
-    tx.send(Event::Hello(n, otx))
+    tx.send(Event::Hello(n, otx, site))
         .map_err(|_| anyhow!("поток звука остановлен"))?;
     ws.get_mut().set_read_timeout(Some(POLL))?;
     let r = pump(&mut ws, n, tx, &orx);
@@ -329,7 +380,7 @@ fn pump(
     ws: &mut WebSocket<TcpStream>,
     n: u64,
     tx: &SyncSender<Event>,
-    orx: &Receiver<String>,
+    orx: &Receiver<Message>,
 ) -> Result<()> {
     let stopped = || anyhow!("поток звука остановлен");
     loop {
@@ -362,8 +413,8 @@ fn pump(
         let mut wrote = false;
         loop {
             match orx.try_recv() {
-                Ok(s) => {
-                    ws.write(Message::text(s))?;
+                Ok(m) => {
+                    ws.write(m)?;
                     wrote = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -433,6 +484,23 @@ struct Track {
     wanted: Option<u64>,
     /// Reads that gave nothing with all of it in (a decoder that does not say it ended).
     dry: u32,
+    /// A read gave nothing with bytes still in (a FLAC's metadata cut in the middle of
+    /// its picture, a frame not whole): not ready again until more bytes come, however
+    /// many are in — else the loop reads again at once, round and round (a core spun
+    /// after each seek on a Pi until the device's download went on).
+    stuck: bool,
+    /// The `fetch` under way: its number (pieces of an older one are dropped) and what
+    /// stops it.
+    fetching: u32,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Track {
@@ -447,7 +515,13 @@ impl Track {
 
     /// The bytes that are the seconds it waits for (the worklet's `prime`).
     fn primed(&self) -> bool {
-        if self.stream.all || self.secs <= 0.0 {
+        if self.stream.all {
+            return true;
+        }
+        if self.stuck {
+            return false;
+        }
+        if self.secs <= 0.0 {
             return true;
         }
         let kbps = if self.told { self.stream.bitrate() } else { 0 };
@@ -465,17 +539,55 @@ impl Track {
         if self.stream.ended() {
             return true;
         }
-        if self.stream.all && self.stream.pending() == 0 {
+        // all of it in and nothing comes out (none left, or bytes it can't use: a file cut
+        // short): a few tries, then it ended
+        if self.stream.all && self.stream.want().is_none() {
             self.dry += 1;
         }
-        self.dry > 2
+        self.dry > if self.stream.pending() == 0 { 2 } else { 16 }
     }
 }
 
 /// Where the sound goes.
 enum Target {
     Alsa(Pcm),
-    Dump(std::io::BufWriter<std::fs::File>),
+    Dump(std::io::BufWriter<std::fs::File>, Option<Pace>),
+}
+
+/// A file written at a device's pace: at most `AHEAD` of the clock.
+struct Pace {
+    start: std::time::Instant,
+    frames: u64,
+    rate: u64,
+    frame: usize,
+}
+
+impl Pace {
+    const AHEAD: f64 = 0.5;
+
+    /// Frames the clock has played.
+    fn played(&self) -> u64 {
+        (self.start.elapsed().as_secs_f64() * self.rate as f64) as u64
+    }
+
+    fn wrote(&mut self, bytes: usize) {
+        let played = self.played();
+        // fed late (an underrun): the clock goes on from now, as a device's would
+        if played > self.frames {
+            self.start += std::time::Duration::from_secs_f64(
+                (played - self.frames) as f64 / self.rate as f64,
+            );
+        }
+        self.frames += (bytes / self.frame.max(1)) as u64;
+        let ahead = self.frames.saturating_sub(self.played()) as f64 / self.rate as f64;
+        if ahead > Self::AHEAD {
+            std::thread::sleep(std::time::Duration::from_secs_f64(ahead - Self::AHEAD));
+        }
+    }
+
+    fn delay(&self) -> u64 {
+        self.frames.saturating_sub(self.played())
+    }
 }
 
 struct Dev {
@@ -491,7 +603,12 @@ impl Dev {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
         match &mut self.target {
             Target::Alsa(p) => p.write(bytes, &mut self.underruns)?,
-            Target::Dump(f) => f.write_all(bytes)?,
+            Target::Dump(f, pace) => {
+                f.write_all(bytes)?;
+                if let Some(p) = pace {
+                    p.wrote(bytes.len());
+                }
+            }
         }
         if self.tail_max > 0 {
             self.tail.extend(bytes);
@@ -505,7 +622,7 @@ impl Dev {
     fn delay(&self) -> u64 {
         match &self.target {
             Target::Alsa(p) => p.delay(),
-            Target::Dump(_) => 0,
+            Target::Dump(_, pace) => pace.as_ref().map_or(0, Pace::delay),
         }
     }
 
@@ -526,7 +643,7 @@ impl Dev {
                     qlog::warn!("ЦАП: {e:#}");
                 }
             }
-            Target::Dump(f) => {
+            Target::Dump(f, _) => {
                 let _ = f.flush();
             }
             Target::Alsa(_) => {}
@@ -543,8 +660,17 @@ struct Player {
     path: String,
     mode: DsdMode,
     dump: Option<String>,
+    /// The file at a device's pace (`Options::realtime`).
+    realtime: bool,
     /// The controller: its number and what goes to it.
-    ctl: Option<(u64, Sender<String>)>,
+    ctl: Option<(u64, Sender<Message>)>,
+    /// Its site (`fetch` only from there).
+    site: Option<String>,
+    /// The audio thread's own channel: where fetches send their pieces.
+    me: SyncSender<Event>,
+    /// The analyzer's feed (see `vis`), and whether the controller wants it.
+    vis: Option<Vis>,
+    vis_on: bool,
     tracks: HashMap<u32, Track>,
     cur: Option<u32>,
     next: Option<u32>,
@@ -567,13 +693,30 @@ struct Player {
 }
 
 impl Player {
-    fn new(spec: String, mode: DsdMode, dump: Option<String>) -> Result<Self> {
+    fn new(
+        spec: String,
+        mode: DsdMode,
+        dump: Option<String>,
+        me: SyncSender<Event>,
+    ) -> Result<Self> {
         Ok(Self {
             spec,
             path: String::new(),
             mode,
             dump,
+            realtime: false,
             ctl: None,
+            site: None,
+            vis: {
+                let me = me.clone();
+                // full: the piece is dropped, the page's view skips a beat
+                Vis::start(move |f| match me.try_send(Event::Vis(f)) {
+                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
+                    Err(mpsc::TrySendError::Disconnected(_)) => false,
+                })
+            },
+            vis_on: false,
+            me,
             tracks: HashMap::new(),
             cur: None,
             next: None,
@@ -628,7 +771,7 @@ impl Player {
 
     fn send(&mut self, v: &Value) {
         if let Some((_, tx)) = &self.ctl
-            && tx.send(v.to_string()).is_err()
+            && tx.send(Message::text(v.to_string())).is_err()
         {
             self.ctl = None;
         }
@@ -636,9 +779,9 @@ impl Player {
 
     fn event(&mut self, e: Event) {
         let ours =
-            |n: u64, ctl: &Option<(u64, Sender<String>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
+            |n: u64, ctl: &Option<(u64, Sender<Message>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
         match e {
-            Event::Hello(n, tx) => {
+            Event::Hello(n, tx, site) => {
                 if self.ctl.is_some() {
                     qlog::info!("новый пульт: прежний отключён");
                 }
@@ -646,10 +789,15 @@ impl Player {
                 // the device may have changed meanwhile
                 self.memo.clear();
                 self.ctl = Some((n, tx));
+                self.site = site;
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
                     "dsd": format!("{:?}", self.mode).to_lowercase(),
+                    // the stream's bytes by a link, from its site (`fetch`)
+                    "fetch": self.site.is_some(),
+                    // the sound back for the analyzer (`vis`)
+                    "vis": self.vis.is_some(),
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
@@ -660,6 +808,39 @@ impl Player {
             }
             Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),
             Event::Data(n, id, b) if ours(n, &self.ctl) => self.data(id, &b),
+            Event::Vis(f) => {
+                if self.vis_on
+                    && let Some((_, tx)) = &self.ctl
+                {
+                    let _ = tx.send(Message::binary(f));
+                }
+            }
+            Event::Fetched(n, id, k, b) if ours(n, &self.ctl) => {
+                if self.tracks.get(&id).is_some_and(|t| t.fetching == k) {
+                    self.data(id, &b);
+                }
+            }
+            Event::FetchDone(n, id, k, d) if ours(n, &self.ctl) => {
+                let Some(t) = self.tracks.get_mut(&id) else {
+                    return;
+                };
+                if t.fetching != k {
+                    return;
+                }
+                t.cancel = None;
+                if let Some(e) = &d.error {
+                    qlog::warn!("загрузка потока {id}: {e}");
+                }
+                self.send(&json!({
+                    "t": "got",
+                    "id": id,
+                    "status": d.status,
+                    "size": d.size,
+                    "n": d.got,
+                    "error": d.error,
+                    "cancelled": d.cancelled,
+                }));
+            }
             _ => {}
         }
     }
@@ -667,6 +848,8 @@ impl Player {
     /// Everything stops and is forgotten; the device is let go.
     fn stop(&mut self) {
         self.tracks.clear();
+        self.site = None;
+        self.vis_on = false;
         self.cur = None;
         self.next = None;
         self.paused = false;
@@ -723,6 +906,9 @@ impl Player {
                                 tools: 0,
                                 wanted: None,
                                 dry: 0,
+                                stuck: false,
+                                fetching: 0,
+                                cancel: None,
                             },
                         );
                     }
@@ -732,15 +918,22 @@ impl Player {
             Cmd::End { id } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
                     t.stream.finish();
+                    t.stuck = false;
                 }
                 self.want(id);
             }
             Cmd::Jump { id, at } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
+                    // bytes from elsewhere: a fetch under way is not wanted any more
+                    if let Some(c) = t.cancel.take() {
+                        c.store(true, Ordering::Relaxed);
+                    }
+                    t.fetching += 1;
                     t.stream.jump(at);
                     t.wanted = None;
                 }
             }
+            Cmd::Fetch { id, url, from, to } => self.fetch(id, url, from, to),
             Cmd::Prime { id, seconds, bytes } => {
                 if let Some(t) = self.tracks.get_mut(&id) {
                     t.prime = bytes;
@@ -805,7 +998,57 @@ impl Player {
             }
             Cmd::Resume => self.paused = false,
             Cmd::Gapless { on } => self.gapless = on,
-            Cmd::Hello { .. } | Cmd::Other => {}
+            Cmd::Vis { on } => self.vis_on = on && self.vis.is_some(),
+            Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
+        }
+    }
+
+    /// A range of the stream's file from its site, in a thread of its own; refused (`got`
+    /// with status 0) if not the site's, too large, or the stream has a fetch under way.
+    fn fetch(&mut self, id: u32, url: String, from: u64, to: u64) {
+        let Some((n, _)) = self.ctl.as_ref().map(|c| (c.0, ())) else {
+            return;
+        };
+        let ok = self
+            .site
+            .as_deref()
+            .is_some_and(|s| fetch::allowed(&url, s))
+            && to >= from
+            && to - from < fetch::MAX_RANGE;
+        let Some(t) = self.tracks.get_mut(&id) else {
+            return;
+        };
+        let refuse = |why: &str| json!({ "t": "got", "id": id, "status": 0, "n": 0, "error": why });
+        if !ok {
+            qlog::warn!("загрузка потока {id}: адрес не своего сайта или слишком много");
+            let v = refuse("refused");
+            self.send(&v);
+            return;
+        }
+        if t.cancel.is_some() {
+            let v = refuse("busy");
+            self.send(&v);
+            return;
+        }
+        t.fetching += 1;
+        let k = t.fetching;
+        let cancel = Arc::new(AtomicBool::new(false));
+        t.cancel = Some(cancel.clone());
+        let me = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("fetch{id}"))
+            .spawn(move || {
+                let done = fetch::range(&url, from, to, &cancel, |b| {
+                    !cancel.load(Ordering::Relaxed) && me.send(Event::Fetched(n, id, k, b)).is_ok()
+                });
+                let _ = me.send(Event::FetchDone(n, id, k, done));
+            });
+        if spawned.is_err()
+            && let Some(t) = self.tracks.get_mut(&id)
+        {
+            t.cancel = None;
+            let v = refuse("no thread");
+            self.send(&v);
         }
     }
 
@@ -821,6 +1064,7 @@ impl Player {
             return;
         }
         t.stream.push(b);
+        t.stuck = false;
         self.want(id);
     }
 
@@ -902,14 +1146,18 @@ impl Player {
             if t.ended() {
                 self.end(id);
             } else {
-                // the bytes ran out before the end: a few seconds are waited for again
+                // the bytes ran out before the end: a few seconds are waited for again,
+                // and at least one more piece
                 t.hold = true;
+                t.stuck = true;
                 self.want(id);
                 self.wait(id);
             }
             return;
         }
         self.waiting = None;
+        t.stuck = false;
+        t.dry = 0;
         let Some(kind) = t.stream.kind() else { return };
         if let Kind::Dsd { decimation, .. } = kind {
             t.decimation = decimation;
@@ -976,6 +1224,23 @@ impl Player {
             return;
         }
         if let Some(t) = self.tracks.get_mut(&id) {
+            if self.vis_on
+                && let Some(v) = &self.vis
+            {
+                let sound = match kind {
+                    Kind::Pcm { .. } => vis::Sound::Pcm(self.pcm[..n].to_vec()),
+                    Kind::Dsd { rate, .. } => vis::Sound::Dsd {
+                        dsd_rate: rate,
+                        bytes: self.dsd[..n].to_vec(),
+                    },
+                };
+                v.send(vis::Piece {
+                    id,
+                    pos: t.frames(),
+                    rate: t.rate,
+                    sound,
+                });
+            }
             t.written += n as u64 / 2;
         }
     }
@@ -1037,7 +1302,17 @@ impl Player {
                     .append(true)
                     .open(f)
                     .with_context(|| format!("{f}: не открывается"))?;
-                (Target::Dump(std::io::BufWriter::new(file)), 0, f.clone())
+                let pace = self.realtime.then(|| Pace {
+                    start: std::time::Instant::now(),
+                    frames: 0,
+                    rate: u64::from(out.rate),
+                    frame: out.format.bytes() * 2,
+                });
+                (
+                    Target::Dump(std::io::BufWriter::new(file), pace),
+                    0,
+                    f.clone(),
+                )
             }
             None => {
                 let p = device::open(&self.path, out)?;

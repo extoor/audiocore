@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# quasar-sink's release (the tag sink-v<version>, the version of sink/Cargo.toml), by
+# GoReleaser from the repository's root (.github/workflows/release.yml):
+#   goreleaser release -f sink/.goreleaser.yaml --clean --skip=validate
+# the static Linux programs (arm64 — Raspberry Pi, amd64), SHA256SUMS and install.sh with
+# their sums, published as the latest release, so that
+#   curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
+# installs exactly these programs (sink/README.md). Locally, without publishing:
+#   goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate
+version: 2
+project_name: quasar-sink
+dist: dist/sink
+
+git:
+  # the extension's tags (sink/extension/.goreleaser.yaml) are another program's
+  ignore_tags: ["extension-v*", "milkdrop-*", "soundfonts-*"]
+
+before:
+  hooks:
+    # the tag is the version of sink/Cargo.toml
+    - sh -c 'v=$(sed -n "s/^version = \"\([0-9.]*\)\"$/\1/p" sink/Cargo.toml | head -1); [ "sink-v$v" = "{{ .Tag }}" ] || { echo "tag {{ .Tag }}, sink/Cargo.toml $v" >&2; exit 1; }'
+
+builds:
+  - id: quasar-sink
+    builder: rust
+    # the workspace's root: its target/ is the one cargo builds into
+    dir: .
+    binary: quasar-sink
+    command: build
+    flags: [--release, --locked, --package=quasar-sink]
+    targets: [aarch64-unknown-linux-musl, x86_64-unknown-linux-musl]
+    # static programs: musl, linked by rust-lld (no C toolchain for aarch64); ring's C part
+    # (the TLS of the downloads) by clang for both
+    env:
+      - CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+      - CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C linker-flavor=ld.lld -C target-feature=+crt-static
+      - CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static
+      - CC_aarch64_unknown_linux_musl=clang
+      - AR_aarch64_unknown_linux_musl=llvm-ar
+      - CC_x86_64_unknown_linux_musl=clang
+      - AR_x86_64_unknown_linux_musl=llvm-ar
+
+archives:
+  # the programs as they are, under the names install.sh asks for
+  - formats: [binary]
+    name_template: "quasar-sink-{{ .Os }}-{{ .Arch }}"
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+# install.sh: written after the checksums (GoReleaser's last step that runs a command on
+# them is `signs`), with the version and the sums of the programs in it
+signs:
+  - id: install.sh
+    artifacts: checksum
+    cmd: sh
+    signature: install.sh
+    args: [sink/deploy/install-sums.sh, "${artifact}", "${signature}", '{{ trimprefix .Tag "sink-v" }}']
+    output: true
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    include: ['^[a-z]+\(sink\)']
+
+release:
+  github:
+    owner: extoor
+    name: audiocore
+  name_template: 'quasar-sink {{ trimprefix .Tag "sink-v" }}'
+  make_latest: true
+  header: |
+    quasar-sink {{ trimprefix .Tag "sink-v" }}: static Linux programs (arm64 — Raspberry Pi, amd64) and install.sh. Install or upgrade:
+    `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh` (sink/README.md).

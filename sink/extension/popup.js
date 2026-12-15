@@ -2,7 +2,7 @@
 // `quasar-sink token --new` wrote on the device) and the sites whose pages may use them.
 // Kept in chrome.storage.local: "devices" [{ id, name, url, token }], "names" [{ id, name }]
 // (what pages are told), "sites" [origin]. A site allowed: the browser's permission for
-// it and the content script registered there.
+// it and the content script registered there (again at each start: sites.js).
 "use strict";
 const t = (k, ...a) => chrome.i18n.getMessage(k, a.map(String)) || k;
 const $ = (s) => document.querySelector(s);
@@ -37,6 +37,55 @@ function check(dev) {
     ws.onerror = () => { clearTimeout(timer); say(t("unreachable"), "bad"); done(); };
   });
 }
+
+// Devices in the network: each claims a common mDNS name if free (quasar-sink.local,
+// quasar-sink-2.local …); a browser can't browse DNS-SD, but it can resolve those. Each that
+// answers `who` gives its own name, kept as the address (the common one may pass to another
+// device after a restart).
+const COMMON = ["quasar-sink", "quasar-sink-2", "quasar-sink-3", "quasar-sink-4"];
+const PORT = 7700;
+function who(url) {
+  return new Promise((done) => {
+    let ws;
+    try { ws = new WebSocket(url); } catch { done(null); return; }
+    const timer = setTimeout(() => { ws.close(); done(null); }, 6000);
+    const end = (v) => { clearTimeout(timer); ws.close(); done(v); };
+    ws.onopen = () => ws.send(JSON.stringify({ t: "who" }));
+    ws.onmessage = (m) => {
+      let v = {};
+      try { v = JSON.parse(m.data); } catch { /* not ours */ }
+      if (v.t === "who" && typeof v.name === "string" && /^[a-z0-9-]{1,63}$/.test(v.name)) {
+        end({ name: v.name, version: String(v.version || "?"), url: `ws://${v.name}.local:${PORT}` });
+      } else if (v.t === "denied") end({ name: "", version: "", url });   // older, without `who`
+      else end(null);
+    };
+    ws.onerror = () => end(null);
+  });
+}
+async function find() {
+  const button = $("#find"), status = $("#finding"), list = $("#found");
+  button.disabled = true;
+  status.textContent = t("finding");
+  list.replaceChildren();
+  const got = (await Promise.all(COMMON.map((n) => who(`ws://${n}.local:${PORT}`)))).filter(Boolean);
+  const { devices } = await load();
+  const seen = new Set(), fresh = got.filter((d) => !seen.has(d.url) && seen.add(d.url) && !devices.some((x) => x.url === d.url));
+  status.textContent = fresh.length ? "" : t(got.length ? "foundKnown" : "foundNone");
+  list.replaceChildren(...fresh.map((d) => {
+    const li = el("li");
+    const use = el("button", "", t("use"));
+    use.onclick = () => {
+      form.elements.name.value ||= "Pi";
+      form.elements.url.value = d.url;
+      form.elements.token.focus();
+      say(t("pasteToken"));
+    };
+    li.append(el("span", "n", d.name || "quasar-sink"), el("span", "u", `${d.url}${d.version ? `  ${d.version}` : ""}`), use);
+    return li;
+  }));
+  button.disabled = false;
+}
+$("#find").onclick = find;
 
 async function show() {
   const { devices, sites } = await load();
@@ -80,7 +129,6 @@ async function show() {
   allow.onclick = () => permit(origin, tab.id);
 }
 
-const scriptId = (origin) => `site:${origin}`;
 async function permit(origin, tabId) {
   // asked in the click itself: the browser shows its own question
   const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
@@ -124,4 +172,6 @@ form.onsubmit = async (e) => {
   await show();
   check(d);
 };
-show();
+// the sites' scripts as they should be (sites.js); nothing known yet: look at once
+syncSites().catch(() => {});
+show().then(() => load()).then(({ devices }) => { if (!devices.length) find(); });

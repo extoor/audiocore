@@ -46,26 +46,38 @@ jobs:
             cargo clippy --locked -p audiocore --all-targets --no-default-features ${f:+--features $f} -- -D warnings
             echo "::endgroup::"
           done
-      # quasar-sink for a Raspberry Pi: a static aarch64 program, linked by rust-lld
+      # quasar-sink for a Raspberry Pi: a static aarch64 program, linked by rust-lld (ring's
+      # C part — the TLS of its downloads — by clang, no aarch64 C library needed)
       - name: quasar-sink for aarch64
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C linker-flavor=ld.lld -C target-feature=+crt-static
+          CC_aarch64_unknown_linux_musl: clang
+          AR_aarch64_unknown_linux_musl: llvm-ar
         run: |
+          command -v llvm-ar || sudo apt-get install -y -qq llvm
           rustup target add aarch64-unknown-linux-musl
           cargo build --locked --release -p quasar-sink --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/quasar-sink
       # its installer: plain sh (dash, busybox), checked as such (shellcheck is on the runner)
       - name: quasar-sink install.sh
         run: |
-          sh -n sink/deploy/install.sh
-          shellcheck -s sh sink/deploy/install.sh
-      # the browser extension: its scripts parse (node is on the runner), its JSON reads, its
-      # changelog starts with the manifest's version, every text in every language
+          sh -n sink/deploy/install.sh sink/deploy/install-sums.sh
+          shellcheck -s sh sink/deploy/install.sh sink/deploy/install-sums.sh
+      # the releases' configs (GoReleaser, the version the release workflow runs)
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.6
+          args: check sink/.goreleaser.yaml sink/extension/.goreleaser.yaml
+      # the browser extension: its scripts parse (node is on the runner), its icons are what
+      # icon.py draws, its JSON reads, its changelog starts with the manifest's version,
+      # every text in every language
       - name: quasar-sink browser extension
         run: |
           cd sink/extension
           for f in *.js; do node --check "$f"; done
+          python3 icon.py --check
           # shellcheck disable=SC2016 # JavaScript, not shell
           node -e '
             const fs = require("fs"), m = JSON.parse(fs.readFileSync("manifest.json"));

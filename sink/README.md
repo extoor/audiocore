@@ -14,7 +14,7 @@ takes (`caps`).
 ```
 quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
                   [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
-                  [--mdns <name>|auto|off] [--dump <file>]
+                  [--mdns <name>|auto|off] [--dump <file> [--realtime]]
 quasar-sink token --new <file>
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink caps [hw:CARD=DAC,DEV=0]
@@ -39,9 +39,11 @@ quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
 `serve` is the player's worklet moved out of the browser: the page (through the browser
 extension, below) sends it the worklet's messages on a WebSocket — `open`, the bytes,
 `end`, `play`, `next`, `pause` … — and gets the worklet's answers: `format`, `time`,
-`waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page fetches the file as it
-does now (ranges, its cookies, its buffering), so seeks, gapless playback and private
-sections work the same; the engine decodes here, natively.
+`waiting`, `ended`, `want`, `seeked`, `tools`, `error`. The page paces the download as it
+does now (its ranges, its buffering), so seeks and gapless playback work the same; the
+engine decodes here, natively. The bytes either come from the page or are downloaded here
+(`fetch`, below): then a track goes from the site to this device once, not through the
+computer, and a closed section's file by a link the site signs for the visitor.
 
 - Messages: JSON text frames, as the worklet's (`{ "t": "open", "id": 1, "kind": "flac" }`);
   a stream's bytes are binary frames — its id first (4 bytes, little-endian), then the
@@ -49,6 +51,31 @@ sections work the same; the engine decodes here, natively.
   the program's version — and `engine`, or `denied` and the connection closed), and
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
   `Out:` line). An `error` may carry `busy`: the program holding the device.
+- Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
+  the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
+  "from", "to" }` has this program fetch those bytes of the stream's file itself (one
+  request a stream at a time, at most 32 MB, a thread each; HTTPS through rustls with ring
+  and the roots of webpki-roots; a connection kept for the next ranges), answered with `{
+  "t": "got", "id", "status", "size", "n", "error", "cancelled" }`. Only that site's
+  addresses: HTTPS on its origin (plain HTTP to this machine only), redirects only to HTTPS
+  (Audius's storage); `jump` cancels a fetch under way. The player hands a closed
+  section's file a signed link (`/sig/<session>.<until>.<signature>/lib/…`, a quarter of an
+  hour, asked anew before; the site checks it at each request — the section still the
+  visitor's, the limits, its file log — and it dies with the visitor's session), any other
+  file of the site its own address; the page still fetches a track's first request (its
+  tags, its picture) and the small parts it reads.
+- The sound back for the player's analyzer and MilkDrop (the page has none of its own when
+  a device plays): `hello` answers `"vis": true`, `{ "t": "vis", "on": true }` asks for it
+  (the player — only while its analyzer or plugin shows). What the device got comes back in
+  binary frames, little-endian: `1` (the kind), `2` (channels), two zero bytes, the
+  stream's id (u32), its rate (u32), the frame's sample rate (u32), the stream frame its
+  first sample is at (u64), then 16-bit samples, left and right. At most 48 kHz: higher PCM
+  is converted to 44.1 or 48 kHz by the engine's converter, DSD as it is goes through the
+  engine's DSD filters first (`dsd::RawPcm`; DSD64 — 3% of a core of the development
+  server, DSD512 — 15%); in a thread of its own at the ordinary priority (the audio thread
+  only hands it copies, dropped when it lags). The page plays the frames silently into its
+  analysers at the moment they are heard: `time` says where the hearing is, the device's
+  buffer ahead of it.
 - The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
   its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
 - One controller at a time: a newer one takes over (the older is closed); one leaving
@@ -65,10 +92,18 @@ sections work the same; the engine decodes here, natively.
   `ws://quasar-<host>.local:7700` with no address typed in. No avahi needed, and avahi may
   run beside it: the name is not the machine's. Only queries from a link the machine is on
   are answered, at most 20 a second.
+- A common name too: `quasar-sink.local`, if no other device has it (three probes, as RFC
+  6762 §8 says; taken — `quasar-sink-2.local` and on to `-9`; two starting at once settle it
+  by their addresses; another device answering for it later — the next one). A browser
+  can't browse DNS-SD, but it resolves these: the extension's "Find in the network" tries
+  them. `{ "t": "who" }` instead of `hello` (no token) answers the device's own name and
+  version and closes: the extension keeps that name, the common one may pass to another
+  device after a restart.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
-  network gives what `play` does. `send` is a controller for checks: it plays a local file
+  network gives what `play` does; with `--realtime` at a device's pace, half a second
+  ahead (a check of what goes by the clock: the position, the analyzer's sound). `send` is a controller for checks: it plays a local file
   through a `serve` the way the page does (no more than 8 MB ahead, `want` for MP4, a
   pause with `--pause`).
 
@@ -80,24 +115,38 @@ pause too; a wrong token and a web page's `Origin` are refused.
 
 `sink/extension/` — the extension that lets a site's player play on these devices (Chrome,
 Edge 116+; for the owner for now: not in a store, loaded unpacked — `chrome://extensions`,
-developer mode, "Load unpacked", this folder). A page on HTTPS may not open `ws://` into
+developer mode, "Load unpacked", this folder, or the folder `quasar-sink-extension` of the zip
+in its release `extension-v<version>`; an update: unpack over it and press ↻). A page on HTTPS may not open `ws://` into
 the local network (mixed content); the extension's own frame may.
 
-- Its window (the toolbar button): the devices — a name (what the player shows: `‹ Pi ›`),
-  the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
+- Its icon — a white speaker sending sound on DOS blue, the waves in the player
+  analyzer's colors — is drawn by `icon.py` (pixel art on a 32 × 32 grid → `icons/`; CI
+  checks the PNGs are up to date: change the script, then run it).
+- Its window (the toolbar button): the devices — "Find in the network" (the common names
+  above; with no device yet at once: a device found fills in its own address), a name (what
+  the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
   /etc/quasar-sink/token` on the device) — with a check (`hello`: the version and the DSD
   mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
   browser's permission for it and registers the content script there (HTTPS sites, and
-  `http://localhost` for development).
+  `http://localhost` for development). The browser may drop such a registration when the
+  extension is reloaded or updated (the site still listed, its pages getting nothing), so
+  the extension registers it again at each start (`background.js`) and when its window
+  opens (`sites.js`, extension 0.3.1).
 - On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
   answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
   only, never an address or a token; `connect` — a hidden frame of the extension
-  (`bridge.html`, at a per-session address: `use_dynamic_url`) opens the WebSocket, says
-  the token and hands the page a `MessagePort`; `close`. The port carries the worklet's
-  protocol both ways (the page's `{ t: "data", id, buf }` as binary frames of at most a MB);
-  the frame adds `gone` when the connection ends. The frame serves only pages of the allowed
-  sites; at most 4 connections a page.
-- The player (textplayer 0.25.0 of the site) lists the devices under Options → Output; what
+  (`bridge.html`, at a per-session address: `use_dynamic_url`) hands the page a
+  `MessagePort` and its other end to the extension's service worker (`link.js`), which opens
+  the WebSocket and says the token (since 0.3.4: a `ws://` connection made in a frame of the
+  tab counts as the page's mixed content, and Chrome called the HTTPS page "not secure"; the
+  worker belongs to no tab); `close`. The port carries the worklet's protocol both ways (the
+  page's `{ t: "data", id, buf }` as binary frames of at most a MB); the worker tells the
+  device the page's site (`site` in `hello`: downloads only from there), adds `gone` when
+  the connection ends, passes the device's binary frames (the analyzer's sound, `vis`) as
+  `{ t: "vis", buf }`, keeps itself alive through a pause with a word the device ignores
+  (`keep`, every 20 s) and ends the connection when the page's port closes. Only pages of
+  the allowed sites are served; at most 4 connections a page.
+- The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`) lists the devices under Options → Output; what
   it does with them — its README, "Output and casting".
 - Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their
   names, the sites.
@@ -105,7 +154,15 @@ the local network (mixed content); the extension's own frame may.
 Checked (13.12.2026, headless Chromium with the extension, the player's test page and
 `serve --dump`): FLAC 24/96, DSD64 and MP3 one after another give the same bytes as `play
 --dump` (the change from FLAC to DSD gapless), a seek too; a PT3 between them played in the
-browser, the next file went back to the device.
+browser, the next file went back to the device. With `fetch` (13.12.2026, quasar-sink 0.4.0,
+textplayer 0.26.0): the same bytes, the page fetching only each file's first 512 KB (and
+the DSD tag's 10 bytes; after a seek only the file's head), the device the rest; the
+site's signed links checked against the site application (a link without a cookie — the
+file; another file or signature, the session ended — 403; logged as the user's, with the
+device's agent). With `vis` (13.12.2026, quasar-sink 0.4.0, textplayer 0.26.0, `serve --dump
+--realtime`): the analyzer on the page moves with FLAC 24/96 and DSD64 played by the device,
+settles on a pause and goes on after it and after a seek; the frames come about 0.45 s
+before they are heard and are started on time; the device's output stays bit for bit.
 
 ## Install (Linux service)
 
@@ -143,9 +200,18 @@ The service runs as `quasar` with real-time priority for its audio thread (`rc_u
 `LimitRTPRIO`), listens on all addresses, IPv6 and IPv4 (port 7700), answers mDNS as `quasar-<host>.local` and opens the device only while it
 plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 
-Releases: the tag `sink-v<version>` (the version in `sink/Cargo.toml`) — the workflow
-`sink-release` builds the static programs for arm64 and amd64, writes their sums into
-`install.sh` and publishes them as the latest release.
+Releases, all by GoReleaser (the workflow `release`, the tag says which):
+- `sink-v<version>` (the version in `sink/Cargo.toml`) — `sink/.goreleaser.yaml` builds the
+  static programs for arm64 and amd64, SHA256SUMS and `install.sh` with their sums
+  (`sink/deploy/install-sums.sh`) and publishes them as the latest release;
+- `extension-v<version>` (the version in `sink/extension/manifest.json`) —
+  `sink/extension/.goreleaser.yaml`: a zip of the extension and SHA256SUMS, never the latest
+  (`releases/latest` is quasar-sink's: its `install.sh` is fetched from there).
+
+GoReleaser without Pro takes only plain semver tags, so the workflow runs it with
+`--skip=validate` (and checks the clean tree itself). Locally, without publishing:
+`goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (the files in
+`dist/`).
 
 ## Checks
 
@@ -156,9 +222,11 @@ Multichannel sources are mixed to stereo for now (not bit for bit).
 
 ## Build
 
-For a Raspberry Pi (aarch64, static, no C toolchain needed):
+For a Raspberry Pi (aarch64, static; no aarch64 C library needed — only clang and
+`llvm-ar` for ring, the TLS of the downloads):
 
 ```
+CC_aarch64_unknown_linux_musl=clang AR_aarch64_unknown_linux_musl=llvm-ar \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C target-feature=+crt-static" \
 cargo build --release -p quasar-sink --target aarch64-unknown-linux-musl

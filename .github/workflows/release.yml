@@ -1,0 +1,57 @@
+# Releases, all by GoReleaser: the tag says what is released, its config builds and
+# publishes it —
+#   sink-v<version>       quasar-sink (sink/.goreleaser.yaml): the static Linux programs,
+#                         SHA256SUMS and install.sh with their sums, the latest release
+#   extension-v<version>  the browser extension (sink/extension/.goreleaser.yaml): a zip
+#                         of it and SHA256SUMS, never the latest
+# The version in the tag is the one in sink/Cargo.toml or the extension's manifest.json
+# (the configs' before hooks check it).
+name: release
+
+on:
+  push:
+    tags: ['sink-v*', 'extension-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the release and its files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the changelog: the commits since the program's previous tag
+      - name: which release
+        run: |
+          case "$GITHUB_REF_NAME" in
+            sink-v*) echo "CONFIG=sink/.goreleaser.yaml" >> "$GITHUB_ENV" ;;
+            extension-v*) echo "CONFIG=sink/extension/.goreleaser.yaml" >> "$GITHUB_ENV" ;;
+            *) echo "::error::no release for the tag $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+      # quasar-sink's static programs: Rust with the musl targets, clang and llvm-ar for
+      # ring's C part (GoReleaser adds the targets itself)
+      - name: Rust stable
+        if: startsWith(github.ref_name, 'sink-v')
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          command -v llvm-ar || sudo apt-get install -y -qq llvm
+      # GoReleaser (without Pro) takes only a plain semver tag, not a prefixed one (sink-v…):
+      # its validation is skipped (--skip=validate); what it checked besides — nothing
+      # changed in the working tree — is checked here
+      - name: the tree is the tag's
+        run: git diff --quiet HEAD && [ -z "$(git status --porcelain)" ]
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.6
+          args: release --clean --skip=validate -f ${{ env.CONFIG }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # the tag pushed (another program's tag on the same commit is not this release)
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}

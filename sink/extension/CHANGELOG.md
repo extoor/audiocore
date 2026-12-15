@@ -3,6 +3,56 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.3.4
+
+- The site's page stays "secure" with a device connected: the WebSocket to the device moves
+  from the hidden frame into the extension's service worker (`link.js`). A `ws://`
+  connection made in a frame of the tab counted as the page's own mixed content ("ran
+  mixed content"), and Chrome showed the HTTPS page as not secure. The frame now only hands
+  the page's `MessagePort` to the worker; the protocol is the same. The worker keeps itself
+  alive through a pause with a word the device ignores (`{"t":"keep"}` every 20 s; a browser
+  stops an idle worker after 30 s) and ends the connection when the page's port closes.
+  Checked in headless Chromium on the site: the page "secure" before and after, the sound
+  on the device bit for bit with `play --dump`, a 45 s pause survived, the analyzer's sound
+  from the device.
+
+## 0.3.3
+
+- The page's question for the device list no longer loops for ever: the content script heard
+  its own answer (a window message reaches every world of the page) as a new question and
+  answered again, thousands of times a second — from the player's first opening, and on
+  after it closed. The tab took a whole core (101.5% in headless Chromium, 102.5% in the
+  owner's Chrome); now none. Only a question (no `list`) is answered.
+
+## 0.3.2
+
+- Its own icon instead of the browser's grey letter: a white speaker sending sound on DOS
+  blue, the waves in the player analyzer's green, yellow and red — `icons/` (16, 32, 48,
+  128), drawn by `icon.py` from a 32 × 32 pixel grid.
+
+## 0.3.1
+
+- The allowed sites keep working after the extension is reloaded or updated: the browser
+  may drop the content scripts registered for them, while the window still lists the
+  sites (the player then showed no devices). A background worker (`background.js`)
+  registers them again at each start of the extension, and so does opening its window
+  (`sites.js`); a site whose permission was taken away gets none.
+
+## 0.3.0
+
+- The device is told the page's site (`site` in `hello`): quasar-sink 0.4.0 downloads a
+  stream itself by the link the player hands it (a signed one for a closed section's
+  file), only from that site.
+- The device's sound back for the player's analyzer (its binary frames) goes to the page as
+  `{ t: "vis", buf }`.
+
+## 0.2.0
+
+- "Find in the network": the devices that answer at the common names quasar-sink 0.3.0
+  claims (`quasar-sink.local`, `quasar-sink-2.local` … up to 4), each by its own name
+  (`who`): "Use" fills in its address (`ws://quasar-<host>.local:7700`), the token is still
+  typed in. With no device yet the window looks at once.
+
 ## 0.1.0
 
 - First version (Chrome, Edge 116+, Manifest V3): devices (a name, a `ws://` address, the

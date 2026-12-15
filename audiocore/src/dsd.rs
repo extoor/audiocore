@@ -605,6 +605,49 @@ impl Decimator {
     }
 }
 
+/// DSD as it is (what [`DsdPush::read_raw`] gives: byte pairs, left then right, the first
+/// bit in time the highest) to PCM at the stream's rate ([`Info::rate`]: 88.2 or 96 kHz) by
+/// the same filters as the PCM read — for a view of the sound beside a DAC that gets the
+/// bits themselves (quasar-sink's feed of the player's analyzer). Output frame `k` is the
+/// sound around byte pair `k × decimation / 8` (no delay).
+pub struct RawPcm {
+    dec: Decimator,
+    rate: u32,
+}
+
+impl RawPcm {
+    /// For DSD of `dsd_rate` bits a second a channel.
+    pub fn new(dsd_rate: u32) -> Self {
+        let info = Info {
+            dff: false,
+            dsd_rate,
+            channels: 2,
+            lsb_first: false,
+            samples: 0,
+            start: 0,
+            block: 0,
+            packed: 0,
+        };
+        Self {
+            dec: Decimator::new(&info),
+            rate: info.rate(),
+        }
+    }
+
+    /// The PCM rate.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Byte pairs in; the interleaved stereo frames they allow so far onto `out`.
+    pub fn push(&mut self, pairs: &[u8], out: &mut Vec<f32>) {
+        for &[l, r] in pairs.as_chunks::<2>().0 {
+            self.dec.push(l, r);
+        }
+        self.dec.run(out);
+    }
+}
+
 /// A byte with its bits in the other order.
 const fn reversed() -> [u8; 256] {
     let mut t = [0u8; 256];

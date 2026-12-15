@@ -22,7 +22,10 @@
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (e.source !== window || e.origin !== location.origin || !m || typeof m[KEY] !== "string") return;
-    if (m[KEY] === "devices") devices();
+    // a request only: the answer ("devices" with its list) comes to this listener too
+    // (window messages reach every world of the page), and answering it again looped
+    // for ever, thousands of times a second, from the first question on
+    if (m[KEY] === "devices" && !("list" in m)) devices();
     else if (m[KEY] === "connect" && Number.isInteger(m.n) && typeof m.device === "string" && !frames.has(m.n)) {
       if (frames.size >= 4) { tell({ n: m.n, error: "too many connections" }); return; }
       const f = document.createElement("iframe");

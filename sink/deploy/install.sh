@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --enable --device hw:CARD=DAC,DEV=0
 #
-# Options: --enable (start at boot, and now), --device <ALSA device>, --dsd native|dop|auto,
+# Options: --enable (start at boot, and now), --device <ALSA device> (auto: a USB DAC, else hw:0,0), --dsd native|dop|auto,
 # --port <port>, --name <mDNS name> (<name>.local; auto: quasar-<host>; off), --version <x.y.z> (another release), --uninstall, --dry-run (the plan only).
 #
 # What it does, as root: the program to /usr/local/bin/quasar-sink (the one there kept as
@@ -51,7 +51,7 @@ main() {
             --name) name="${2:?--name: нужно значение}"; shift ;;
             --version) VERSION="${2:?--version: нужно значение}"; SHA_ARM64=""; SHA_AMD64=""; shift ;;
             -h|--help)
-                say "install.sh [--enable] [--device <ALSA>] [--dsd native|dop|auto] [--port <порт>] [--name <имя>]"
+                say "install.sh [--enable] [--device auto|<ALSA>] [--dsd native|dop|auto] [--port <порт>] [--name <имя>]"
                 say "           [--version <x.y.z>] [--uninstall] [--dry-run]"
                 return 0 ;;
             *) fail "лишний аргумент: $1" ;;
@@ -60,7 +60,7 @@ main() {
     done
     case "$dsd" in ""|native|dop|auto) ;; *) fail "--dsd: native, dop или auto" ;; esac
     case "$port" in ""|*[!0-9]*) [ -z "$port" ] || fail "--port: число" ;; esac
-    case "$device" in *[!A-Za-z0-9:,=_.-]*) fail "--device: hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n>" ;; esac
+    case "$device" in *[!A-Za-z0-9:,=_.-]*) fail "--device: auto, hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n>" ;; esac
     case "$name" in *[!a-z0-9-]*) fail "--name: a–z, 0–9 и «-», или auto, off" ;; esac
     case "$VERSION" in *[!0-9.]*|"") fail "--version: x.y.z" ;; esac
 
@@ -150,7 +150,7 @@ main() {
 
     # the settings: written once, then the owner's (only what was asked for is changed)
     if [ ! -e "$conf" ]; then
-        write_conf "$conf" "${device:-hw:0,0}" "${dsd:-auto}" "${port:-7700}" "${name:-auto}" "$init"
+        write_conf "$conf" "${device:-auto}" "${dsd:-auto}" "${port:-7700}" "${name:-auto}" "$init"
     else
         if [ -n "$device" ]; then set_var "$conf" QS_DEVICE "$device"; fi
         if [ -n "$dsd" ]; then set_var "$conf" QS_DSD "$dsd"; fi
@@ -203,7 +203,7 @@ sha256() {
 write_conf() {
     {
         echo "# quasar-sink: the service's settings (kept by install.sh on upgrades)"
-        echo "# the ALSA device (quasar-sink caps <device> tells what it takes)"
+        echo "# the ALSA device: auto — a USB DAC, else hw:0,0 (looked up at each opening); quasar-sink devices lists them"
         echo "QS_DEVICE=\"$2\""
         echo "# DSD: native, dop, or auto (native when the device takes it, else DoP)"
         echo "QS_DSD=\"$3\""
@@ -233,7 +233,7 @@ write_openrc() {
 # quasar-sink: the site's player to the DAC, bit for bit (written by install.sh)
 
 description="quasar-sink: the site's player to the DAC, bit for bit"
-: "${QS_DEVICE:=hw:0,0}"
+: "${QS_DEVICE:=auto}"
 : "${QS_DSD:=auto}"
 : "${QS_PORT:=7700}"
 : "${QS_MDNS:=auto}"
@@ -270,7 +270,7 @@ Description=quasar-sink: the site's player to the DAC, bit for bit
 After=network.target sound.target
 
 [Service]
-Environment=QS_DEVICE=hw:0,0 QS_DSD=auto QS_PORT=7700 QS_MDNS=auto NO_COLOR=1
+Environment=QS_DEVICE=auto QS_DSD=auto QS_PORT=7700 QS_MDNS=auto NO_COLOR=1
 EnvironmentFile=-/etc/default/quasar-sink
 ExecStart=/usr/local/bin/quasar-sink serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token
 User=quasar

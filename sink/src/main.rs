@@ -91,7 +91,7 @@ pub(crate) mod defaults {
 }
 
 fn usage() -> String {
-    let (dev, listen, token) = (hw::DEFAULT, defaults::listen(), defaults::token_file());
+    let (dev, listen, token) = (device::AUTO, defaults::listen(), defaults::token_file());
     let mdns = if defaults::MDNS { "auto" } else { "off" };
     format!(
         "\
@@ -99,9 +99,9 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
 
   quasar-sink devices
       устройства вывода: что писать в --device (USB — с пометкой)
-  quasar-sink caps [устройство]
+  quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
-  quasar-sink play <файл> [--device <устройство>] [--dsd native|dop|auto]
+  quasar-sink play <файл> [--device {dev}] [--dsd native|dop|auto]
                    [--dump <файл>] [--format <формат>]
       играет файл: PCM — на его частоте и разрядности, DSD — как есть;
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
@@ -120,11 +120,14 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
   quasar-sink --version
 
-  Устройство: {devices}
+  Устройство: {dev} — USB-ЦАП (первый, если их несколько), а без него — {sys}; ищется
+  заново при каждом открытии: ЦАП можно включить или подключить потом.
+  Или {devices}
 ",
         version = env!("CARGO_PKG_VERSION"),
         out = hw::NAME,
         devices = DEVICE_HELP,
+        sys = SYSTEM_OUTPUT,
     )
 }
 
@@ -133,6 +136,10 @@ const DEVICE_HELP: &str = "hw:<карта>,<устройство> или hw:CARD
 #[cfg(not(target_os = "linux"))]
 const DEVICE_HELP: &str =
     "default (системное), id из devices или часть названия (монопольно; DSD — DoP)";
+#[cfg(target_os = "linux")]
+const SYSTEM_OUTPUT: &str = "hw:0,0";
+#[cfg(not(target_os = "linux"))]
+const SYSTEM_OUTPUT: &str = "выход системы по умолчанию";
 
 fn main() {
     if let Err(e) = run() {
@@ -148,7 +155,7 @@ fn run() -> Result<()> {
             devices();
             Ok(())
         }
-        Some("caps") => caps(args.get(1).map_or(hw::DEFAULT, String::as_str)),
+        Some("caps") => caps(&args[1..]),
         Some("play") => play(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
@@ -219,8 +226,15 @@ fn quote(s: &str) -> String {
     }
 }
 
-fn caps(spec: &str) -> Result<()> {
-    let path = hw::device_path(spec)?;
+/// `caps [--device] [<device>]` (the flag as `devices` prints it, or the bare name).
+fn caps(args: &[String]) -> Result<()> {
+    let spec = match args {
+        [] => device::AUTO,
+        [d] if d != "--device" => d.as_str(),
+        [f, d] if f == "--device" => d.as_str(),
+        _ => bail!("caps [--device] <устройство>"),
+    };
+    let path = device::path(spec)?;
     let c = hw::caps(&path)?;
     println!("{spec} ({path})");
     println!(
@@ -255,7 +269,7 @@ impl Sink {
 
 fn play(args: &[String]) -> Result<()> {
     let mut file = None;
-    let mut device = hw::DEFAULT.to_string();
+    let mut device = device::AUTO.to_string();
     let mut mode = DsdMode::Auto;
     let mut dump = None;
     let mut format = None;
@@ -299,13 +313,13 @@ fn play(args: &[String]) -> Result<()> {
     let out = match (&dump, format) {
         (_, Some(f)) => device::forced(kind, f),
         (Some(_), None) => device::assume(kind, mode),
-        (None, None) => device::choose(&hw::device_path(&device)?, kind, mode)?,
+        (None, None) => device::choose(&device::path(&device)?, kind, mode)?,
     };
     let mut sink = match &dump {
         Some(d) => Sink::Dump(std::io::BufWriter::new(
             std::fs::File::create(d).with_context(|| format!("{d}: не создаётся"))?,
         )),
-        None => Sink::Device(device::open(&hw::device_path(&device)?, out)?, 0),
+        None => Sink::Device(device::open(&device::path(&device)?, out)?, 0),
     };
     let what = match kind {
         Kind::Pcm { rate, bits } => format!(
@@ -400,7 +414,7 @@ fn serve(args: &[String]) -> Result<()> {
 fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     let mut o = serve::Options {
         listen: defaults::listen(),
-        device: hw::DEFAULT.into(),
+        device: device::AUTO.into(),
         mode: DsdMode::Auto,
         token: String::new(),
         dump: None,

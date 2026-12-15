@@ -19,22 +19,25 @@ PCM идёт на собственной частоте и разрядност�
 и говорит, что принимает устройство (`caps`).
 
 ```
-quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
+quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
                   [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
 quasar-sink token --new [<файл>]
 quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
 quasar-sink service start [ключи serve] | stop | restart | status        (macOS)
 quasar-sink devices
-quasar-sink caps [hw:CARD=DAC,DEV=0]
-quasar-sink play <файл> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
+quasar-sink caps [[--device] hw:CARD=DAC,DEV=0]
+quasar-sink play <файл> [--device auto] [--dsd native|dop|auto]
                         [--dump <файл>] [--format <формат>]
 ```
 
+- `--device auto` (по умолчанию): USB-выход — первый, если их несколько, — иначе выход
+  системы по умолчанию (Linux: `hw:0,0`); ищется заново при каждом открытии, так что ЦАП,
+  включённый или подключённый позже, берётся без перезапуска. Несколько USB-ЦАПов или ЦАП на I2S — назовите его.
 - `devices` показывает выходы и что написать в `--device` для каждого (USB — с пометкой).
   Linux: `hw:CARD=<id>,DEV=<n>`; macOS: UID устройства, `default` или часть названия;
   Windows: id выхода, `default`, часть названия или `asio:<драйвер>` для драйвера ASIO.
-- `caps` открывает устройство на миг (ничего не играет): его форматы, каналы и какие из
+- `caps` (устройство само или после `--device`, как печатает `devices`) открывает устройство на миг (ничего не играет): его форматы, каналы и какие из
   распространённых частот оно принимает для каждого формата. Занятое устройство —
   сообщение, не отбирается.
 - `play`: FLAC, WAV, MP3, Ogg Vorbis и Opus, AAC (ADTS, MP4), DSF, DSDIFF и DST. PCM —
@@ -186,11 +189,12 @@ HTTPS нельзя открывать `ws://` в локальную сеть (с
 
 ```
 brew install extoor/tap/quasar-sink
-quasar-sink devices                          # ЦАП и его --device
-quasar-sink service start --device <ЦАП>     # служба: при входе, с перезапуском; токен создаётся
+quasar-sink devices                          # выходы, USB — с пометкой
+quasar-sink service start                    # служба: при входе, с перезапуском; токен создаётся
 ```
 
-`service start` ставит `serve` (с данными ключами) агентом launchd пользователя
+USB-ЦАП находится сам (`--device auto`), и когда его подключили после запуска; другой
+выход — `service start --device <устройство>`. `service start` ставит `serve` (с данными ключами) агентом launchd пользователя
 (`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, журнал
 `~/Library/Logs/quasar-sink.log`); `service stop` убирает его, `status` — состояние,
 `restart` перезапускает (cask делает это после обновления). Перед `brew uninstall` —
@@ -206,8 +210,8 @@ quasar-sink service start --device <ЦАП>     # служба: при вход�
 3. `quasar-sink token --new` — токен спаривания, в папке пользователя
    (`~/Library/Application Support/quasar-sink/token`,
    `%LOCALAPPDATA%\quasar-sink\token`).
-4. `quasar-sink serve --device <устройство>` — пусть работает (в терминале; на macOS —
-   `quasar-sink service start --device <устройство>`).
+4. `quasar-sink serve` — пусть работает (в терминале; на macOS — `quasar-sink service
+   start`); USB-ЦАП находится сам, другой выход — `--device <устройство>`.
 5. В расширении: устройство, например, `Mac: <ЦАП>`, адрес `ws://127.0.0.1:7700`, токен из
    шага 3.
 
@@ -248,7 +252,8 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 
 - `--enable` — запуск при загрузке системы и сейчас; без него служба установлена, но не
   запущена;
-- `--device <устройство ALSA>`, `--dsd native|dop|auto`, `--port <порт>` (7700),
+- `--device <устройство ALSA>` (по умолчанию `auto`: USB-ЦАП, иначе `hw:0,0`; ЦАП на I2S —
+  назовите его), `--dsd native|dop|auto`, `--port <порт>` (7700),
   `--name <имя mDNS>` (`auto`: `quasar-<хост>`; `off`);
 - `--version <x.y.z>` — другой выпуск; `--uninstall` — убрать всё установленное;
   `--dry-run` — только напечатать план.

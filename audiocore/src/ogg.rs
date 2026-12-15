@@ -769,7 +769,7 @@ impl OggPush {
             n += k;
         }
         // let go of the bytes read, now and then
-        if self.pos > 1 << 20 {
+        if self.pos > (1 << 20).max(self.buf.len() / 2) {
             self.buf.drain(..self.pos);
             self.base += self.pos;
             self.pos = 0;

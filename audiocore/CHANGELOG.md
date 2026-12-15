@@ -6,6 +6,12 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.18.1
+
+- The pushed streams (FLAC, WAV, DSD, Ogg, AAC) let go of the bytes they decoded once they
+  are past half the buffer, not every megabyte: with much held ahead (quasar-sink: up to
+  128 MB of DSD512) each megabyte moved all the rest — 2.6 s of a core in 45 s of DSD512.
+
 ## 0.18.0
 
 - `dsd::RawPcm::at` (instead of `halved`): DSD to PCM at the stream's rate times 2, 4, 8 or

@@ -476,7 +476,7 @@ impl FlacPush {
                     }
                     self.block = block.into_buffer();
                     // let go of what is decoded, now and then
-                    if self.pos > 1 << 20 {
+                    if self.pos > (1 << 20).max(self.buf.len() / 2) {
                         self.buf.drain(..self.pos);
                         self.pos = 0;
                     }

@@ -405,10 +405,11 @@ pub fn realtime(_prio: i32) -> bool {
     true
 }
 
-/// What the IOProc reads.
+/// What the IOProc reads; `calls` — how often it was called (the device really runs).
 struct Shared {
     ring: Ring,
     format: Format,
+    calls: std::sync::atomic::AtomicU64,
 }
 
 /// One channel's sample of `format` (little-endian, left-aligned) → float, exactly.
@@ -442,6 +443,7 @@ unsafe extern "C" fn io_proc(
     // SAFETY: `data` is the Shared the Pcm keeps alive until the IOProc is destroyed;
     // `output` is CoreAudio's list of `count` buffers of float32
     let (sh, list) = unsafe { (&*data.cast::<Shared>(), &mut *output) };
+    sh.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let count = list.count as usize;
     if count == 0 {
         return 0;
@@ -533,6 +535,30 @@ fn hog(dev: ObjId) -> Result<()> {
     }
 }
 
+/// The stream's physical format back to `before` (what the mixer had), waited for: the
+/// device changes it on its own time, and a change still landing when the device is opened
+/// again (hog released, then taken at once) left the next AudioDeviceStart blocking for
+/// seconds and failing with 35, then running without calling the IOProc (a USB DAC on
+/// macOS, 15.12.2026). Before hog is released: the change lands while it is still ours.
+fn restore(dev: ObjId, stream: ObjId, before: &Asbd) {
+    if before.format_id == 0 {
+        return;
+    }
+    if set(stream, addr(PHYSICAL_FORMAT, GLOBAL), before).is_err() {
+        return;
+    }
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(2) {
+        let now: Asbd = get(stream, addr(PHYSICAL_FORMAT, GLOBAL)).unwrap_or_default();
+        let nominal: f64 = get(dev, addr(NOMINAL_RATE, GLOBAL)).unwrap_or(0.0);
+        if now.rate == before.rate && now.bits == before.bits && nominal == before.rate {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    qlog::warn!("CoreAudio: прежний формат не вернулся за 2 с");
+}
+
 fn unhog(dev: ObjId) {
     // SAFETY: no arguments
     let me = unsafe { libc::getpid() };
@@ -598,6 +624,7 @@ impl Pcm {
             let shared = Arc::new(Shared {
                 ring: Ring::new(buffer as usize, format.bytes() * 2),
                 format,
+                calls: std::sync::atomic::AtomicU64::new(0),
             });
             let api = api()?;
             let mut proc_id = std::ptr::null_mut();
@@ -614,8 +641,25 @@ impl Pcm {
                 "IOProc",
             )?;
             // SAFETY: the IOProc just made
-            if let Err(e) = check(unsafe { (api.start)(dev, proc_id) }, "старт") {
-                // SAFETY: as above, not started
+            let mut started = check(unsafe { (api.start)(dev, proc_id) }, "старт");
+            // started is not running: the IOProc must be called (a device still changing
+            // its format said 0 and never called it)
+            if started.is_ok() {
+                let since = Instant::now();
+                while shared.calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                    if since.elapsed() > Duration::from_secs(2) {
+                        started = Err(anyhow!(
+                            "CoreAudio: {name} не запустился (нет вызовов за 2 с)"
+                        ));
+                        // SAFETY: the IOProc started above
+                        unsafe { (api.stop)(dev, proc_id) };
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if let Err(e) = started {
+                // SAFETY: as above, stopped (or never started)
                 unsafe { (api.destroy_proc)(dev, proc_id) };
                 return Err(e);
             }
@@ -636,9 +680,7 @@ impl Pcm {
             })
         })();
         if opened.is_err() {
-            if before.format_id != 0 {
-                let _ = set(stream, addr(PHYSICAL_FORMAT, GLOBAL), &before);
-            }
+            restore(dev, stream, &before);
             unhog(dev);
         }
         opened
@@ -685,9 +727,7 @@ impl Drop for Pcm {
                 (api.destroy_proc)(self.dev, self.proc_id);
             }
         }
-        if self.before.format_id != 0 {
-            let _ = set(self.stream, addr(PHYSICAL_FORMAT, GLOBAL), &self.before);
-        }
+        restore(self.dev, self.stream, &self.before);
         unhog(self.dev);
     }
 }

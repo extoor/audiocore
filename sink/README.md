@@ -20,14 +20,14 @@ to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), lists the device
 
 ```
 quasar-sink serve [--listen [::]:7700] [--device auto]
-                  [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
+                  [--dsd native|dop|pcm|auto] [--token-file /etc/quasar-sink/token]
                   [--mdns <name>|auto|off] [--dump <file> [--realtime]]
 quasar-sink token --new [<file>]
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
 quasar-sink caps [[--device] hw:CARD=DAC,DEV=0]
-quasar-sink play <file> [--device auto] [--dsd native|dop|auto]
+quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
                         [--dump <file>] [--format <format>]
 ```
 
@@ -45,7 +45,13 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|auto]
   file's rate (never narrower than the source); a rate it does not take is an error, not
   a resampling. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`
   at the DSD rate / 8 / bytes), then DoP (DSD rate / 16 in `S32_LE`, `S24_LE`,
-  `S24_3LE`); `--dsd` picks one.
+  `S24_3LE`), then PCM: the engine's own filters (the player's in the browser: 120 dB, flat
+  to 40 kHz) to 88.2 kHz (96 for the 48 kHz family; 44.1 or 48 if the device takes no
+  more), 24 bits in `S32_LE`, `S24_LE` or `S24_3LE` — not bit for bit, but DSD always
+  plays. `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
+  for a rate the device does not take so; `auto` (the default) — native, else DoP, else
+  PCM. A DAC that takes the PCM rate DoP needs but does not decode DoP plays it as loud
+  noise: nothing tells, so choose DoP only for a DAC known to take it.
 - `--version` prints the version.
 - `--dump` writes what would go to the device into a file (the device is not opened):
   the check that the output is bit for bit.
@@ -68,9 +74,11 @@ computer, and a closed section's file by a link the site signs for the visitor.
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
   `Out:` line). An `error` may carry `busy`: the program holding the device.
 - Outputs (quasar-sink 0.6.0; `hello` says `outputs: true`): `{ "t": "outputs" }` answers
-  `{ "t": "outputs", "list": [{ "id", "name", "usb", "default" }], "auto", "chosen" }` — the
-  device's outputs (`id`: what `--device` takes), the one `auto` would take now, the one
-  picked; `{ "t": "outputs", "token" }` instead of `hello` answers the same and closes,
+  `{ "t": "outputs", "list": [{ "id", "name", "usb", "default", "dsd" }], "auto", "chosen" }`
+  — the device's outputs (`id`: what `--device` takes; `dsd`, 0.7.0: the DSD modes it can
+  do — `native` if it takes a DSD format, `dop` if 24 bits at 176.4 kHz, `pcm` always;
+  asked of a free output, remembered while it plays, absent if never asked), the one `auto`
+  would take now, the one picked; `{ "t": "outputs", "token" }` instead of `hello` answers the same and closes,
   without taking the device over (the extension asks so for the player's Output page while
   another page may be playing). `{ "t": "output", "id" }` plays on that output from now on
   (`null`: on `--device`), answered `{ "t": "output", "id", "ok" }`; only an `id` of the list
@@ -78,6 +86,10 @@ computer, and a closed section's file by a link the site signs for the visitor.
   plays goes on there: the old device let go as a pause lets it. A new controller starts on
   `--device` again (the player says its output first thing). The device is looked up when it
   is opened, not at each write (listing the outputs costs: 50 times a second it was).
+- DSD (0.7.0): `{ "t": "dsd", "mode" }` — `native`, `dop`, `pcm`, `auto` from now on (`null`:
+  as `--dsd`), answered `{ "t": "dsd", "mode", "ok" }`; a DSD track playing goes on that way
+  (the device let go and opened again). A new controller starts on `--dsd` again. DSD made
+  PCM says its rate in `out` (`dsd`: bits a second a channel).
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
   the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
   "from", "to" }` has this program fetch those bytes of the stream's file itself (one
@@ -268,7 +280,7 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 
 - `--enable` — start at boot, and now; without it the service is installed but not started;
 - `--device <ALSA device>` (`auto` by default: a USB DAC, else `hw:0,0`; a DAC on I2S — name
-  it), `--dsd native|dop|auto`, `--port <port>` (7700),
+  it), `--dsd native|dop|pcm|auto`, `--port <port>` (7700),
   `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`);
 - `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
   `--dry-run` — print the plan only.

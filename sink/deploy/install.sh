@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --enable --device hw:CARD=DAC,DEV=0
 #
-# Options: --enable (start at boot, and now), --device <ALSA device> (auto: a USB DAC, else hw:0,0), --dsd native|dop|auto,
+# Options: --enable (start at boot, and now), --device <ALSA device> (auto: a USB DAC, else hw:0,0), --dsd native|dop|pcm|auto,
 # --port <port>, --name <mDNS name> (<name>.local; auto: quasar-<host>; off), --version <x.y.z> (another release), --uninstall, --dry-run (the plan only).
 #
 # What it does, as root: the program to /usr/local/bin/quasar-sink (the one there kept as
@@ -51,14 +51,14 @@ main() {
             --name) name="${2:?--name: нужно значение}"; shift ;;
             --version) VERSION="${2:?--version: нужно значение}"; SHA_ARM64=""; SHA_AMD64=""; shift ;;
             -h|--help)
-                say "install.sh [--enable] [--device auto|<ALSA>] [--dsd native|dop|auto] [--port <порт>] [--name <имя>]"
+                say "install.sh [--enable] [--device auto|<ALSA>] [--dsd native|dop|pcm|auto] [--port <порт>] [--name <имя>]"
                 say "           [--version <x.y.z>] [--uninstall] [--dry-run]"
                 return 0 ;;
             *) fail "лишний аргумент: $1" ;;
         esac
         shift
     done
-    case "$dsd" in ""|native|dop|auto) ;; *) fail "--dsd: native, dop или auto" ;; esac
+    case "$dsd" in ""|native|dop|pcm|auto) ;; *) fail "--dsd: native, dop, pcm или auto" ;; esac
     case "$port" in ""|*[!0-9]*) [ -z "$port" ] || fail "--port: число" ;; esac
     case "$device" in *[!A-Za-z0-9:,=_.-]*) fail "--device: auto, hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n>" ;; esac
     case "$name" in *[!a-z0-9-]*) fail "--name: a–z, 0–9 и «-», или auto, off" ;; esac
@@ -205,7 +205,7 @@ write_conf() {
         echo "# quasar-sink: the service's settings (kept by install.sh on upgrades)"
         echo "# the ALSA device: auto — a USB DAC, else hw:0,0 (looked up at each opening); quasar-sink devices lists them"
         echo "QS_DEVICE=\"$2\""
-        echo "# DSD: native, dop, or auto (native when the device takes it, else DoP)"
+        echo "# DSD: native, dop, pcm, or auto (native when the device takes it, else DoP, else PCM)"
         echo "QS_DSD=\"$3\""
         echo "# the port the player connects to (WebSocket)"
         echo "QS_PORT=\"$4\""

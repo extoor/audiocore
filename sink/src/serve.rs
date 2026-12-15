@@ -172,6 +172,12 @@ enum Cmd {
         #[serde(default)]
         token: Option<String>,
     },
+    /// DSD this way from now on (`native`, `dop`, `pcm`, `auto`), or as started (`--dsd`):
+    /// `null`.
+    Dsd {
+        #[serde(default)]
+        mode: Option<String>,
+    },
     /// Play on this output (one of `outputs`' ids), or as started (`--device`): `null`.
     Output {
         #[serde(default)]
@@ -716,7 +722,9 @@ struct Player {
     spec: String,
     chosen: Option<String>,
     path: String,
+    /// DSD as started (`--dsd`), and as the controller said instead.
     mode: DsdMode,
+    said: Option<DsdMode>,
     dump: Option<String>,
     /// The file at a device's pace (`Options::realtime`).
     realtime: bool,
@@ -762,6 +770,7 @@ impl Player {
             chosen: None,
             path: String::new(),
             mode,
+            said: None,
             dump,
             realtime: false,
             ctl: None,
@@ -851,10 +860,11 @@ impl Player {
                 self.site = site;
                 // a new controller says its own output, if any
                 self.chosen = None;
+                self.said = None;
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "dsd": format!("{:?}", self.mode).to_lowercase(),
+                    "dsd": self.mode.name(),
                     // the stream's bytes by a link, from its site (`fetch`)
                     "fetch": self.site.is_some(),
                     // the sound back for the analyzer (`vis`)
@@ -1067,6 +1077,7 @@ impl Player {
                 self.send(&v);
             }
             Cmd::Output { id } => self.output(id),
+            Cmd::Dsd { mode } => self.dsd(mode),
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
@@ -1273,10 +1284,7 @@ impl Player {
         self.bytes.clear();
         match kind {
             Kind::Pcm { bits, .. } => out::pcm(&self.pcm[..n], bits, out.format, &mut self.bytes),
-            Kind::Dsd { .. } => {
-                self.conv
-                    .convert(&self.dsd[..n], out.format, out.dop, &mut self.bytes)
-            }
+            Kind::Dsd { .. } => self.conv.put(&self.dsd[..n], out, &mut self.bytes),
         }
         let Some(d) = &mut self.dev else { return };
         let refeed = std::mem::take(&mut self.refeed);
@@ -1343,13 +1351,13 @@ impl Player {
             Some(&o) => o,
             None => {
                 let o = if self.dump.is_some() {
-                    device::assume(kind, self.mode)
+                    device::assume(kind, self.said.unwrap_or(self.mode))
                 } else {
                     // asking the device needs it free
                     if let Some(d) = self.dev.take() {
                         d.close(true);
                     }
-                    device::choose(&self.path, kind, self.mode)?
+                    device::choose(&self.path, kind, self.said.unwrap_or(self.mode))?
                 };
                 self.memo.insert(kind, o);
                 o
@@ -1402,6 +1410,8 @@ impl Player {
             "format": out.format.name(),
             "rate": out.rate,
             "dop": out.dop,
+            // DSD made PCM: its rate
+            "dsd": out.dsd,
         }));
         self.dev = Some(Dev {
             target,
@@ -1470,6 +1480,27 @@ impl Player {
         self.send(&json!({ "t": "output", "id": self.chosen, "ok": ok }));
     }
 
+    /// DSD another way: what plays goes on that way (the device let go, as a pause does).
+    fn dsd(&mut self, mode: Option<String>) {
+        let said = mode.as_deref().map(DsdMode::parse);
+        let ok = said.as_ref().is_none_or(Result::is_ok);
+        let said = said.and_then(Result::ok);
+        if ok && said != self.said {
+            self.said = said;
+            self.memo.clear();
+            if self.dev.is_some()
+                && self
+                    .cur
+                    .is_some_and(|c| self.tracks.get(&c).is_some_and(|t| t.stream.is_dsd()))
+            {
+                self.pause();
+            }
+            qlog::info!("DSD: {}", self.said.unwrap_or(self.mode).name());
+        }
+        let mode = self.said.map(DsdMode::name);
+        self.send(&json!({ "t": "dsd", "mode": mode, "ok": ok }));
+    }
+
     fn let_go(&mut self) {
         if self.cur.is_none()
             && let Some(d) = self.dev.take()
@@ -1480,10 +1511,29 @@ impl Player {
     }
 }
 
-/// `{ t: "outputs", list: [{ id, name, usb, default }], auto, chosen }`: the outputs (`id`
-/// — what `output` takes), the one `auto` would take now, and the one picked.
+/// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen }`: the outputs
+/// (`id` — what `output` takes; `dsd` — the DSD modes it can do, `device::modes`, absent if
+/// never asked: busy), the one `auto` would take now, and the one picked.
 fn outputs(chosen: Option<&str>) -> Value {
     let list = hw::list();
+    // asked of a free output, remembered for when it is busy (playing)
+    static KNOWN: std::sync::Mutex<Vec<(String, Vec<&'static str>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut modes = |spec: &str| {
+        let asked = hw::device_path(spec).and_then(|p| device::modes(&p));
+        match asked {
+            Ok(m) => {
+                let m: Vec<&str> = m.into_iter().map(DsdMode::name).collect();
+                known.retain(|k| k.0 != spec);
+                known.push((spec.to_string(), m.clone()));
+                Some(m)
+            }
+            Err(_) => known.iter().find(|k| k.0 == spec).map(|k| k.1.clone()),
+        }
+    };
     let auto = list
         .iter()
         .find(|l| l.usb)
@@ -1493,7 +1543,13 @@ fn outputs(chosen: Option<&str>) -> Value {
         "t": "outputs",
         "list": list
             .iter()
-            .map(|l| json!({ "id": l.spec, "name": l.name, "usb": l.usb, "default": l.default }))
+            .map(|l| json!({
+                "id": l.spec,
+                "name": l.name,
+                "usb": l.usb,
+                "default": l.default,
+                "dsd": modes(&l.spec),
+            }))
             .collect::<Vec<_>>(),
         "auto": auto,
         "chosen": chosen,

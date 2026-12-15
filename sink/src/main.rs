@@ -101,12 +101,12 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       устройства вывода: что писать в --device (USB — с пометкой)
   quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
-  quasar-sink play <файл> [--device {dev}] [--dsd native|dop|auto]
+  quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto]
                    [--dump <файл>] [--format <формат>]
-      играет файл: PCM — на его частоте и разрядности, DSD — как есть;
+      играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM);
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
-  quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|auto]
+  quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
                     [--token-file <файл>] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
@@ -344,7 +344,7 @@ fn play(args: &[String]) -> Result<()> {
         Sink::Dump(_) => format!("{}: {}", dump.as_deref().unwrap_or(""), out.describe()),
     };
     qlog::info!("{what} → {to}");
-    let (fmt, dop) = (out.format, out.dop);
+    let fmt = out.format;
 
     let start = std::time::Instant::now();
     let mut bytes = Vec::with_capacity(1 << 18);
@@ -371,7 +371,7 @@ fn play(args: &[String]) -> Result<()> {
                     break;
                 }
                 bytes.clear();
-                conv.convert(&dsd_buf[..n], fmt, dop, &mut bytes);
+                conv.put(&dsd_buf[..n], out, &mut bytes);
                 sink.write(&bytes)?;
                 frames_in += n as u64 / 2;
                 n = src.read_dsd(&mut dsd_buf)?;

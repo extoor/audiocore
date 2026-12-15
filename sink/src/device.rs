@@ -1,5 +1,6 @@
 //! What a device is opened with for a stream: PCM at the source's own rate and never
-//! narrower than its samples, DSD native or as DoP — never resampled.
+//! narrower than its samples — never resampled; DSD native, as DoP, or (the device takes
+//! neither at the stream's rate, or the listener said so) made PCM by the engine's filters.
 
 use crate::format::Format;
 use crate::hw;
@@ -26,11 +27,15 @@ pub fn path(spec: &str) -> Result<String> {
 pub const BUFFER_US: u32 = 500_000;
 pub const PERIOD_US: u32 = 10_000;
 
+/// How DSD goes out. Native and DoP fall back to PCM for a rate the device does not take
+/// that way: DSD always plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DsdMode {
     Native,
     Dop,
-    /// Native when the device takes it, else DoP.
+    /// PCM (88.2 or 96 kHz, 44.1 or 48 if the device takes no more): not bit for bit.
+    Pcm,
+    /// Native when the device takes it, else DoP, else PCM.
     Auto,
 }
 
@@ -39,9 +44,19 @@ impl DsdMode {
         Ok(match s {
             "native" => Self::Native,
             "dop" => Self::Dop,
+            "pcm" | "off" => Self::Pcm,
             "auto" => Self::Auto,
-            m => bail!("--dsd: native, dop или auto, не «{m}»"),
+            m => bail!("--dsd: native, dop, pcm или auto, не «{m}»"),
         })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Dop => "dop",
+            Self::Pcm => "pcm",
+            Self::Auto => "auto",
+        }
     }
 }
 
@@ -53,17 +68,21 @@ pub struct Out {
     pub rate: u32,
     /// DSD in PCM frames (DoP).
     pub dop: bool,
+    /// DSD made PCM: its rate (bits a second a channel); 0 — not.
+    pub dsd: u32,
 }
 
 impl Out {
     /// For the log and the player's "Out:" line.
     pub fn describe(&self) -> String {
-        format!(
-            "{} {} Гц{}",
-            self.format.name(),
-            self.rate,
-            if self.dop { " DoP" } else { "" }
-        )
+        let how = if self.dop {
+            " DoP".to_string()
+        } else if self.dsd > 0 {
+            format!(" из DSD{}", self.dsd / 44_100)
+        } else {
+            String::new()
+        };
+        format!("{} {} Гц{how}", self.format.name(), self.rate)
     }
 }
 
@@ -114,33 +133,76 @@ pub fn choose(path: &str, kind: Kind, mode: DsdMode) -> Result<Out> {
                 format,
                 rate,
                 dop: false,
+                dsd: 0,
             })
         }
         Kind::Dsd { rate, .. } => {
-            if mode != DsdMode::Dop
+            if matches!(mode, DsdMode::Native | DsdMode::Auto)
                 && let Some((format, r)) = pick(path, &NATIVE, |f| dsd_device_rate(rate, f, false))?
             {
                 return Ok(Out {
                     format,
                     rate: r,
                     dop: false,
+                    dsd: 0,
                 });
             }
-            if mode != DsdMode::Native
+            if matches!(mode, DsdMode::Dop | DsdMode::Auto)
                 && let Some((format, r)) = pick(path, &DOP, |f| dsd_device_rate(rate, f, true))?
             {
                 return Ok(Out {
                     format,
                     rate: r,
                     dop: true,
+                    dsd: 0,
                 });
             }
+            for r in pcm_rates(rate) {
+                if let Some((format, r)) = pick(path, &DSD_PCM, |_| r)? {
+                    return Ok(Out {
+                        format,
+                        rate: r,
+                        dop: false,
+                        dsd: rate,
+                    });
+                }
+            }
             bail!(
-                "{path}: не принимает DSD{} ни native, ни DoP",
-                rate / 44_100
+                "{path}: не принимает DSD{} ни native, ни DoP, ни PCM 24 бит на {} Гц",
+                rate / 44_100,
+                pcm_rates(rate)[0]
             )
         }
     }
+}
+
+/// DSD made PCM: 24 bits (the filters' noise is far below), never 16.
+const DSD_PCM: [Format; 3] = [Format::S32Le, Format::S24Le, Format::S24_3Le];
+
+/// The rates DSD at `dsd_rate` is made PCM at, best first: the engine's (88.2 kHz, 96 for
+/// the 48 kHz family), then that halved (`audiocore::dsd::RawPcm::halved`).
+pub fn pcm_rates(dsd_rate: u32) -> [u32; 2] {
+    let mut r = dsd_rate / 8;
+    while r > 100_000 && r.is_multiple_of(2) {
+        r /= 2;
+    }
+    [r, r / 2]
+}
+
+/// The DSD modes the output at `path` can do, for the player to offer: `native` (a DSD
+/// format at DSD64's rate), `dop` (24 bits in PCM at 176.4 kHz) and `pcm` (always; DSD
+/// becomes PCM anyway when a rate is not taken). An error: it could not be asked (busy).
+pub fn modes(path: &str) -> Result<Vec<DsdMode>> {
+    const DSD64: u32 = 2_822_400;
+    let mut v = Vec::new();
+    if pick(path, &NATIVE, |f| dsd_device_rate(DSD64, f, false))?.is_some() {
+        v.push(DsdMode::Native);
+    }
+    if pick(path, &DOP, |f| dsd_device_rate(DSD64, f, true))?.is_some() {
+        v.push(DsdMode::Dop);
+    }
+    v.push(DsdMode::Pcm);
+    Ok(v)
 }
 
 /// Without a device (a dump): the widest PCM format, DSD_U32_BE or S32_LE DoP.
@@ -150,6 +212,13 @@ pub fn assume(kind: Kind, mode: DsdMode) -> Out {
             format: Format::S32Le,
             rate,
             dop: false,
+            dsd: 0,
+        },
+        Kind::Dsd { rate, .. } if mode == DsdMode::Pcm => Out {
+            format: Format::S32Le,
+            rate: pcm_rates(rate)[0],
+            dop: false,
+            dsd: rate,
         },
         Kind::Dsd { rate, .. } => {
             let dop = mode == DsdMode::Dop;
@@ -158,6 +227,7 @@ pub fn assume(kind: Kind, mode: DsdMode) -> Out {
                 format,
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
+                dsd: 0,
             }
         }
     }
@@ -170,6 +240,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
             format,
             rate,
             dop: false,
+            dsd: 0,
         },
         Kind::Dsd { rate, .. } => {
             let dop = !format.name().starts_with("DSD");
@@ -177,6 +248,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
                 format,
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
+                dsd: 0,
             }
         }
     }

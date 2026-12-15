@@ -731,6 +731,8 @@ struct Player {
     /// DSD as started (`--dsd`), and as the controller said instead.
     mode: DsdWay,
     said: Option<DsdWay>,
+    /// The controller's connection found gone while sending to it (see `send`).
+    lost: bool,
     dump: Option<String>,
     /// The file at a device's pace (`Options::realtime`).
     realtime: bool,
@@ -777,6 +779,7 @@ impl Player {
             path: String::new(),
             mode,
             said: None,
+            lost: false,
             dump,
             realtime: false,
             ctl: None,
@@ -830,6 +833,10 @@ impl Player {
             }
             self.step();
             self.report();
+            if std::mem::take(&mut self.lost) && self.ctl.is_none() {
+                qlog::info!("пульт пропал");
+                self.stop();
+            }
             self.let_go();
         }
     }
@@ -843,11 +850,16 @@ impl Player {
                 .is_some_and(|t| !t.hold || t.primed())
     }
 
+    /// To the controller. Its connection gone (its `Gone` still on the way): it is let go
+    /// here, all it played stopped at the loop's next turn (`lost`) — `Gone` no longer
+    /// matches a controller that is not there, and the DAC stayed held, silent, until the
+    /// next controller came.
     fn send(&mut self, v: &Value) {
         if let Some((_, tx)) = &self.ctl
             && tx.send(Message::text(v.to_string())).is_err()
         {
             self.ctl = None;
+            self.lost = true;
         }
     }
 
@@ -881,8 +893,10 @@ impl Player {
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
             }
-            Event::Gone(n) if ours(n, &self.ctl) => {
+            // ours, or none is there (found gone while sending: `lost`) — all it played stops
+            Event::Gone(n) if ours(n, &self.ctl) || self.ctl.is_none() => {
                 self.ctl = None;
+                self.lost = false;
                 self.stop();
             }
             Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),

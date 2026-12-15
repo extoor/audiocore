@@ -157,8 +157,9 @@ homebrew_casks:
         - ~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist
         - ~/Library/Logs/quasar-sink.log
     caveats: |
-      quasar-sink devices                         the outputs (the DAC and its --device)
-      quasar-sink service start --device <DAC>    the service (at login; a token is made)
+      quasar-sink devices                         the outputs (USB ones marked)
+      quasar-sink service start                   the service (at login; a token is made);
+                                                  a USB DAC is found by itself, or --device <DAC>
       In the browser extension: a device ws://127.0.0.1:7700 with the token from
         ~/Library/Application Support/quasar-sink/token
       Before `brew uninstall`: quasar-sink service stop.

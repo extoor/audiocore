@@ -46,7 +46,9 @@ const NOMINAL_RATE: u32 = fourcc(b"nsrt");
 const BUFFER_FRAMES: u32 = fourcc(b"fsiz");
 const LATENCY: u32 = fourcc(b"ltnc");
 const SAFETY: u32 = fourcc(b"saft");
-const PHYSICAL_FORMATS: u32 = fourcc(b"pft#");
+/// kAudioStreamPropertyAvailablePhysicalFormats: `AudioStreamRangedDescription`s (`pft#` is
+/// the deprecated list of bare descriptions, 40 bytes each — read as ranged ones, nothing matched)
+const PHYSICAL_FORMATS: u32 = fourcc(b"pfta");
 const PHYSICAL_FORMAT: u32 = fourcc(b"pft ");
 const VIRTUAL_FORMAT: u32 = fourcc(b"sfmt");
 const LPCM: u32 = fourcc(b"lpcm");

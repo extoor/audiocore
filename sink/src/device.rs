@@ -6,6 +6,22 @@ use crate::hw;
 use crate::stream::Kind;
 use anyhow::{Result, bail};
 
+/// `--device` when none is named: found anew at each opening — a USB output (a DAC
+/// plugged in later is taken), else the system's default.
+pub const AUTO: &str = "auto";
+
+/// `--device` → the device's path: `auto` — the first USB output, else the system's
+/// default; anything else — as the output names it (`hw::device_path`).
+pub fn path(spec: &str) -> Result<String> {
+    if spec != AUTO {
+        return hw::device_path(spec);
+    }
+    match hw::list().into_iter().find(|l| l.usb) {
+        Some(l) => hw::device_path(&l.spec),
+        None => hw::device_path(hw::DEFAULT),
+    }
+}
+
 /// The device's buffer and its periods.
 pub const BUFFER_US: u32 = 500_000;
 pub const PERIOD_US: u32 = 10_000;

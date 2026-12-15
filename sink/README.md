@@ -19,23 +19,26 @@ to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), lists the device
 (`devices`) and tells what one takes (`caps`).
 
 ```
-quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
+quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
                   [--mdns <name>|auto|off] [--dump <file> [--realtime]]
 quasar-sink token --new [<file>]
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
-quasar-sink caps [hw:CARD=DAC,DEV=0]
-quasar-sink play <file> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
+quasar-sink caps [[--device] hw:CARD=DAC,DEV=0]
+quasar-sink play <file> [--device auto] [--dsd native|dop|auto]
                         [--dump <file>] [--format <format>]
 ```
 
+- `--device auto` (the default): a USB output — the first, if there are several —, else the
+  system's default (Linux: `hw:0,0`); looked up anew at each opening, so a DAC switched on or
+  plugged in later is taken without a restart. Several USB DACs, or a DAC on I2S — name it.
 - `devices` lists the outputs and what `--device` takes to name each (USB ones marked).
   Linux: `hw:CARD=<id>,DEV=<n>`; macOS: the device's UID, `default` or a part of its name;
   Windows: the endpoint's id, `default`, a part of its name, or `asio:<driver>` for an ASIO
   driver.
-- `caps` opens the device for a moment (nothing plays): its formats, channels, and which
+- `caps` (the device bare or after `--device`, as `devices` prints it) opens the device for a moment (nothing plays): its formats, channels, and which
   of the common rates it takes for each format. A busy device is told, not taken.
 - `play`: FLAC, WAV, MP3, Ogg Vorbis and Opus, AAC (ADTS, MP4), DSF, DSDIFF and DST.
   PCM — the widest of `S32_LE`, `S24_LE`, `S24_3LE`, `S16_LE` the device takes at the
@@ -188,11 +191,12 @@ On macOS with Homebrew — the cask from our tap (upgrades with `brew upgrade`):
 
 ```
 brew install extoor/tap/quasar-sink
-quasar-sink devices                          # the DAC and its --device
-quasar-sink service start --device <DAC>     # the service: at login, restarted; a token is made
+quasar-sink devices                          # the outputs, USB ones marked
+quasar-sink service start                    # the service: at login, restarted; a token is made
 ```
 
-`service start` installs `serve` (with the keys given) as the user's launchd agent
+The USB DAC is found by itself (`--device auto`), also when it is plugged in after the
+start; another output — `service start --device <device>`. `service start` installs `serve` (with the keys given) as the user's launchd agent
 (`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, log
 `~/Library/Logs/quasar-sink.log`); `service stop` removes it, `status` tells, `restart`
 restarts it (the cask does it after an upgrade). Before `brew uninstall` — `service stop`.
@@ -208,8 +212,8 @@ By hand, or on Windows:
 3. `quasar-sink token --new` — the pairing token, in the user's own folder
    (`~/Library/Application Support/quasar-sink/token`,
    `%LOCALAPPDATA%\quasar-sink\token`).
-4. `quasar-sink serve --device <device>` — keep it running (in a terminal; on macOS —
-   `quasar-sink service start --device <device>`).
+4. `quasar-sink serve` — keep it running (in a terminal; on macOS — `quasar-sink service
+   start`); the USB DAC is found by itself, another output — `--device <device>`.
 5. In the extension: a device named e.g. `Mac: <DAC>`, the address `ws://127.0.0.1:7700`, the
    token from step 3.
 
@@ -249,7 +253,8 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 `… | sh -s -- --enable --device hw:CARD=DAC,DEV=0`:
 
 - `--enable` — start at boot, and now; without it the service is installed but not started;
-- `--device <ALSA device>`, `--dsd native|dop|auto`, `--port <port>` (7700),
+- `--device <ALSA device>` (`auto` by default: a USB DAC, else `hw:0,0`; a DAC on I2S — name
+  it), `--dsd native|dop|auto`, `--port <port>` (7700),
   `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`);
 - `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
   `--dry-run` — print the plan only.

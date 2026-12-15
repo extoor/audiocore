@@ -192,7 +192,7 @@ pub fn serve(o: Options) -> Result<()> {
     match &o.dump {
         Some(d) => qlog::info!("слушаю {}; звук — в файл {d}", o.listen),
         // looked up again at each opening: a DAC switched on later, or plugged in anew
-        None => match hw::device_path(&o.device) {
+        None => match crate::device::path(&o.device) {
             Ok(path) => qlog::info!(
                 "слушаю {}; устройство {} ({path}), DSD: {:?}",
                 o.listen,
@@ -1300,9 +1300,10 @@ impl Player {
     /// The device opened for `kind` (as it is, or anew: another format plays out first).
     fn device(&mut self, kind: Kind) -> Result<Out> {
         if self.dump.is_none() {
-            let path = hw::device_path(&self.spec)?;
+            let path = crate::device::path(&self.spec)?;
             // another card under the name: what it takes is asked anew
             if path != self.path {
+                qlog::info!("устройство: {path}");
                 self.memo.clear();
                 self.path = path;
             }

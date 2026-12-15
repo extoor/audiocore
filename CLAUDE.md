@@ -407,7 +407,7 @@
          `brew services` у cask нет — служба своя: `quasar-sink service start [ключи serve] | stop | restart |
          status` (агент launchd пользователя `io.github.extoor.quasar-sink`, путь программы — ссылка Homebrew
          `bin/`, не версия в Caskroom; журнал `~/Library/Logs/quasar-sink.log`); хук cask снимает карантин и
-         после обновления делает `service restart`. Было:
+         после обновления делает `service restart`. Поставлено на мак владельца 15.12.2026; первый запуск на настоящем маке с USB-ЦАП (quasar-sink 0.5.2): `caps` и `play` не находили ни одного формата — свойство `'pft#'` (устаревший список голых ASBD по 40 байт) читалось как `AudioStreamRangedDescription` по 56; теперь `'pfta'` (kAudioStreamPropertyAvailablePhysicalFormats). Там же (просьба владельца: «автоопределение ЦАПов, чтобы не прописывать в конфиге») — `--device auto` по умолчанию везде (`device::path`): первый USB-выход, иначе выход системы (Linux — `hw:0,0`), заново при каждом открытии — ЦАП, подключённый после запуска, берётся без перезапуска; `install.sh` пишет `auto` в новые настройки (старые не трогает); `caps` принимает и `--device`. Было:
          TODO (владелец, 13.12.2026: «на будущее»): установка на маке через Homebrew — `brew install
          quasar-sink` из своего tap (репозиторий `extoor/homebrew-tap`, формула с бинарниками darwin
          arm64/amd64 из релиза `sink-v<версия>` и их sha256; workflow выпуска обновляет формулу), служба —

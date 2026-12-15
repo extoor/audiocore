@@ -6,6 +6,12 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.17.0
+
+- `dsd::RawPcm::halved`: the same filters at the stream's rate halved (44.1 or 48 kHz), flat
+  to 0.4535 of that rate — quasar-sink's DSD to PCM for a device that takes neither DSD nor
+  88.2 kHz. `RawPcm::push` takes any pieces (a pair split between two was misread).
+
 ## 0.16.0
 
 - `dsd::RawPcm`: DSD as it is (the byte pairs `DsdPush::read_raw` gives) to PCM by the same

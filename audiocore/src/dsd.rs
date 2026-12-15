@@ -116,7 +116,7 @@ impl Info {
     /// Frames after a seek's start the filters still reach before it: to be dropped.
     pub fn warmup(&self) -> u64 {
         let d = f64::from(self.decimation());
-        let (_, m) = first_step(self);
+        let (_, m) = first_step(self, self.rate());
         // the first step's half length, then each halving's, in bits
         let mut bits = (4 * m) as f64;
         let mut r = f64::from(self.dsd_rate / 8);
@@ -379,9 +379,9 @@ fn sinc(x: f64) -> f64 {
 /// The first step's taps (`8 * m`, symmetric) and `m`, the bytes it spans: flat to
 /// `PASS` of the output rate, stopped around every multiple of the step's own output rate
 /// as far as anything there would fold into the band below `1 - PASS`.
-fn first_step(info: &Info) -> (Vec<f64>, usize) {
+fn first_step(info: &Info, out: u32) -> (Vec<f64>, usize) {
     let f = f64::from(info.dsd_rate);
-    let out = f64::from(info.rate());
+    let out = f64::from(out);
     let (pass, stop) = (PASS * out, f / 8.0 - (1.0 - PASS) * out);
     let n = kaiser_length((stop - pass) / f);
     // an even number of bytes: centred between two of them
@@ -511,8 +511,9 @@ struct Decimator {
 }
 
 impl Decimator {
-    fn new(info: &Info) -> Self {
-        let (taps, m) = first_step(info);
+    /// To `out` frames a second: the stream's rate ([`Info::rate`]) or that halved.
+    fn new(info: &Info, out: u32) -> Self {
+        let (taps, m) = first_step(info, out);
         let mut tables = vec![0f32; m * TABLE];
         for (g, t) in tables.as_chunks_mut::<TABLE>().0.iter_mut().enumerate() {
             let taps = &taps[8 * g..8 * g + 8];
@@ -527,9 +528,9 @@ impl Decimator {
         }
         let h = m / 2;
         let mut r = f64::from(info.dsd_rate / 8);
-        let halvings = (0..info.halvings())
+        let halvings = (0..(info.dsd_rate / 8 / out).trailing_zeros())
             .map(|_| {
-                let s = Halving::new(r, PASS * f64::from(info.rate()));
+                let s = Halving::new(r, PASS * f64::from(out));
                 r /= 2.0;
                 s
             })
@@ -613,11 +614,19 @@ impl Decimator {
 pub struct RawPcm {
     dec: Decimator,
     rate: u32,
+    /// A left byte whose right one has not come yet.
+    half: Option<u8>,
 }
 
 impl RawPcm {
-    /// For DSD of `dsd_rate` bits a second a channel.
+    /// For DSD of `dsd_rate` bits a second a channel, at the stream's rate (88.2 or 96 kHz).
     pub fn new(dsd_rate: u32) -> Self {
+        Self::halved(dsd_rate, 0)
+    }
+
+    /// The same at that rate halved `times` times (44.1 kHz for a device that takes no
+    /// more): flat to `PASS` of that rate, as the stream's.
+    pub fn halved(dsd_rate: u32, times: u32) -> Self {
         let info = Info {
             dff: false,
             dsd_rate,
@@ -628,9 +637,11 @@ impl RawPcm {
             block: 0,
             packed: 0,
         };
+        let rate = info.rate() >> times.min(4);
         Self {
-            dec: Decimator::new(&info),
-            rate: info.rate(),
+            dec: Decimator::new(&info, rate),
+            rate,
+            half: None,
         }
     }
 
@@ -639,11 +650,23 @@ impl RawPcm {
         self.rate
     }
 
-    /// Byte pairs in; the interleaved stereo frames they allow so far onto `out`.
+    /// Byte pairs in (any pieces: a pair may be split between two); the interleaved stereo
+    /// frames they allow so far onto `out`.
     pub fn push(&mut self, pairs: &[u8], out: &mut Vec<f32>) {
-        for &[l, r] in pairs.as_chunks::<2>().0 {
+        let mut pairs = pairs;
+        if let Some(l) = self.half.take() {
+            let Some((&r, rest)) = pairs.split_first() else {
+                self.half = Some(l);
+                return;
+            };
+            self.dec.push(l, r);
+            pairs = rest;
+        }
+        let (whole, rest) = pairs.as_chunks::<2>();
+        for &[l, r] in whole {
             self.dec.push(l, r);
         }
+        self.half = rest.first().copied();
         self.dec.run(out);
     }
 }
@@ -839,7 +862,7 @@ impl DsdPush {
                 Head::Done(i) => {
                     self.info = Some(i);
                     self.pos = i.start;
-                    self.dec = Some(Decimator::new(&i));
+                    self.dec = Some(Decimator::new(&i, i.rate()));
                     if i.packed > 0 {
                         self.dst = Dst::new(i.channels as usize, i.dsd_rate).map(Box::new);
                     }
@@ -1301,6 +1324,35 @@ mod tests {
         assert!((al - 0.5).abs() < 1e-3 && (ar - 0.25).abs() < 1e-3);
         // what is left is the modulator's own noise (second order) up to 44.1 kHz
         assert!(dl < -50.0 && dr < -50.0);
+    }
+
+    #[test]
+    fn raw_to_pcm_at_the_stream_rate_and_halved() {
+        // DSD128: the stream's rate is 88.2 kHz (two halvings), halved once — 44.1 kHz
+        let rate = 2 * DSD64;
+        let bits = rate as usize / 4;
+        let l = pack(&modulate(1000.0, 0.5, rate, bits, 0.0), false);
+        let r = pack(&modulate(5000.0, 0.25, rate, bits, 1.0), false);
+        let pairs: Vec<u8> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
+        for (times, want) in [(0, 88_200), (1, 44_100)] {
+            let mut p = RawPcm::halved(rate, times);
+            assert_eq!(p.rate(), want);
+            let mut out = Vec::new();
+            for c in pairs.chunks(9_999) {
+                p.push(c, &mut out);
+            }
+            // the filters' reach is still to come: all but that much is out
+            let frames = (bits / (rate / want) as usize) as f64;
+            assert!((out.len() / 2) as f64 > frames * 0.9, "{want}");
+            let (al, el) = fit(&out, 0, 1000.0, f64::from(want));
+            let (ar, er) = fit(&out, 1, 5000.0, f64::from(want));
+            assert!(
+                (al - 0.5).abs() < 1e-3 && (ar - 0.25).abs() < 1e-3,
+                "{want}"
+            );
+            assert!(20.0 * (el / al).log10() < -50.0, "{want}");
+            assert!(20.0 * (er / ar).log10() < -50.0, "{want}");
+        }
     }
 
     #[test]

@@ -45,10 +45,13 @@ pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
 }
 
 /// DSD bytes (L, R in turn) to the device's format. `rest` keeps what does not make a
-/// whole frame yet (put in front next time); `marker`: DoP's, carried on.
+/// whole frame yet (put in front next time); `marker`: DoP's, carried on; `pcm`: the
+/// filters making it PCM (for that DSD rate and PCM rate), with their state.
 pub struct Dsd {
     rest: Vec<u8>,
     marker: bool,
+    pcm: Option<(u32, u32, audiocore::dsd::RawPcm)>,
+    floats: Vec<f32>,
 }
 
 impl Dsd {
@@ -56,7 +59,32 @@ impl Dsd {
         Self {
             rest: Vec::new(),
             marker: false,
+            pcm: None,
+            floats: Vec::new(),
         }
+    }
+
+    /// `src` (L, R bytes in turn) as `out` says: native, DoP or PCM (`out.dsd`).
+    pub fn put(&mut self, src: &[u8], out: crate::device::Out, dst: &mut Vec<u8>) {
+        if out.dsd == 0 {
+            self.convert(src, out.format, out.dop, dst);
+            return;
+        }
+        if self
+            .pcm
+            .as_ref()
+            .is_none_or(|p| (p.0, p.1) != (out.dsd, out.rate))
+        {
+            let top = crate::device::pcm_rates(out.dsd)[0];
+            let times = (top / out.rate.max(1)).max(1).trailing_zeros();
+            let p = audiocore::dsd::RawPcm::halved(out.dsd, times);
+            self.pcm = Some((out.dsd, p.rate(), p));
+        }
+        let Some((.., p)) = &mut self.pcm else { return };
+        self.floats.clear();
+        p.push(src, &mut self.floats);
+        // 24 bits: the filters' own noise is far below the last of them
+        pcm(&self.floats, 24, out.format, dst);
     }
 
     /// Bytes of a channel a frame takes: the native format's width, 2 for DoP.

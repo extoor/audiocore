@@ -6,6 +6,16 @@
 // missing: a site still allowed by the browser (its permission) gets its script, a script
 // whose site is no longer in the list goes.
 "use strict";
+// What pages are told of the devices ("names"): the name, and whether the device is this
+// computer itself (its address 127.0.0.1, localhost, ::1): then the player may leave the
+// browser's own outputs out, the device lists them all. Never the address or the token.
+const LOCAL = /^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
+const namesOf = (devices) => devices.map(({ id, name, url }) => ({ id, name, local: LOCAL.test(url || "") }));
+// the names again from the devices (an update of the extension: older names had no `local`)
+async function syncNames() {
+  const { devices = [] } = await chrome.storage.local.get("devices");
+  await chrome.storage.local.set({ names: namesOf(devices) });
+}
 const scriptId = (origin) => `site:${origin}`;
 async function syncSites() {
   const { sites = [] } = await chrome.storage.local.get("sites");

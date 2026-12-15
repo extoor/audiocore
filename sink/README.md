@@ -67,6 +67,17 @@ computer, and a closed section's file by a link the site signs for the visitor.
   the program's version — and `engine`, or `denied` and the connection closed), and
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
   `Out:` line). An `error` may carry `busy`: the program holding the device.
+- Outputs (quasar-sink 0.6.0; `hello` says `outputs: true`): `{ "t": "outputs" }` answers
+  `{ "t": "outputs", "list": [{ "id", "name", "usb", "default" }], "auto", "chosen" }` — the
+  device's outputs (`id`: what `--device` takes), the one `auto` would take now, the one
+  picked; `{ "t": "outputs", "token" }` instead of `hello` answers the same and closes,
+  without taking the device over (the extension asks so for the player's Output page while
+  another page may be playing). `{ "t": "output", "id" }` plays on that output from now on
+  (`null`: on `--device`), answered `{ "t": "output", "id", "ok" }`; only an `id` of the list
+  is taken (`ok: false` — none, as started): no path a controller makes up is opened. What
+  plays goes on there: the old device let go as a pause lets it. A new controller starts on
+  `--device` again (the player says its output first thing). The device is looked up when it
+  is opened, not at each write (listing the outputs costs: 50 times a second it was).
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
   the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
   "from", "to" }` has this program fetch those bytes of the stream's file itself (one
@@ -150,7 +161,8 @@ the local network (mixed content); the extension's own frame may.
   opens (`sites.js`, extension 0.3.1).
 - On an allowed site the content script marks the page (`data-quasar-sink` on `<html>`) and
   answers its window messages `{ quasarSink: … }` of its own origin: `devices` — the names
-  only, never an address or a token; `connect` — a hidden frame of the extension
+  only (and `local`: the device is this computer, its address 127.0.0.1, localhost or ::1;
+  extension 0.4.0), never an address or a token; `connect` — a hidden frame of the extension
   (`bridge.html`, at a per-session address: `use_dynamic_url`) hands the page a
   `MessagePort` and its other end to the extension's service worker (`link.js`), which opens
   the WebSocket and says the token (since 0.3.4: a `ws://` connection made in a frame of the
@@ -160,9 +172,11 @@ the local network (mixed content); the extension's own frame may.
   device the page's site (`site` in `hello`: downloads only from there), adds `gone` when
   the connection ends, passes the device's binary frames (the analyzer's sound, `vis`) as
   `{ t: "vis", buf }`, keeps itself alive through a pause with a word the device ignores
-  (`keep`, every 20 s) and ends the connection when the page's port closes. Only pages of
+  (`keep`, every 20 s) and ends the connection when the page's port closes. `connect` with
+  `peek` (0.4.0): the worker says `outputs` with the token instead of `hello` — the device's
+  outputs, the connection closed, nobody playing there disturbed. Only pages of
   the allowed sites are served; at most 4 connections a page.
-- The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`) lists the devices under Options → Output; what
+- The player (textplayer 0.25.0 of the site; 0.26.0 hands the links, `fetch`; 0.40.0 each device's outputs, and the browser's own left out while a device on this computer lists them) lists the devices under Options → Output; what
   it does with them — its README, "Output and casting".
 - Kept in `chrome.storage.local` of the extension: the devices (with their tokens), their
   names, the sites.

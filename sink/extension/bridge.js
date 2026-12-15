@@ -13,7 +13,7 @@ addEventListener("message", async (e) => {
   const port = e.ports[0];
   try {
     const reg = await navigator.serviceWorker.ready;
-    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin }, [port]);
+    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin, peek: m.peek === true }, [port]);
   } catch {
     port.postMessage({ t: "gone" });
     port.close();

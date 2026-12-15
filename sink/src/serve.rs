@@ -165,6 +165,18 @@ enum Cmd {
     },
     Pause,
     Resume,
+    /// The device's outputs: before `hello`, instead of it, with the token — the list,
+    /// and the connection closed (the extension asks so without taking the device over a
+    /// playing controller); after it — the list.
+    Outputs {
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// Play on this output (one of `outputs`' ids), or as started (`--device`): `null`.
+    Output {
+        #[serde(default)]
+        id: Option<String>,
+    },
     /// The sound back for the analyzer, or not (see `vis`).
     Vis {
         #[serde(default)]
@@ -386,6 +398,12 @@ fn connection(
     let site = match hello {
         Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
             s.filter(|s| s.len() <= 256)
+        }
+        Some(Cmd::Outputs { token: Some(t) }) if same(t.as_bytes(), token.as_bytes()) => {
+            let _ = ws.send(Message::text(outputs(None).to_string()));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(());
         }
         Some(Cmd::Who) => {
             let _ = ws.send(Message::text(
@@ -693,8 +711,10 @@ impl Dev {
 }
 
 struct Player {
-    /// The device as named (`hw:CARD=DAC,DEV=0`), and its file when last opened.
+    /// The device as named (`--device`: `auto`, `hw:CARD=DAC,DEV=0` …), the output the
+    /// controller picked instead (one of `hw::list`), and the device's file when last opened.
     spec: String,
+    chosen: Option<String>,
     path: String,
     mode: DsdMode,
     dump: Option<String>,
@@ -739,6 +759,7 @@ impl Player {
     ) -> Result<Self> {
         Ok(Self {
             spec,
+            chosen: None,
             path: String::new(),
             mode,
             dump,
@@ -828,6 +849,8 @@ impl Player {
                 self.memo.clear();
                 self.ctl = Some((n, tx));
                 self.site = site;
+                // a new controller says its own output, if any
+                self.chosen = None;
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -836,6 +859,8 @@ impl Player {
                     "fetch": self.site.is_some(),
                     // the sound back for the analyzer (`vis`)
                     "vis": self.vis.is_some(),
+                    // an output may be picked (`output`)
+                    "outputs": true,
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
@@ -1037,6 +1062,11 @@ impl Player {
             Cmd::Resume => self.paused = false,
             Cmd::Gapless { on } => self.gapless = on,
             Cmd::Vis { on } => self.vis_on = on && self.vis.is_some(),
+            Cmd::Outputs { .. } => {
+                let v = outputs(self.chosen.as_deref());
+                self.send(&v);
+            }
+            Cmd::Output { id } => self.output(id),
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
@@ -1299,8 +1329,9 @@ impl Player {
 
     /// The device opened for `kind` (as it is, or anew: another format plays out first).
     fn device(&mut self, kind: Kind) -> Result<Out> {
-        if self.dump.is_none() {
-            let path = crate::device::path(&self.spec)?;
+        // looked up when opening (listing the outputs costs; an open device stays the same)
+        if self.dump.is_none() && self.dev.is_none() {
+            let path = crate::device::path(self.chosen.as_deref().unwrap_or(&self.spec))?;
             // another card under the name: what it takes is asked anew
             if path != self.path {
                 qlog::info!("устройство: {path}");
@@ -1417,6 +1448,28 @@ impl Player {
     }
 
     /// Nothing plays: what the device holds plays out, and it is let go.
+    /// Another output picked: what plays goes on there (the device let go, as a pause does,
+    /// and opened again on the next write). One not among the outputs (gone, or never
+    /// one) is refused: no path the controller makes up is opened.
+    fn output(&mut self, id: Option<String>) {
+        let ok = id
+            .as_ref()
+            .is_none_or(|i| hw::list().iter().any(|l| &l.spec == i));
+        let id = if ok { id } else { None };
+        if id != self.chosen {
+            self.chosen = id;
+            self.memo.clear();
+            if self.dev.is_some() {
+                self.pause();
+            }
+            qlog::info!(
+                "выход: {}",
+                self.chosen.as_deref().unwrap_or(self.spec.as_str())
+            );
+        }
+        self.send(&json!({ "t": "output", "id": self.chosen, "ok": ok }));
+    }
+
     fn let_go(&mut self) {
         if self.cur.is_none()
             && let Some(d) = self.dev.take()
@@ -1425,6 +1478,26 @@ impl Player {
             qlog::info!("ЦАП свободен");
         }
     }
+}
+
+/// `{ t: "outputs", list: [{ id, name, usb, default }], auto, chosen }`: the outputs (`id`
+/// — what `output` takes), the one `auto` would take now, and the one picked.
+fn outputs(chosen: Option<&str>) -> Value {
+    let list = hw::list();
+    let auto = list
+        .iter()
+        .find(|l| l.usb)
+        .or_else(|| list.iter().find(|l| l.default))
+        .map(|l| l.spec.clone());
+    json!({
+        "t": "outputs",
+        "list": list
+            .iter()
+            .map(|l| json!({ "id": l.spec, "name": l.name, "usb": l.usb, "default": l.default }))
+            .collect::<Vec<_>>(),
+        "auto": auto,
+        "chosen": chosen,
+    })
 }
 
 /// A new pairing token: 32 random bytes, hex.

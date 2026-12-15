@@ -75,10 +75,11 @@ impl Dsd {
             .as_ref()
             .is_none_or(|p| (p.0, p.1) != (out.dsd, out.rate))
         {
-            let top = crate::device::pcm_rates(out.dsd)[0];
-            let times = (top / out.rate.max(1)).max(1).trailing_zeros();
-            let p = audiocore::dsd::RawPcm::halved(out.dsd, times);
-            self.pcm = Some((out.dsd, p.rate(), p));
+            // the device's rate is one `device::pcm_rates` gave: always one the filters make
+            let Some(p) = audiocore::dsd::RawPcm::at(out.dsd, out.rate) else {
+                return;
+            };
+            self.pcm = Some((out.dsd, out.rate, p));
         }
         let Some((.., p)) = &mut self.pcm else { return };
         self.floats.clear();

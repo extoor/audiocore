@@ -6,6 +6,14 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.18.0
+
+- `dsd::RawPcm::at` (instead of `halved`): DSD to PCM at the stream's rate times 2, 4, 8 or
+  16 too (up to 1411.2 kHz), by half-band doublings after it (120 dB): the band to 40 kHz
+  flat, nothing from 48.2 kHz on — the stream's frames themselves every 2ⁿ-th, DSD's noise
+  above the audio band left out. DSD512 to 1411.2 kHz costs 15.5% of an x86 core (88.2 kHz:
+  12.2%).
+
 ## 0.17.0
 
 - `dsd::RawPcm::halved`: the same filters at the stream's rate halved (44.1 or 48 kHz), flat

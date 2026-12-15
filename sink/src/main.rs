@@ -50,7 +50,7 @@ mod stream;
 mod vis;
 
 use anyhow::{Context, Result, bail};
-use device::DsdMode;
+use device::{DsdMode, DsdWay};
 use format::Format;
 use source::Source;
 use std::io::Write;
@@ -101,13 +101,15 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       устройства вывода: что писать в --device (USB — с пометкой)
   quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
-  quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto]
+  quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto] [--dsd-rate <кГц>|max]
                    [--dump <файл>] [--format <формат>]
-      играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM);
+      играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM:
+      --dsd-rate 88.2 (по умолчанию), 176.4, 352.8, 705.6, 1411.2 или max — самая высокая,
+      какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536);
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
-                    [--token-file <файл>] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
+                    [--dsd-rate <кГц>|max] [--token-file <файл>] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token}
@@ -270,7 +272,10 @@ impl Sink {
 fn play(args: &[String]) -> Result<()> {
     let mut file = None;
     let mut device = device::AUTO.to_string();
-    let mut mode = DsdMode::Auto;
+    let mut way = DsdWay {
+        mode: DsdMode::Auto,
+        up: 1,
+    };
     let mut dump = None;
     let mut format = None;
     let mut it = args.iter();
@@ -278,7 +283,8 @@ fn play(args: &[String]) -> Result<()> {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
         match a.as_str() {
             "--device" => device = value()?.clone(),
-            "--dsd" => mode = DsdMode::parse(value()?)?,
+            "--dsd" => way.mode = DsdMode::parse(value()?)?,
+            "--dsd-rate" => way.up = DsdWay::parse_up(value()?)?,
             "--dump" => dump = Some(value()?.clone()),
             "--format" => {
                 let v = value()?;
@@ -312,8 +318,8 @@ fn play(args: &[String]) -> Result<()> {
     // the device's format and rate
     let out = match (&dump, format) {
         (_, Some(f)) => device::forced(kind, f),
-        (Some(_), None) => device::assume(kind, mode),
-        (None, None) => device::choose(&device::path(&device)?, kind, mode)?,
+        (Some(_), None) => device::assume(kind, way),
+        (None, None) => device::choose(&device::path(&device)?, kind, way)?,
     };
     let mut sink = match &dump {
         Some(d) => Sink::Dump(std::io::BufWriter::new(
@@ -415,7 +421,10 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     let mut o = serve::Options {
         listen: defaults::listen(),
         device: device::AUTO.into(),
-        mode: DsdMode::Auto,
+        dsd: DsdWay {
+            mode: DsdMode::Auto,
+            up: 1,
+        },
         token: String::new(),
         dump: None,
         realtime: false,
@@ -428,7 +437,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         match a.as_str() {
             "--listen" => o.listen = value()?.clone(),
             "--device" => o.device = value()?.clone(),
-            "--dsd" => o.mode = DsdMode::parse(value()?)?,
+            "--dsd" => o.dsd.mode = DsdMode::parse(value()?)?,
+            "--dsd-rate" => o.dsd.up = DsdWay::parse_up(value()?)?,
             "--token-file" => token_file = value()?.clone(),
             "--dump" => o.dump = Some(value()?.clone()),
             "--realtime" => o.realtime = true,

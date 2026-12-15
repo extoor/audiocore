@@ -18,7 +18,7 @@
 //! asks for each as it would fetch it itself; see `fetch`), each request in a thread of
 //! its own, its pieces through the same channel; `got` tells the page how it went.
 
-use crate::device::{self, DsdMode, Out};
+use crate::device::{self, DsdMode, DsdWay, Out};
 use crate::fetch;
 use crate::format::Busy;
 use crate::hw::{self, Pcm};
@@ -70,7 +70,7 @@ const CHUNKS_A_SECOND: u32 = 50;
 pub struct Options {
     pub listen: String,
     pub device: String,
-    pub mode: DsdMode,
+    pub dsd: DsdWay,
     pub token: String,
     /// The sound to a file instead of the device (a check: as fast as it decodes).
     pub dump: Option<String>,
@@ -177,6 +177,10 @@ enum Cmd {
     Dsd {
         #[serde(default)]
         mode: Option<String>,
+        /// DSD made PCM at the stream's rate times this (1, 2, 4, 8, 16; 0: the most the
+        /// device takes); none: as `--dsd-rate`.
+        #[serde(default)]
+        rate: Option<u32>,
     },
     /// Play on this output (one of `outputs`' ids), or as started (`--device`): `null`.
     Output {
@@ -212,21 +216,23 @@ pub fn serve(o: Options) -> Result<()> {
         // looked up again at each opening: a DAC switched on later, or plugged in anew
         None => match crate::device::path(&o.device) {
             Ok(path) => qlog::info!(
-                "слушаю {}; устройство {} ({path}), DSD: {:?}",
+                "слушаю {}; устройство {} ({path}), DSD: {}, PCM ×{}",
                 o.listen,
                 o.device,
-                o.mode
+                o.dsd.mode.name(),
+                o.dsd.up
             ),
             Err(e) => qlog::warn!(
-                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {:?}",
+                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {}, PCM ×{}",
                 o.listen,
                 o.device,
-                o.mode
+                o.dsd.mode.name(),
+                o.dsd.up
             ),
         },
     }
     let (tx, rx) = mpsc::sync_channel(256);
-    let mut player = Player::new(o.device.clone(), o.mode, o.dump.clone(), tx.clone())?;
+    let mut player = Player::new(o.device.clone(), o.dsd, o.dump.clone(), tx.clone())?;
     player.realtime = o.realtime;
     let dump = o.dump.clone();
     std::thread::Builder::new()
@@ -723,8 +729,8 @@ struct Player {
     chosen: Option<String>,
     path: String,
     /// DSD as started (`--dsd`), and as the controller said instead.
-    mode: DsdMode,
-    said: Option<DsdMode>,
+    mode: DsdWay,
+    said: Option<DsdWay>,
     dump: Option<String>,
     /// The file at a device's pace (`Options::realtime`).
     realtime: bool,
@@ -761,7 +767,7 @@ struct Player {
 impl Player {
     fn new(
         spec: String,
-        mode: DsdMode,
+        mode: DsdWay,
         dump: Option<String>,
         me: SyncSender<Event>,
     ) -> Result<Self> {
@@ -864,7 +870,7 @@ impl Player {
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "dsd": self.mode.name(),
+                    "dsd": self.mode.mode.name(),
                     // the stream's bytes by a link, from its site (`fetch`)
                     "fetch": self.site.is_some(),
                     // the sound back for the analyzer (`vis`)
@@ -1077,7 +1083,7 @@ impl Player {
                 self.send(&v);
             }
             Cmd::Output { id } => self.output(id),
-            Cmd::Dsd { mode } => self.dsd(mode),
+            Cmd::Dsd { mode, rate } => self.dsd(mode, rate),
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
@@ -1481,10 +1487,20 @@ impl Player {
     }
 
     /// DSD another way: what plays goes on that way (the device let go, as a pause does).
-    fn dsd(&mut self, mode: Option<String>) {
-        let said = mode.as_deref().map(DsdMode::parse);
-        let ok = said.as_ref().is_none_or(Result::is_ok);
-        let said = said.and_then(Result::ok);
+    fn dsd(&mut self, mode: Option<String>, rate: Option<u32>) {
+        let parsed = mode.as_deref().map(DsdMode::parse);
+        let ok = parsed.as_ref().is_none_or(Result::is_ok) && rate.is_none_or(DsdWay::up_ok);
+        let said = match (ok, parsed) {
+            (true, Some(Ok(mode))) => Some(DsdWay {
+                mode,
+                up: rate.unwrap_or(self.mode.up),
+            }),
+            (true, None) if rate.is_some() => Some(DsdWay {
+                mode: self.mode.mode,
+                up: rate.unwrap_or(self.mode.up),
+            }),
+            _ => None,
+        };
         if ok && said != self.said {
             self.said = said;
             self.memo.clear();
@@ -1495,10 +1511,12 @@ impl Player {
             {
                 self.pause();
             }
-            qlog::info!("DSD: {}", self.said.unwrap_or(self.mode).name());
+            let w = self.said.unwrap_or(self.mode);
+            qlog::info!("DSD: {}, PCM ×{}", w.mode.name(), w.up);
         }
-        let mode = self.said.map(DsdMode::name);
-        self.send(&json!({ "t": "dsd", "mode": mode, "ok": ok }));
+        let mode = self.said.map(|w| w.mode.name());
+        let rate = self.said.map(|w| w.up);
+        self.send(&json!({ "t": "dsd", "mode": mode, "rate": rate, "ok": ok }));
     }
 
     fn let_go(&mut self) {
@@ -1512,26 +1530,31 @@ impl Player {
 }
 
 /// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen }`: the outputs
-/// (`id` — what `output` takes; `dsd` — the DSD modes it can do, `device::modes`, absent if
-/// never asked: busy), the one `auto` would take now, and the one picked.
+/// (`id` — what `output` takes; `dsd` — the DSD modes it can do, `device::modes`, and `pcm`
+/// — the multiples of 88.2 kHz it takes for DSD made PCM, `device::pcm_ups`; absent if never
+/// asked: busy), the one `auto` would take now, and the one picked.
 fn outputs(chosen: Option<&str>) -> Value {
     let list = hw::list();
     // asked of a free output, remembered for when it is busy (playing)
-    static KNOWN: std::sync::Mutex<Vec<(String, Vec<&'static str>)>> =
-        std::sync::Mutex::new(Vec::new());
+    type Known = (String, Vec<&'static str>, Vec<u32>);
+    static KNOWN: std::sync::Mutex<Vec<Known>> = std::sync::Mutex::new(Vec::new());
     let mut known = KNOWN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut modes = |spec: &str| {
-        let asked = hw::device_path(spec).and_then(|p| device::modes(&p));
+        let asked =
+            hw::device_path(spec).and_then(|p| Ok((device::modes(&p)?, device::pcm_ups(&p)?)));
         match asked {
-            Ok(m) => {
+            Ok((m, ups)) => {
                 let m: Vec<&str> = m.into_iter().map(DsdMode::name).collect();
                 known.retain(|k| k.0 != spec);
-                known.push((spec.to_string(), m.clone()));
-                Some(m)
+                known.push((spec.to_string(), m.clone(), ups.clone()));
+                Some((m, ups))
             }
-            Err(_) => known.iter().find(|k| k.0 == spec).map(|k| k.1.clone()),
+            Err(_) => known
+                .iter()
+                .find(|k| k.0 == spec)
+                .map(|k| (k.1.clone(), k.2.clone())),
         }
     };
     let auto = list
@@ -1543,13 +1566,18 @@ fn outputs(chosen: Option<&str>) -> Value {
         "t": "outputs",
         "list": list
             .iter()
-            .map(|l| json!({
-                "id": l.spec,
-                "name": l.name,
-                "usb": l.usb,
-                "default": l.default,
-                "dsd": modes(&l.spec),
-            }))
+            .map(|l| {
+                let m = modes(&l.spec);
+                json!({
+                    "id": l.spec,
+                    "name": l.name,
+                    "usb": l.usb,
+                    "default": l.default,
+                    "dsd": m.as_ref().map(|m| &m.0),
+                    // DSD made PCM: the rates it takes for it, 88.2 kHz times these
+                    "pcm": m.as_ref().map(|m| &m.1),
+                })
+            })
             .collect::<Vec<_>>(),
         "auto": auto,
         "chosen": chosen,

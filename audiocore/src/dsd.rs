@@ -613,21 +613,25 @@ impl Decimator {
 /// sound around byte pair `k × decimation / 8` (no delay).
 pub struct RawPcm {
     dec: Decimator,
+    /// To a rate above the stream's: doublings after it.
+    ups: Vec<Doubling>,
     rate: u32,
     /// A left byte whose right one has not come yet.
     half: Option<u8>,
+    /// Frames between the steps.
+    a: Vec<f32>,
+    b: Vec<f32>,
 }
 
 impl RawPcm {
     /// For DSD of `dsd_rate` bits a second a channel, at the stream's rate (88.2 or 96 kHz).
     pub fn new(dsd_rate: u32) -> Self {
-        Self::halved(dsd_rate, 0)
+        let info = Self::info(dsd_rate);
+        Self::at(dsd_rate, info.rate()).unwrap_or_else(|| unreachable!("the stream's rate"))
     }
 
-    /// The same at that rate halved `times` times (44.1 kHz for a device that takes no
-    /// more): flat to `PASS` of that rate, as the stream's.
-    pub fn halved(dsd_rate: u32, times: u32) -> Self {
-        let info = Info {
+    fn info(dsd_rate: u32) -> Info {
+        Info {
             dff: false,
             dsd_rate,
             channels: 2,
@@ -636,13 +640,43 @@ impl RawPcm {
             start: 0,
             block: 0,
             packed: 0,
+        }
+    }
+
+    /// At `rate`: the stream's (88.2 or 96 kHz) times 1, 2, 4, 8 or 16, or halved (44.1 or
+    /// 48 kHz for a device that takes no more); `None` — another rate. Above the stream's
+    /// rate the sound is the stream's, made at that rate by doublings (half-band filters,
+    /// 120 dB): the band up to 40 kHz flat, nothing from 48.2 kHz on — DSD's shaped noise
+    /// above the audio band stays out, as at the stream's rate, and the DAC gets a rate its
+    /// own filters need not raise. Halved: flat to `PASS` of that rate.
+    pub fn at(dsd_rate: u32, rate: u32) -> Option<Self> {
+        let info = Self::info(dsd_rate);
+        let base = info.rate();
+        let (down, ups) = if rate == base / 2 && base.is_multiple_of(2) {
+            (rate, 0)
+        } else {
+            let k = (0..=4).find(|&k| base << k == rate)?;
+            (base, k)
         };
-        let rate = info.rate() >> times.min(4);
-        Self {
-            dec: Decimator::new(&info, rate),
+        let mut r = f64::from(base);
+        let ups = (0..ups)
+            .map(|i| {
+                // the first: the band to 40 kHz kept, its images out from 48.2; after it
+                // nothing lies above 48.2 kHz, and that is all a later one must keep
+                let pass = if i == 0 { PASS } else { 1.0 - PASS } * f64::from(base);
+                let d = Doubling::new(2.0 * r, pass);
+                r *= 2.0;
+                d
+            })
+            .collect();
+        Some(Self {
+            dec: Decimator::new(&info, down),
+            ups,
             rate,
             half: None,
-        }
+            a: Vec::new(),
+            b: Vec::new(),
+        })
     }
 
     /// The PCM rate.
@@ -667,7 +701,90 @@ impl RawPcm {
             self.dec.push(l, r);
         }
         self.half = rest.first().copied();
-        self.dec.run(out);
+        if self.ups.is_empty() {
+            self.dec.run(out);
+            return;
+        }
+        self.a.clear();
+        self.dec.run(&mut self.a);
+        let n = self.ups.len();
+        for (i, u) in self.ups.iter_mut().enumerate() {
+            u.push(&self.a);
+            self.b.clear();
+            if i + 1 == n {
+                u.run(out);
+            } else {
+                u.run(&mut self.b);
+                std::mem::swap(&mut self.a, &mut self.b);
+            }
+        }
+    }
+}
+
+/// One doubling: stereo frames in at `r`, twice as many out — the input with a zero after
+/// each frame, through the half-band filter at `2r` (`half_band`: the band up to `pass`
+/// kept, its images out from `r - pass`), times 2. An even output is the input frame
+/// itself, an odd one the filter's sum between; centred, as the decimator: output `2j`
+/// is input `j`.
+struct Doubling {
+    /// The taps at odd distances 1, 3, 5 … (of the output), times 2.
+    taps: Vec<f32>,
+    /// Interleaved stereo input; `buf[0]` is input frame `base` (negative: the silence
+    /// before the stream).
+    buf: Vec<f32>,
+    base: i64,
+    /// Input frames whose two outputs are made.
+    made: u64,
+}
+
+impl Doubling {
+    fn new(r: f64, pass: f64) -> Self {
+        let taps: Vec<f32> = half_band(r, pass)
+            .iter()
+            .map(|&t| (2.0 * t) as f32)
+            .collect();
+        let n = taps.len();
+        Self {
+            taps,
+            buf: vec![0.0; 2 * n],
+            base: -(n as i64),
+            made: 0,
+        }
+    }
+
+    fn push(&mut self, input: &[f32]) {
+        self.buf.extend_from_slice(input);
+    }
+
+    /// The output frames the input now allows, onto `out`.
+    fn run(&mut self, out: &mut Vec<f32>) {
+        let n = self.taps.len() as i64;
+        let have = self.base + (self.buf.len() / 2) as i64;
+        loop {
+            // output 2j + 1 sums inputs j - i and j + 1 + i, i < n
+            let j = self.made as i64;
+            if j + n >= have {
+                break;
+            }
+            let at = (j - self.base) as usize;
+            out.push(self.buf[2 * at]);
+            out.push(self.buf[2 * at + 1]);
+            let (mut l, mut r) = (0f32, 0f32);
+            for (i, &t) in self.taps.iter().enumerate() {
+                let (a, b) = (2 * (at - i), 2 * (at + 1 + i));
+                l += t * (self.buf[a] + self.buf[b]);
+                r += t * (self.buf[a + 1] + self.buf[b + 1]);
+            }
+            out.push(l);
+            out.push(r);
+            self.made += 1;
+        }
+        // let go of the input no output reaches any more
+        let drop = (self.made as i64 - n - self.base).max(0) as usize;
+        if drop > 4096 {
+            self.buf.drain(..2 * drop);
+            self.base += drop as i64;
+        }
     }
 }
 
@@ -1334,8 +1451,8 @@ mod tests {
         let l = pack(&modulate(1000.0, 0.5, rate, bits, 0.0), false);
         let r = pack(&modulate(5000.0, 0.25, rate, bits, 1.0), false);
         let pairs: Vec<u8> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
-        for (times, want) in [(0, 88_200), (1, 44_100)] {
-            let mut p = RawPcm::halved(rate, times);
+        for want in [88_200, 44_100, 176_400, 352_800, 1_411_200] {
+            let mut p = RawPcm::at(rate, want).expect("a rate it makes");
             assert_eq!(p.rate(), want);
             let mut out = Vec::new();
             for c in pairs.chunks(9_999) {
@@ -1353,6 +1470,60 @@ mod tests {
             assert!(20.0 * (el / al).log10() < -50.0, "{want}");
             assert!(20.0 * (er / ar).log10() < -50.0, "{want}");
         }
+    }
+
+    #[test]
+    fn doubling_keeps_the_frames_and_takes_out_the_images() {
+        // the stream's frames are every other one at twice the rate, exactly
+        let rate = 2 * DSD64;
+        let bits = rate as usize / 8;
+        let l = pack(&modulate(1000.0, 0.5, rate, bits, 0.0), false);
+        let pairs: Vec<u8> = l.iter().flat_map(|&a| [a, a]).collect();
+        let (mut one, mut two) = (RawPcm::new(rate), RawPcm::at(rate, 176_400).unwrap());
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        one.push(&pairs, &mut a);
+        two.push(&pairs, &mut b);
+        let n = (b.len() / 4).min(a.len() / 2);
+        assert!(n > 10_000);
+        for k in 0..n {
+            assert_eq!(
+                [a[2 * k], a[2 * k + 1]],
+                [b[4 * k], b[4 * k + 1]],
+                "frame {k}"
+            );
+        }
+        // a tone near the top of the band: its image (88.2 kHz less it) is gone
+        let mut d = Doubling::new(176_400.0, PASS * 88_200.0);
+        let x: Vec<f32> = (0..88_200)
+            .flat_map(|i| {
+                let v = (0.9 * (2.0 * PI * 39_000.0 * i as f64 / 88_200.0).sin()) as f32;
+                [v, v]
+            })
+            .collect();
+        let mut y = Vec::new();
+        d.push(&x);
+        d.run(&mut y);
+        // amplitudes under a Hann window (its sidelobes fall fast: the tone does not leak
+        // into the image's bin, as it would into a plain fit)
+        let level = |f: f64| {
+            let n = y.len() / 2;
+            let (mut re, mut im, mut w_sum) = (0f64, 0f64, 0f64);
+            for k in 0..n {
+                let w = 0.5 - 0.5 * (2.0 * PI * k as f64 / n as f64).cos();
+                let ph = 2.0 * PI * f * k as f64 / 176_400.0;
+                re += w * f64::from(y[2 * k]) * ph.cos();
+                im += w * f64::from(y[2 * k]) * ph.sin();
+                w_sum += w;
+            }
+            2.0 * (re * re + im * im).sqrt() / w_sum
+        };
+        let (tone, image) = (level(39_000.0), level(49_200.0));
+        eprintln!(
+            "tone {tone:.6}, image {:.1} dB",
+            20.0 * (image / tone).log10()
+        );
+        assert!((tone - 0.9).abs() < 1e-3);
+        assert!(20.0 * (image / tone).log10() < -110.0);
     }
 
     #[test]

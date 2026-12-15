@@ -1,7 +1,8 @@
 //! What a device is opened with for a stream: PCM at the source's own rate and never
 //! narrower than its samples, DSD native or as DoP — never resampled.
 
-use crate::alsa::{self, Format};
+use crate::format::Format;
+use crate::hw;
 use crate::stream::Kind;
 use anyhow::{Result, bail};
 
@@ -166,8 +167,8 @@ pub fn forced(kind: Kind, format: Format) -> Out {
 }
 
 /// Opens the device for `out`.
-pub fn open(path: &str, out: Out) -> Result<alsa::Pcm> {
-    alsa::Pcm::open(path, out.format, 2, out.rate, BUFFER_US, PERIOD_US)
+pub fn open(path: &str, out: Out) -> Result<hw::Pcm> {
+    hw::Pcm::open(path, out.format, 2, out.rate, BUFFER_US, PERIOD_US)
 }
 
 /// The first of `formats` the device takes at its rate (`rate(format)`); an error: the
@@ -179,7 +180,7 @@ fn pick(
 ) -> Result<Option<(Format, u32)>> {
     for &f in formats {
         let r = rate(f);
-        if alsa::takes(path, f, 2, r)? {
+        if hw::takes(path, f, 2, r)? {
             return Ok(Some((f, r)));
         }
     }

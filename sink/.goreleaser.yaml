@@ -2,8 +2,9 @@
 # quasar-sink's release (the tag sink-v<version>, the version of sink/Cargo.toml), by
 # GoReleaser from the repository's root (.github/workflows/release.yml):
 #   goreleaser release -f sink/.goreleaser.yaml --clean --skip=validate
-# the static Linux programs (arm64 — Raspberry Pi, amd64), SHA256SUMS and install.sh with
-# their sums, published as the latest release, so that
+# the static Linux programs (arm64 — Raspberry Pi, amd64), the macOS ones (arm64, amd64; in
+# a .tar.gz) and the Windows one (amd64, with ASIO — GPLv3; in a .zip), SHA256SUMS and
+# install.sh with the Linux programs' sums, published as the latest release, so that
 #   curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
 # installs exactly these programs (sink/README.md). Locally, without publishing:
 #   goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate
@@ -39,11 +40,53 @@ builds:
       - AR_aarch64_unknown_linux_musl=llvm-ar
       - CC_x86_64_unknown_linux_musl=clang
       - AR_x86_64_unknown_linux_musl=llvm-ar
+  # macOS and Windows: cross-built by cargo-zigbuild (Zig the C compiler of ring and the
+  # linker; no macOS SDK needed — CoreAudio is opened at run time); macOS 11 and later
+  - id: quasar-sink-macos
+    builder: rust
+    dir: .
+    binary: quasar-sink
+    command: zigbuild
+    flags: [--release, --locked, --package=quasar-sink]
+    targets: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      - MACOSX_DEPLOYMENT_TARGET=11.0
+  - id: quasar-sink-windows
+    builder: rust
+    dir: .
+    binary: quasar-sink
+    command: zigbuild
+    flags: [--release, --locked, --package=quasar-sink]
+    targets: [x86_64-pc-windows-gnu]
 
 archives:
-  # the programs as they are, under the names install.sh asks for
-  - formats: [binary]
+  # Linux: the programs as they are, under the names install.sh asks for
+  - id: linux
+    ids: [quasar-sink]
+    formats: [binary]
     name_template: "quasar-sink-{{ .Os }}-{{ .Arch }}"
+  # macOS: the program and its documents
+  - id: macos
+    ids: [quasar-sink-macos]
+    formats: [tar.gz]
+    name_template: "quasar-sink-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - { src: sink/README.md, dst: README.md }
+      - { src: sink/README.uk.md, dst: README.uk.md }
+      - { src: sink/README.ru.md, dst: README.ru.md }
+  # Windows: the program (GPLv3: it has the ASIO host), the licenses, the notice
+  - id: windows
+    ids: [quasar-sink-windows]
+    formats: [zip]
+    name_template: "quasar-sink-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - { src: sink/LICENSE-GPL-3.0, dst: LICENSE-GPL-3.0 }
+      - { src: sink/deploy/NOTICE-windows.txt, dst: NOTICE.txt }
+      - { src: sink/README.md, dst: README.md }
+      - { src: sink/README.uk.md, dst: README.uk.md }
+      - { src: sink/README.ru.md, dst: README.ru.md }
 
 checksum:
   name_template: SHA256SUMS
@@ -72,5 +115,6 @@ release:
   name_template: 'quasar-sink {{ trimprefix .Tag "sink-v" }}'
   make_latest: true
   header: |
-    quasar-sink {{ trimprefix .Tag "sink-v" }}: static Linux programs (arm64 — Raspberry Pi, amd64) and install.sh. Install or upgrade:
-    `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh` (sink/README.md).
+    quasar-sink {{ trimprefix .Tag "sink-v" }}: static Linux programs (arm64 — Raspberry Pi, amd64) and install.sh, macOS (arm64, amd64) and Windows (amd64) programs. Install or upgrade on Linux:
+    `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh`; macOS and Windows — sink/README.md.
+    The Windows program includes an ASIO host and is distributed under the GNU GPL v3 (its source: this repository); the rest of quasar-sink is MIT. ASIO is a registered trademark of Steinberg Media Technologies GmbH.

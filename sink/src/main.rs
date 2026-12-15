@@ -2,57 +2,131 @@
 //!
 //! The engine (audiocore) decodes natively; PCM goes to the device at the source's own
 //! rate and depth (no resampling, no volume in software), DSD as it is — native DSD
-//! (`DSD_U32_BE` …) or DoP. Linux, ALSA `hw:` devices (exclusive).
+//! (`DSD_U32_BE` …) or DoP. Linux — ALSA `hw:` devices; macOS — CoreAudio in hog mode
+//! (DSD as DoP); Windows — WASAPI exclusive (DSD as DoP). Always exclusive.
 //!
 //! `serve` plays what the site's player sends over the network (its worklet's protocol
 //! on a WebSocket, see `serve`); `play` plays a local file, `caps` tells what a device
 //! takes, `send` plays a local file through a `serve` (a check).
-#![deny(unsafe_code)] // only `alsa` allows it, for the device's ioctls
+#![deny(unsafe_code)] // only the outputs allow it (ioctls, CoreAudio, COM), `ring` and `net`
 
 #[global_allocator]
 static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
+#[cfg(target_os = "linux")]
 mod alsa;
+#[cfg(windows)]
+mod asio;
+#[cfg(target_os = "macos")]
+mod coreaudio;
+#[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
+mod win;
+// the system's output, one interface (see `format`)
+#[cfg(target_os = "linux")]
+pub(crate) use alsa as hw;
+#[cfg(target_os = "macos")]
+pub(crate) use coreaudio as hw;
+#[cfg(windows)]
+pub(crate) use win as hw;
+
 mod client;
 mod device;
 mod fetch;
+mod format;
+#[cfg(unix)]
 mod mdns;
+#[cfg(unix)]
 mod net;
 mod out;
+mod ring;
 mod serve;
 mod source;
 mod stream;
 mod vis;
 
-use alsa::Format;
 use anyhow::{Context, Result, bail};
 use device::DsdMode;
+use format::Format;
 use source::Source;
 use std::io::Write;
 use stream::Kind;
 
-const USAGE: &str = "\
-quasar-sink — звук плеера прямо на ЦАП, бит в бит
+/// Where things are by default on each system: the device, the address listened on (a
+/// computer's own player: only itself; the Pi's: the home network), mDNS, the token.
+#[cfg(target_os = "linux")]
+mod defaults {
+    pub fn listen() -> String {
+        format!("[::]:{}", crate::serve::PORT)
+    }
+    pub const MDNS: bool = true;
+    pub fn token_file() -> String {
+        "/etc/quasar-sink/token".into()
+    }
+}
+#[cfg(not(target_os = "linux"))]
+mod defaults {
+    pub fn listen() -> String {
+        format!("127.0.0.1:{}", crate::serve::PORT)
+    }
+    pub const MDNS: bool = false;
+    /// The user's own folder: `~/Library/Application Support/quasar-sink` (macOS),
+    /// `%LOCALAPPDATA%\\quasar-sink` (Windows).
+    pub fn token_file() -> String {
+        #[cfg(target_os = "macos")]
+        let dir = std::env::var("HOME").map(|h| format!("{h}/Library/Application Support"));
+        #[cfg(windows)]
+        let dir = std::env::var("LOCALAPPDATA");
+        let dir = dir.unwrap_or_else(|_| ".".into());
+        std::path::Path::new(&dir)
+            .join("quasar-sink")
+            .join("token")
+            .to_string_lossy()
+            .into_owned()
+    }
+}
 
+fn usage() -> String {
+    let (dev, listen, token) = (hw::DEFAULT, defaults::listen(), defaults::token_file());
+    let mdns = if defaults::MDNS { "auto" } else { "off" };
+    format!(
+        "\
+quasar-sink {version} — звук плеера прямо на ЦАП, бит в бит ({out})
+
+  quasar-sink devices
+      устройства вывода: что писать в --device (USB — с пометкой)
   quasar-sink caps [устройство]
-      что принимает устройство: форматы, каналы, частоты (по умолчанию hw:0,0)
-  quasar-sink play <файл> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
+      что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
+  quasar-sink play <файл> [--device <устройство>] [--dsd native|dop|auto]
                    [--dump <файл>] [--format <формат>]
       играет файл: PCM — на его частоте и разрядности, DSD — как есть;
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
-  quasar-sink serve [--listen [::]:7700] [--device hw:0,0] [--dsd native|dop|auto]
-                    [--token-file /etc/quasar-sink/token] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
-      служба: играет то, что шлёт плеер сайта по сети (WebSocket, IPv6 и IPv4); ЦАП
-      занимает, только пока играет; по mDNS отвечает как <имя>.local (по умолчанию
-      quasar-<хост>); --dump — звук в файл вместо ЦАП (проверка), --realtime —
-      в темпе ЦАПа (с ним проверяются позиция и звук анализатора)
-  quasar-sink token --new <файл>
-      новый токен спаривания в файл (только владельцу, 0600)
+  quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|auto]
+                    [--token-file <файл>] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
+      служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
+      играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
+      вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token}
+  quasar-sink token --new [<файл>]
+      новый токен спаривания в файл (только владельцу)
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink --version
-";
+
+  Устройство: {devices}
+",
+        version = env!("CARGO_PKG_VERSION"),
+        out = hw::NAME,
+        devices = DEVICE_HELP,
+    )
+}
+
+#[cfg(target_os = "linux")]
+const DEVICE_HELP: &str = "hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n> (ALSA, монопольно)";
+#[cfg(not(target_os = "linux"))]
+const DEVICE_HELP: &str =
+    "default (системное), id из devices или часть названия (монопольно; DSD — DoP)";
 
 fn main() {
     if let Err(e) = run() {
@@ -64,25 +138,36 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("caps") => caps(args.get(1).map_or("hw:0,0", String::as_str)),
+        Some("devices") => {
+            devices();
+            Ok(())
+        }
+        Some("caps") => caps(args.get(1).map_or(hw::DEFAULT, String::as_str)),
         Some("play") => play(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
         Some("token") => match args.get(1..).unwrap_or_default() {
-            [flag, file] if flag == "--new" => {
+            [flag, rest @ ..] if flag == "--new" && rest.len() <= 1 => {
+                let file = rest.first().cloned().unwrap_or_else(defaults::token_file);
+                if let Some(dir) = std::path::Path::new(&file).parent()
+                    && !dir.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(dir)
+                        .with_context(|| format!("{}: не создаётся", dir.display()))?;
+                }
                 // not printed: a terminal's history and logs keep what is shown
-                serve::write_token(file)?;
-                println!("новый токен — в {file} (показать: cat {file})");
+                serve::write_token(&file)?;
+                println!("новый токен — в {file}");
                 Ok(())
             }
-            _ => bail!("quasar-sink token --new <файл>"),
+            _ => bail!("quasar-sink token --new [<файл>]"),
         },
         Some("--version" | "version") => {
             println!("quasar-sink {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => {
-            print!("{USAGE}");
+            print!("{}", usage());
             Ok(())
         }
     }
@@ -94,9 +179,42 @@ const RATES: [u32; 14] = [
     1_411_200, 1_536_000, 2_822_400, 3_072_000,
 ];
 
+fn devices() {
+    let all = hw::list();
+    if all.is_empty() {
+        println!("устройств вывода нет");
+    }
+    for d in all {
+        let mut tags = Vec::new();
+        if d.usb {
+            tags.push("USB");
+        }
+        if d.default {
+            tags.push("по умолчанию");
+        }
+        let tags = if tags.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", tags.join(", "))
+        };
+        println!("{}{tags}\n    --device {}", d.name, quote(&d.spec));
+    }
+}
+
+/// `s` as one shell argument (quoted when it has more than letters and `:,.-_=`).
+fn quote(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || ":,.-_=".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("\"{s}\"")
+    }
+}
+
 fn caps(spec: &str) -> Result<()> {
-    let path = alsa::device_path(spec)?;
-    let c = alsa::caps(&path)?;
+    let path = hw::device_path(spec)?;
+    let c = hw::caps(&path)?;
     println!("{spec} ({path})");
     println!(
         "  каналы: {}–{}, частота: {}–{} Гц",
@@ -105,7 +223,7 @@ fn caps(spec: &str) -> Result<()> {
     for f in &c.formats {
         let rates: Vec<String> = RATES
             .iter()
-            .filter(|&&r| alsa::takes(&path, *f, 2, r).unwrap_or(false))
+            .filter(|&&r| hw::takes(&path, *f, 2, r).unwrap_or(false))
             .map(|r| r.to_string())
             .collect();
         println!("  {:<11} {}", f.name(), rates.join(" "));
@@ -115,7 +233,7 @@ fn caps(spec: &str) -> Result<()> {
 
 /// Where the sound goes: the device, or a file (`--dump`).
 enum Sink {
-    Device(alsa::Pcm, u32),
+    Device(hw::Pcm, u32),
     Dump(std::io::BufWriter<std::fs::File>),
 }
 
@@ -130,7 +248,7 @@ impl Sink {
 
 fn play(args: &[String]) -> Result<()> {
     let mut file = None;
-    let mut device = "hw:0,0".to_string();
+    let mut device = hw::DEFAULT.to_string();
     let mut mode = DsdMode::Auto;
     let mut dump = None;
     let mut format = None;
@@ -174,13 +292,13 @@ fn play(args: &[String]) -> Result<()> {
     let out = match (&dump, format) {
         (_, Some(f)) => device::forced(kind, f),
         (Some(_), None) => device::assume(kind, mode),
-        (None, None) => device::choose(&alsa::device_path(&device)?, kind, mode)?,
+        (None, None) => device::choose(&hw::device_path(&device)?, kind, mode)?,
     };
     let mut sink = match &dump {
         Some(d) => Sink::Dump(std::io::BufWriter::new(
             std::fs::File::create(d).with_context(|| format!("{d}: не создаётся"))?,
         )),
-        None => Sink::Device(device::open(&alsa::device_path(&device)?, out)?, 0),
+        None => Sink::Device(device::open(&hw::device_path(&device)?, out)?, 0),
     };
     let what = match kind {
         Kind::Pcm { rate, bits } => format!(
@@ -196,11 +314,11 @@ fn play(args: &[String]) -> Result<()> {
     };
     let to = match &sink {
         Sink::Device(p, _) => format!(
-            "{device}: {}, буфер {} кадров, период {}, ALSA {}",
+            "{}, буфер {} кадров, период {}, {}",
             out.describe(),
             p.buffer,
             p.period,
-            p.protocol()
+            p.describe()
         ),
         Sink::Dump(_) => format!("{}: {}", dump.as_deref().unwrap_or(""), out.describe()),
     };
@@ -265,20 +383,17 @@ fn play(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The default token file of the service.
-const TOKEN_FILE: &str = "/etc/quasar-sink/token";
-
 fn serve(args: &[String]) -> Result<()> {
     let mut o = serve::Options {
-        listen: format!("[::]:{}", serve::PORT),
-        device: "hw:0,0".into(),
+        listen: defaults::listen(),
+        device: hw::DEFAULT.into(),
         mode: DsdMode::Auto,
         token: String::new(),
         dump: None,
         realtime: false,
-        mdns: Some(mdns::default_label()),
+        mdns: defaults::MDNS.then(serve::default_label),
     };
-    let mut token_file = TOKEN_FILE.to_string();
+    let mut token_file = defaults::token_file();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
@@ -292,8 +407,8 @@ fn serve(args: &[String]) -> Result<()> {
             "--mdns" => {
                 o.mdns = match value()?.as_str() {
                     "off" => None,
-                    "auto" => Some(mdns::default_label()),
-                    l if mdns::valid_label(l) => Some(l.to_string()),
+                    "auto" => Some(serve::default_label()),
+                    l if serve::valid_label(l) => Some(l.to_string()),
                     l => bail!("--mdns: имя из a–z, 0–9 и «-» (до 63), не «{l}»"),
                 }
             }
@@ -310,7 +425,7 @@ fn serve(args: &[String]) -> Result<()> {
 fn send(args: &[String]) -> Result<()> {
     let mut url = None;
     let mut file = None;
-    let mut token_file = TOKEN_FILE.to_string();
+    let mut token_file = defaults::token_file();
     let mut pause = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {

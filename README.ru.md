@@ -7,7 +7,7 @@
 | Часть | Что это |
 |-------|---------|
 | [`audiocore`](audiocore/README.ru.md) | Звуковой движок плеера (Rust → WebAssembly), бесшовно, файлы качаются кусками (маленькие файлы чипов и модулей — целиком): MP3, FLAC, WAV, DSD (DSF, DFF, DST), Ogg Vorbis и Opus, AAC (LC, HE-AAC v1 и v2); трекерные модули (MOD, XM, S3M, IT, на xmrsplayer), AY-музыка ZX Spectrum (PT3 и TurboSound, PT2, PT1, STC, ST3, ST1, STP, SQT, ASC, AS0, `.ay` с его кодом Z80, дампы PSG, YM, VTX, AYC), TFC, E-Tracker (SAA1099), VGM для чипов OPL, MIDI на SoundFont; сверен с эталонными декодерами и плеерами ([результаты](audiocore/RESULTS.ru.md)) |
-| [`quasar-sink`](sink/README.ru.md) | Звук плеера прямо на ЦАП, бит в бит (Linux ALSA `hw:`, без libasound): PCM на частоте и разрядности источника, DSD — native или DoP. Для Raspberry Pi с ЦАП на I2S (GentooPlayer) и USB-ЦАП на компьютере; плеер сайта будет слать ему звук по сети и через расширение браузера. |
+| [`quasar-sink`](sink/README.ru.md) | Звук плеера прямо на ЦАП, бит в бит (Linux ALSA `hw:`, macOS CoreAudio в режиме hog, Windows WASAPI exclusive и ASIO — программа для Windows под GPLv3): PCM на частоте и разрядности источника, DSD — native или DoP. Для Raspberry Pi с ЦАП на I2S (GentooPlayer) и USB-ЦАП на компьютере; плеер сайта будет слать ему звук по сети и через расширение браузера. |
 | [`qlog`](qlog/) | Строки журнала: время UTC, знак, сообщение (как у программ сайта). |
 
 ## Сборка

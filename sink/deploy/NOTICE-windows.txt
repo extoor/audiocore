@@ -1,0 +1,13 @@
+quasar-sink for Windows
+
+This program includes a host of the ASIO interface, written to the interface definitions of
+the Steinberg ASIO SDK, which is used under its GNU General Public License version 3 option.
+This Windows program as a whole is therefore distributed under the GNU General Public
+License version 3 (LICENSE-GPL-3.0). Its complete source code is at
+https://github.com/extoor/audiocore (sink/), the same version as this program's tag.
+quasar-sink's own code is also available under the MIT License (LICENSE); the file
+sink/src/asio.rs is GPL-3.0-only.
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
+This program comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law.

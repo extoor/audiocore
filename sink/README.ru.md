@@ -4,24 +4,35 @@
 
 Звук плеера прямо на аудиоустройство, бит в бит: движок (`audiocore`) декодирует нативно,
 PCM идёт на собственной частоте и разрядности источника (без пересчёта, без громкости в
-цифре), DSD — как есть: native DSD или DoP. Linux, устройства ALSA `hw:`, монопольно; без
-libasound (файл устройства и его ioctl), одна статическая программа.
+цифре), DSD — как есть: native DSD или DoP. Всегда монопольно, одна программа, вокруг
+которой ничего не нужно ставить:
+
+- Linux — устройства ALSA `hw:`, без libasound (файл устройства и его ioctl), статическая;
+  native DSD, где его даёт драйвер (USB-ЦАПы на XMOS, Amanero …), иначе DoP;
+- macOS — CoreAudio в режиме hog, физический формат устройства — под трек; DSD как DoP
+  (native DSD в CoreAudio нет);
+- Windows — WASAPI exclusive (PCM бит в бит, DSD как DoP) и ASIO-драйверы производителей
+  ЦАПов (native DSD, где его даёт драйвер; программа для Windows — под GPLv3, ниже).
 
 Играет то, что плеер сайта шлёт по сети (`serve`: «Выход» плеера на устройство, п. 18
-дорожной карты в `CLAUDE.md`), локальный файл (`play`) и говорит, что принимает
-устройство (`caps`).
+дорожной карты в `CLAUDE.md`), локальный файл (`play`), показывает устройства (`devices`)
+и говорит, что принимает устройство (`caps`).
 
 ```
 quasar-sink serve [--listen [::]:7700] [--device hw:CARD=DAC,DEV=0]
                   [--dsd native|dop|auto] [--token-file /etc/quasar-sink/token]
                   [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
-quasar-sink token --new <файл>
+quasar-sink token --new [<файл>]
 quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
+quasar-sink devices
 quasar-sink caps [hw:CARD=DAC,DEV=0]
 quasar-sink play <файл> [--device hw:CARD=DAC,DEV=0] [--dsd native|dop|auto]
                         [--dump <файл>] [--format <формат>]
 ```
 
+- `devices` показывает выходы и что написать в `--device` для каждого (USB — с пометкой).
+  Linux: `hw:CARD=<id>,DEV=<n>`; macOS: UID устройства, `default` или часть названия;
+  Windows: id выхода, `default`, часть названия или `asio:<драйвер>` для драйвера ASIO.
 - `caps` открывает устройство на миг (ничего не играет): его форматы, каналы и какие из
   распространённых частот оно принимает для каждого формата. Занятое устройство —
   сообщение, не отбирается.
@@ -163,6 +174,49 @@ HTTPS нельзя открывать `ws://` в локальную сеть (с
 дальше после неё и после перемотки; кадры приходят примерно за 0,45 с до того, как их
 слышно, и запускаются вовремя; вывод устройства — бит в бит, как и был.
 
+## На компьютере: macOS и Windows
+
+Плеер сайта — в браузере, ЦАП — на USB этого компьютера: `quasar-sink serve` работает здесь
+и слушает только этот компьютер (`127.0.0.1:7700`; без mDNS); расширение браузера говорит с
+ним, как с Raspberry Pi, — адрес устройства `ws://127.0.0.1:7700`. Плеер показывает его в
+«Выходе» и играет на ЦАП бит в бит.
+
+1. Скачать из последнего выпуска: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) или
+   `-darwin-amd64.tar.gz` (Intel), `quasar-sink-windows-amd64.zip`; распаковать.
+2. `quasar-sink devices` — ЦАП и его `--device`; `quasar-sink caps <устройство>` — что он
+   принимает.
+3. `quasar-sink token --new` — токен спаривания, в папке пользователя
+   (`~/Library/Application Support/quasar-sink/token`,
+   `%LOCALAPPDATA%\quasar-sink\token`).
+4. `quasar-sink serve --device <устройство>` — пусть работает (пока в терминале; службой —
+   потом: Homebrew и `brew services` на macOS).
+5. В расширении: устройство, например, `Mac: <ЦАП>`, адрес `ws://127.0.0.1:7700`, токен из
+   шага 3.
+
+macOS: программы не подписаны разработчиком (только ad hoc, как обязана каждая программа
+arm64). Скачанные браузером система помещает в карантин — снять один раз:
+`xattr -d com.apple.quarantine quasar-sink`; скачанные `curl` — ничего не нужно. Устройство
+занимается в режиме hog, пока играет (другие программы тогда не слышны), и на паузе
+возвращается с прежним форматом. Громкость остаётся, как была: поставить на максимум ручкой
+ЦАПа или в «Настройке Audio-MIDI» — громкость CoreAudio меняет отсчёты.
+
+Windows: WASAPI exclusive нужна галочка «Разрешить приложениям использовать устройство в
+монопольном режиме» (свойства устройства, «Дополнительно»; по умолчанию включена); native
+DSD — только через ASIO-драйвер производителя ЦАПа (`quasar-sink devices` показывает их как
+`ASIO: <драйвер>`; `--device asio:<драйвер>`) — там программа пробует native DSD, иначе
+DoP; устройства WASAPI — DoP.
+
+### ASIO и лицензия программы для Windows
+
+Хост ASIO (`sink/src/asio.rs`) написан по описаниям интерфейса из Steinberg ASIO SDK, у
+которого двойная лицензия: проприетарная Steinberg или GNU GPL версии 3. Мы берём GPLv3.
+Поэтому `sink/src/asio.rs` — GPL-3.0-only, а программа для Windows, в которую он входит,
+распространяется под GPLv3 (`sink/LICENSE-GPL-3.0`, `NOTICE.txt` в zip); её полные исходники —
+этот репозиторий. Остальной quasar-sink и программы для Linux и macOS остаются под MIT.
+Steinberg на этом пути ничего не должны (ни договора, ни платы); логотип ASIO не используем.
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
 ## Установка (служба Linux)
 
 Одной строкой, от root (Raspberry Pi с GentooPlayer или любой Linux с OpenRC или systemd):
@@ -202,7 +256,9 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 
 Выпуски — все через GoReleaser (workflow `release`, какой — говорит тег):
 - `sink-v<версия>` (версия из `sink/Cargo.toml`) — `sink/.goreleaser.yaml` собирает
-  статические программы для arm64 и amd64, SHA256SUMS и `install.sh` с их суммами
+  статические программы Linux для arm64 и amd64, программы macOS (arm64, amd64; `.tar.gz`)
+  и Windows (amd64; `.zip` с лицензиями и `NOTICE.txt`) — эти две кросс-сборкой
+  cargo-zigbuild (Zig, `.github/zig.sh`) —, SHA256SUMS и `install.sh` с суммами Linux
   (`sink/deploy/install-sums.sh`) и публикует их как последний выпуск;
 - `extension-v<версия>` (версия из `sink/extension/manifest.json`) —
   `sink/extension/.goreleaser.yaml`: zip расширения и SHA256SUMS, никогда не последний
@@ -221,6 +277,14 @@ GoReleaser без Pro принимает только теги semver без п�
 Многоканальные источники пока сводятся в стерео (не бит в бит).
 
 ## Сборка
+
+macOS и Windows — с Linux (как в выпуске; Zig и cargo-zigbuild — `.github/zig.sh`; SDK macOS
+не нужен, CoreAudio открывается во время работы):
+
+```
+MACOSX_DEPLOYMENT_TARGET=11.0 cargo zigbuild --release -p quasar-sink --target aarch64-apple-darwin
+cargo zigbuild --release -p quasar-sink --target x86_64-pc-windows-gnu
+```
 
 Для Raspberry Pi (aarch64, статически; библиотека C для aarch64 не нужна — только clang и
 `llvm-ar` для ring, TLS загрузок):

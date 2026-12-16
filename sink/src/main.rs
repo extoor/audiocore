@@ -104,16 +104,18 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
   quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto] [--dsd-rate <кГц>|max]
-                   [--dsd-filter sharp|soft|minimum] [--dump <файл>] [--format <формат>]
+                   [--dsd-filter <фильтр>] [--dump <файл>] [--format <формат>]
       играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM:
       --dsd-rate 88.2 (по умолчанию), 176.4, 352.8, 705.6, 1411.2 или max — самая высокая,
-      какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536; --dsd-filter — фильтр:
-      sharp (по умолчанию: ровно до 40 кГц), soft (мягкий спад: ровно до 22 кГц, звон
-      втрое короче) или minimum (минимальная фаза: без звона до звука));
+      какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536; --dsd-filter — фильтр, слова
+      через «-»: sharp (по умолчанию: ровно до 40 кГц) или soft (мягкий спад: ровно до
+      22 кГц, звон втрое короче), linear (по умолчанию) или minimum (без звона до звука),
+      normal (по умолчанию) или wide (от 176,4 кГц и DSD128: полоса до 80 кГц, у DSD128 —
+      до 50), например wide-soft-minimum);
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
-                    [--dsd-rate <кГц>|max] [--dsd-filter sharp|soft|minimum] [--token-file <файл>]
+                    [--dsd-rate <кГц>|max] [--dsd-filter <фильтр>] [--token-file <файл>]
                     [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
@@ -291,7 +293,7 @@ fn play(args: &[String]) -> Result<()> {
     let mut way = DsdWay {
         mode: DsdMode::Auto,
         up: 1,
-        filter: device::Filter::Sharp,
+        filter: device::Filter::default(),
     };
     let mut dump = None;
     let mut format = None;
@@ -445,7 +447,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         dsd: DsdWay {
             mode: DsdMode::Auto,
             up: 1,
-            filter: device::Filter::Sharp,
+            filter: device::Filter::default(),
         },
         token: String::new(),
         dump: None,

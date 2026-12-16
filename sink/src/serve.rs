@@ -185,7 +185,8 @@ enum Cmd {
         /// device takes); none: as `--dsd-rate`.
         #[serde(default)]
         rate: Option<u32>,
-        /// The filter making it PCM (`sharp`, `soft`, `minimum`); none: as `--dsd-filter`.
+        /// The filter making it PCM, words as `--dsd-filter`'s (`wide-soft-minimum` …), the
+        /// choices not named as `--dsd-filter`; none: as `--dsd-filter`.
         #[serde(default)]
         filter: Option<String>,
     },
@@ -1662,7 +1663,8 @@ impl Player {
     /// DSD another way: what plays goes on that way (the device let go, as a pause does).
     fn dsd(&mut self, mode: Option<String>, rate: Option<u32>, filter: Option<String>) {
         let parsed = mode.as_deref().map(DsdMode::parse);
-        let filter = filter.map(|f| device::Filter::parse(&f).ok_or(()));
+        // the choices named; the rest as `--dsd-filter`
+        let filter = filter.map(|f| self.mode.filter.with_words(&f).ok_or(()));
         let ok = parsed.as_ref().is_none_or(Result::is_ok)
             && rate.is_none_or(DsdWay::up_ok)
             && filter.is_none_or(|f| f.is_ok());

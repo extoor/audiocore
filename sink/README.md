@@ -53,15 +53,19 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   kHz family's DSD at the same multiple, 96 … 1536; `max` — the highest the device takes; a
   rate it does not take — the next below): the same sound, made at that rate by half-band
   doublings (the band to 40 kHz flat, nothing from 48.2 kHz on, 120 dB), so the DAC's own
-  filters need not raise it. `--dsd-filter sharp|soft|minimum` (0.11.0): how the top of the
-  band rolls off — `sharp` (as said: flat to 40 kHz, nothing from 48.2; it rings at
-  44.1 kHz for ±0.3 ms, as much before a sound as after), `soft` (a slow roll-off: flat to
-  22.05 kHz, nothing from 66.15, ringing three times shorter; what lies between 44.1 and
-  66.15 kHz folds above 22.05; at 44.1/48 kHz there is no room for it: sharp there) or
-  `minimum` (the sharp one's magnitude with minimum phase: no ringing before a sound, all
-  of it after; the phase turns near the top of the band); all 120 dB where they stop, and
-  minimum phase costs a few per cent more (DSD512 to 88.2 kHz: 15.2% of an x86 core,
-  sharp 14.8, soft 14.0). `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
+  filters need not raise it. `--dsd-filter <filter>` (0.11.0): how the top of the band rolls off, three
+  choices in words with `-` between (`wide-soft-minimum`; what is not named — the first):
+  `sharp` (as said: flat to 40 kHz, nothing from 48.2; with linear phase it rings at
+  44.1 kHz for ±0.3 ms) or `soft` (a slow roll-off: flat to 22.05 kHz, nothing from 66.15,
+  ringing three times shorter; what lies between 44.1 and 66.15 kHz folds above 22.05; at
+  44.1/48 kHz there is no room for it: sharp there); `linear` or `minimum` (the same
+  magnitude with minimum phase: no ringing before a sound, all of it after; the phase turns
+  near the top of the band); `normal` or `wide` (at 176.4 kHz and up, from DSD128, the steep
+  part an octave up: DSD256 and faster flat to 80 kHz, nothing from 96.4 — soft: 44.1 and
+  132.3; DSD128 flat to 50 kHz, nothing from 60 — soft: 35 and 75; DSD64's noise rises from
+  25–30 kHz: normal there). All 120 dB where they stop; `out` says the one at work. Cost, %
+  of an x86 core: DSD512 to 88.2 kHz — sharp 14.2, soft 13.9, minimum 15.4; to 352.8 kHz
+  wide — 18.1, wide minimum 20.1; DSD128 to 352.8 kHz — 5.3, wide 8.4. `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
   for a rate the device does not take so; `auto` (the default) — native, else DoP, else
   PCM. A DAC that takes the PCM rate DoP needs but does not decode DoP plays it as loud
   noise: nothing tells, so choose DoP only for a DAC known to take it.
@@ -102,8 +106,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   is opened, not at each write (listing the outputs costs: 50 times a second it was).
 - DSD (0.7.0): `{ "t": "dsd", "mode", "rate" }` — `native`, `dop`, `pcm`, `auto` from now on
   (`null`: as `--dsd`), and (0.8.0) DSD made PCM at 88.2 kHz times `rate` (1, 2, 4, 8, 16;
-  0: the most the device takes; `null`: as `--dsd-rate`) by the `filter` (0.11.0: `sharp`,
-  `soft`, `minimum`; `null`: as `--dsd-filter`), answered `{ "t": "dsd", "mode", "rate",
+  0: the most the device takes; `null`: as `--dsd-rate`) by the `filter` (0.11.0: words as
+  `--dsd-filter`'s, a choice not named as `--dsd-filter`; `null`: as `--dsd-filter`), answered `{ "t": "dsd", "mode", "rate",
   "filter", "ok" }`; a DSD track playing goes on that way
   (the device let go and opened again). A new controller starts on `--dsd` again. DSD made
   PCM says its rate in `out` (`dsd`: bits a second a channel) and its filter (`filter`).

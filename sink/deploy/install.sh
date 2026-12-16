@@ -212,7 +212,7 @@ write_conf() {
         echo "# the name it answers for by mDNS, <name>.local (IPv4 and IPv6): auto — quasar-<host>; off"
         echo "QS_MDNS=\"$5\""
         if [ "$6" = openrc ]; then
-            echo "# real-time priority for the audio thread (it asks for 45)"
+            echo "# real-time priority for the audio thread (45) and the writer into the device (47)"
             echo 'rc_ulimit="-r 50"'
         fi
     } > "$1"

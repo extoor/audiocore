@@ -2,7 +2,9 @@
 //! by its link — a signed one for a closed section's file (the site checks it at each
 //! request, the session behind it, the limits), or the file's plain address. The bytes go
 //! straight into the stream, as the page's would; the page paces the requests as it
-//! paces its own (only what it asks for is fetched, one request a stream at a time).
+//! paces its own (only what it asks for is fetched, one request a stream at a time); with
+//! enough already ahead it says how fast (`pace`): DSD512 is 45 Mbit/s, and at the line's
+//! speed it held up the visitor's own requests to the site.
 //!
 //! Only the site the controller's extension let it on (`site` in `hello`): HTTPS (plain
 //! HTTP to this machine only — a site under development), its own origin, redirects only
@@ -11,10 +13,10 @@
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::Bytes;
 
-/// The most a request asks for (the page asks for 4 MB at most).
+/// The most a request asks for (the page asks for 16 MB at most).
 pub const MAX_RANGE: u64 = 32 << 20;
 /// Pieces of a body handed on as they come.
 const PIECE: usize = 64 << 10;
@@ -30,6 +32,22 @@ pub struct Done {
     pub got: u64,
     pub error: Option<String>,
     pub cancelled: bool,
+    /// Seconds from the request to its answer's head (the first byte).
+    pub ttfb: f64,
+}
+
+/// A request sent and its head read, the body not yet (see `open`).
+pub struct Opened {
+    res: Result<ureq::http::Response<ureq::Body>, String>,
+    /// Seconds waited for its head.
+    pub ttfb: f64,
+}
+
+impl Opened {
+    /// Answered (whatever the status).
+    pub fn ok(&self) -> bool {
+        self.res.is_ok()
+    }
 }
 
 /// The one HTTP agent (its connections are kept for the next requests: one TLS handshake
@@ -74,27 +92,57 @@ pub fn allowed(url: &str, site: &str) -> bool {
 
 /// Fetches bytes `from..=to` of `url`, handing them on in pieces (`give`) until done or
 /// `cancel` is set; what it ended with.
+/// `pace`: bytes a second at most (0: as fast as they come). (The service opens the
+/// next piece ahead, `open` and `read`; this is both at once.)
+#[cfg(test)]
 pub fn range(
     url: &str,
     from: u64,
     to: u64,
+    pace: u64,
     cancel: &Arc<AtomicBool>,
-    mut give: impl FnMut(Bytes) -> bool,
+    give: impl FnMut(Bytes) -> bool,
 ) -> Done {
-    let want = to.saturating_sub(from) + 1;
+    read(open(url, from, to), from, to, pace, cancel, give)
+}
+
+/// Sends the request for bytes `from..=to` and waits for its head: the next piece's,
+/// while the one before still comes (a server slow to answer costs its wait once, not at
+/// each piece).
+pub fn open(url: &str, from: u64, to: u64) -> Opened {
     let https = url.starts_with("https:");
-    let r = agent()
+    let at = Instant::now();
+    let res = agent()
         .get(url)
         .header("Range", format!("bytes={from}-{to}"))
         .config()
         .https_only(https)
         .build()
-        .call();
-    let mut res = match r {
+        .call()
+        .map_err(|e| e.to_string());
+    Opened {
+        res,
+        ttfb: at.elapsed().as_secs_f64(),
+    }
+}
+
+/// The body of an `open`ed request, as `range`.
+pub fn read(
+    opened: Opened,
+    from: u64,
+    to: u64,
+    pace: u64,
+    cancel: &Arc<AtomicBool>,
+    mut give: impl FnMut(Bytes) -> bool,
+) -> Done {
+    let want = to.saturating_sub(from) + 1;
+    let ttfb = opened.ttfb;
+    let mut res = match opened.res {
         Ok(res) => res,
         Err(e) => {
             return Done {
-                error: Some(e.to_string()),
+                error: Some(e),
+                ttfb,
                 ..Done::default()
             };
         }
@@ -102,6 +150,7 @@ pub fn range(
     let status = res.status().as_u16();
     let mut done = Done {
         status,
+        ttfb,
         ..Done::default()
     };
     // `bytes a-b/size`
@@ -118,7 +167,17 @@ pub fn range(
     }
     let mut body = res.body_mut().as_reader();
     let mut buf = vec![0u8; PIECE];
+    let began = Instant::now();
     while done.got < want {
+        // ahead of the pace: waits (in short naps, a cancel heard)
+        if pace > 0 {
+            let due = Duration::from_secs_f64(done.got as f64 / pace as f64);
+            let now = began.elapsed();
+            if due > now {
+                std::thread::sleep((due - now).min(Duration::from_millis(100)));
+                continue;
+            }
+        }
         if cancel.load(Ordering::Relaxed) {
             done.cancelled = true;
             return done;
@@ -146,13 +205,56 @@ pub fn range(
 mod tests {
     use super::*;
 
+    /// A paced request takes the time its pace says, not the line's.
+    #[test]
+    fn paced() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = vec![7u8; 1 << 20];
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let _ = c.read(&mut head).unwrap();
+            let n = body.len();
+            let h = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {n}\r\nContent-Range: bytes 0-{}/{n}\r\n\r\n",
+                n - 1
+            );
+            c.write_all(h.as_bytes()).unwrap();
+            let _ = c.write_all(&body);
+        });
+        let url = format!("http://127.0.0.1:{port}/a.dsf");
+        let t = Instant::now();
+        let mut got = 0;
+        let d = range(
+            &url,
+            0,
+            (1 << 20) - 1,
+            4 << 20,
+            &Arc::new(AtomicBool::new(false)),
+            |b| {
+                got += b.len();
+                true
+            },
+        );
+        let took = t.elapsed();
+        server.join().unwrap();
+        assert_eq!((d.status, d.got, got), (206, 1 << 20, 1 << 20));
+        // a quarter of a second for 1 MB at 4 MB/s (the last piece's wait is not needed)
+        assert!(
+            took >= Duration::from_millis(230) && took < Duration::from_millis(600),
+            "{took:?}"
+        );
+    }
+
     /// TLS (graviola, webpki-roots) against a real server: `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn over_https() {
         let url = "https://github.com/extoor/audiocore/releases/latest/download/install.sh";
         let mut got = Vec::new();
-        let d = range(url, 0, 9, &Arc::new(AtomicBool::new(false)), |b| {
+        let d = range(url, 0, 9, 0, &Arc::new(AtomicBool::new(false)), |b| {
             got.extend_from_slice(&b);
             true
         });

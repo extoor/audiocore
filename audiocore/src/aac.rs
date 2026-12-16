@@ -2480,7 +2480,7 @@ impl AacPush {
             self.taken += k;
             n += k;
         }
-        if self.pos > 1 << 20 {
+        if self.pos > (1 << 20).max(self.buf.len() / 2) {
             self.buf.drain(..self.pos);
             self.base += self.pos as u64;
             self.pos = 0;

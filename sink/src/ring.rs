@@ -1,12 +1,14 @@
 //! The device's buffer of the outputs that take their sound from a thread of the system
 //! (CoreAudio's IOProc, WASAPI's event): the audio thread writes into it and waits while
 //! it is full — as into ALSA, its blocking writes are the clock; the system's thread takes
-//! from it and never waits (no lock: one writer, one reader, the positions atomic).
+//! from it and never waits (no lock: one writer, one reader, the positions atomic). On
+//! ALSA it is the stage before the device's own buffer, which some drivers keep small
+//! (40 ms at 1411.2 kHz): our writer thread takes from it (`take`) into the device.
 //!
 //! As ALSA with our parameters: the sound starts once the buffer is full (or drained, at
 //! the end); emptied before its end (an underrun) the device plays silence, counted, until
 //! it is full again; `cut` throws away what is not played.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+#![cfg_attr(target_os = "linux", allow(dead_code))] // ALSA: `take`, not `read`
 #![allow(unsafe_code)] // the bytes shared by the two threads
 
 use anyhow::{Result, bail};
@@ -156,6 +158,39 @@ impl Ring {
         n
     }
 
+    /// The reader's side for a device with its own buffer (ALSA): as `read`, but running
+    /// empty is no underrun here — the device still plays what it holds, and it says when
+    /// it runs empty itself; what comes next goes on at once.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn take(&self, max: usize, mut take: impl FnMut(&[u8])) -> usize {
+        let mut r = self.read.load(Ordering::Relaxed);
+        let skip = self.skip.load(Ordering::Acquire);
+        if skip > r {
+            r = skip;
+            self.read.store(r, Ordering::Release);
+        }
+        if !self.playing.load(Ordering::Acquire) && !self.draining.load(Ordering::Acquire) {
+            return 0;
+        }
+        let w = self.written.load(Ordering::Acquire);
+        let n = ((w - r) as usize).min(max) / self.frame * self.frame;
+        if n == 0 {
+            return 0;
+        }
+        let at = (r % self.len()) as usize;
+        let first = n.min(self.buf.len() - at);
+        // SAFETY: bytes the writer has published and doesn't touch (see `Sync`)
+        unsafe {
+            let base = UnsafeCell::raw_get(self.buf.as_ptr()).cast_const();
+            take(std::slice::from_raw_parts(base.add(at), first));
+            if n > first {
+                take(std::slice::from_raw_parts(base, n - first));
+            }
+        }
+        self.read.store(r + n as u64, Ordering::Release);
+        n
+    }
+
     /// What is written and not played is thrown away; the next sound starts when the
     /// buffer is full again.
     pub fn cut(&self) {
@@ -239,6 +274,23 @@ mod tests {
         got.clear();
         ring.read(8, |b| got.extend_from_slice(b));
         assert_eq!(got, [5, 6, 7, 8]);
+    }
+
+    /// `take`: nothing before the start; running empty is no underrun, and what comes
+    /// next is taken at once.
+    #[test]
+    fn take_goes_on_after_running_empty() {
+        let ring = Ring::new(4, 1);
+        ring.write(&[1, 2], Duration::ZERO).unwrap();
+        assert_eq!(ring.take(8, |_| {}), 0, "not full yet");
+        ring.write(&[3, 4], Duration::ZERO).unwrap();
+        let mut got = Vec::new();
+        assert_eq!(ring.take(8, |b| got.extend_from_slice(b)), 4);
+        assert_eq!(ring.take(8, |_| {}), 0);
+        assert_eq!(ring.underruns(), 0);
+        ring.write(&[5], Duration::ZERO).unwrap();
+        assert_eq!(ring.take(8, |b| got.extend_from_slice(b)), 1);
+        assert_eq!(got, [1, 2, 3, 4, 5]);
     }
 
     /// Emptied while playing: an underrun, and silence until full again.

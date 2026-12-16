@@ -144,8 +144,9 @@ function permit(origin, tabId, had) {
     chrome.storage.local.set({ pending }).then(settle);
     return;
   }
-  chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => {});
+  // the note sent first (not awaited: the click still holds for the question)
   chrome.storage.local.set({ pending });
+  chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => {});
 }
 // the list as it is now (the background added the site while this window stayed open)
 chrome.storage.onChanged.addListener((c) => { if (c.sites) show(); });

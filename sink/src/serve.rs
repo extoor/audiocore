@@ -185,6 +185,9 @@ enum Cmd {
         /// device takes); none: as `--dsd-rate`.
         #[serde(default)]
         rate: Option<u32>,
+        /// The filter making it PCM (`sharp`, `soft`, `minimum`); none: as `--dsd-filter`.
+        #[serde(default)]
+        filter: Option<String>,
     },
     /// Play on this output (one of `outputs`' ids), or as started (`--device`): `null`.
     Output {
@@ -220,18 +223,20 @@ pub fn serve(o: Options) -> Result<()> {
         // looked up again at each opening: a DAC switched on later, or plugged in anew
         None => match crate::device::path(&o.device) {
             Ok(path) => qlog::info!(
-                "слушаю {}; устройство {} ({path}), DSD: {}, PCM ×{}",
+                "слушаю {}; устройство {} ({path}), DSD: {}, PCM ×{}, фильтр {}",
                 o.listen,
                 o.device,
                 o.dsd.mode.name(),
-                o.dsd.up
+                o.dsd.up,
+                o.dsd.filter.name()
             ),
             Err(e) => qlog::warn!(
-                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {}, PCM ×{}",
+                "слушаю {}; устройства {} сейчас нет ({e:#}), DSD: {}, PCM ×{}, фильтр {}",
                 o.listen,
                 o.device,
                 o.dsd.mode.name(),
-                o.dsd.up
+                o.dsd.up,
+                o.dsd.filter.name()
             ),
         },
     }
@@ -1185,7 +1190,7 @@ impl Player {
                 self.send(&v);
             }
             Cmd::Output { id } => self.output(id),
-            Cmd::Dsd { mode, rate } => self.dsd(mode, rate),
+            Cmd::Dsd { mode, rate, filter } => self.dsd(mode, rate, filter),
             Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
         }
     }
@@ -1583,8 +1588,9 @@ impl Player {
             "format": out.format.name(),
             "rate": out.rate,
             "dop": out.dop,
-            // DSD made PCM: its rate
+            // DSD made PCM: its rate, and the filter
             "dsd": out.dsd,
+            "filter": (out.dsd > 0).then(|| out.filter.name()),
         }));
         self.dev = Some(Dev {
             target,
@@ -1654,18 +1660,21 @@ impl Player {
     }
 
     /// DSD another way: what plays goes on that way (the device let go, as a pause does).
-    fn dsd(&mut self, mode: Option<String>, rate: Option<u32>) {
+    fn dsd(&mut self, mode: Option<String>, rate: Option<u32>, filter: Option<String>) {
         let parsed = mode.as_deref().map(DsdMode::parse);
-        let ok = parsed.as_ref().is_none_or(Result::is_ok) && rate.is_none_or(DsdWay::up_ok);
+        let filter = filter.map(|f| device::Filter::parse(&f).ok_or(()));
+        let ok = parsed.as_ref().is_none_or(Result::is_ok)
+            && rate.is_none_or(DsdWay::up_ok)
+            && filter.is_none_or(|f| f.is_ok());
+        let filter = filter.and_then(Result::ok);
+        let way = |mode| DsdWay {
+            mode,
+            up: rate.unwrap_or(self.mode.up),
+            filter: filter.unwrap_or(self.mode.filter),
+        };
         let said = match (ok, parsed) {
-            (true, Some(Ok(mode))) => Some(DsdWay {
-                mode,
-                up: rate.unwrap_or(self.mode.up),
-            }),
-            (true, None) if rate.is_some() => Some(DsdWay {
-                mode: self.mode.mode,
-                up: rate.unwrap_or(self.mode.up),
-            }),
+            (true, Some(Ok(mode))) => Some(way(mode)),
+            (true, None) if rate.is_some() || filter.is_some() => Some(way(self.mode.mode)),
             _ => None,
         };
         if ok && said != self.said {
@@ -1679,11 +1688,17 @@ impl Player {
                 self.pause();
             }
             let w = self.said.unwrap_or(self.mode);
-            qlog::info!("DSD: {}, PCM ×{}", w.mode.name(), w.up);
+            qlog::info!(
+                "DSD: {}, PCM ×{}, фильтр {}",
+                w.mode.name(),
+                w.up,
+                w.filter.name()
+            );
         }
         let mode = self.said.map(|w| w.mode.name());
         let rate = self.said.map(|w| w.up);
-        self.send(&json!({ "t": "dsd", "mode": mode, "rate": rate, "ok": ok }));
+        let filter = self.said.map(|w| w.filter.name());
+        self.send(&json!({ "t": "dsd", "mode": mode, "rate": rate, "filter": filter, "ok": ok }));
     }
 
     fn let_go(&mut self) {

@@ -46,7 +46,7 @@ pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
 
 /// DSD bytes (L, R in turn) to the device's format. `rest` keeps what does not make a
 /// whole frame yet (put in front next time); `marker`: DoP's, carried on; `pcm`: the
-/// filters making it PCM (for that DSD rate and PCM rate), with their state.
+/// filters making it PCM (for that DSD rate, PCM rate and filter), with their state.
 pub struct Dsd {
     rest: Vec<u8>,
     marker: bool,
@@ -73,10 +73,10 @@ impl Dsd {
         if self
             .pcm
             .as_ref()
-            .is_none_or(|p| (p.0, p.1) != (out.dsd, out.rate))
+            .is_none_or(|p| (p.0, p.1, p.2.filter()) != (out.dsd, out.rate, out.filter))
         {
             // the device's rate is one `device::pcm_rates` gave: always one the filters make
-            let Some(p) = audiocore::dsd::RawPcm::at(out.dsd, out.rate) else {
+            let Some(p) = audiocore::dsd::RawPcm::with(out.dsd, out.rate, out.filter) else {
                 return;
             };
             self.pcm = Some((out.dsd, out.rate, p));

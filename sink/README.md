@@ -53,7 +53,15 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   kHz family's DSD at the same multiple, 96 … 1536; `max` — the highest the device takes; a
   rate it does not take — the next below): the same sound, made at that rate by half-band
   doublings (the band to 40 kHz flat, nothing from 48.2 kHz on, 120 dB), so the DAC's own
-  filters need not raise it. `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
+  filters need not raise it. `--dsd-filter sharp|soft|minimum` (0.11.0): how the top of the
+  band rolls off — `sharp` (as said: flat to 40 kHz, nothing from 48.2; it rings at
+  44.1 kHz for ±0.3 ms, as much before a sound as after), `soft` (a slow roll-off: flat to
+  22.05 kHz, nothing from 66.15, ringing three times shorter; what lies between 44.1 and
+  66.15 kHz folds above 22.05; at 44.1/48 kHz there is no room for it: sharp there) or
+  `minimum` (the sharp one's magnitude with minimum phase: no ringing before a sound, all
+  of it after; the phase turns near the top of the band); all 120 dB where they stop, and
+  minimum phase costs a few per cent more (DSD512 to 88.2 kHz: 15.2% of an x86 core,
+  sharp 14.8, soft 14.0). `--dsd native|dop|pcm|auto` (`off` = `pcm`): `native` and `dop` that way only, PCM
   for a rate the device does not take so; `auto` (the default) — native, else DoP, else
   PCM. A DAC that takes the PCM rate DoP needs but does not decode DoP plays it as loud
   noise: nothing tells, so choose DoP only for a DAC known to take it.
@@ -94,10 +102,11 @@ computer, and a closed section's file by a link the site signs for the visitor.
   is opened, not at each write (listing the outputs costs: 50 times a second it was).
 - DSD (0.7.0): `{ "t": "dsd", "mode", "rate" }` — `native`, `dop`, `pcm`, `auto` from now on
   (`null`: as `--dsd`), and (0.8.0) DSD made PCM at 88.2 kHz times `rate` (1, 2, 4, 8, 16;
-  0: the most the device takes; `null`: as `--dsd-rate`), answered `{ "t": "dsd", "mode",
-  "rate", "ok" }`; a DSD track playing goes on that way
+  0: the most the device takes; `null`: as `--dsd-rate`) by the `filter` (0.11.0: `sharp`,
+  `soft`, `minimum`; `null`: as `--dsd-filter`), answered `{ "t": "dsd", "mode", "rate",
+  "filter", "ok" }`; a DSD track playing goes on that way
   (the device let go and opened again). A new controller starts on `--dsd` again. DSD made
-  PCM says its rate in `out` (`dsd`: bits a second a channel).
+  PCM says its rate in `out` (`dsd`: bits a second a channel) and its filter (`filter`).
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
   the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
   "from", "to", "pace" }` has this program fetch those bytes of the stream's file itself (one

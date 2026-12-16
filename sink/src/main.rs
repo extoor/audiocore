@@ -104,14 +104,17 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
   quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto] [--dsd-rate <кГц>|max]
-                   [--dump <файл>] [--format <формат>]
+                   [--dsd-filter sharp|soft|minimum] [--dump <файл>] [--format <формат>]
       играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM:
       --dsd-rate 88.2 (по умолчанию), 176.4, 352.8, 705.6, 1411.2 или max — самая высокая,
-      какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536);
+      какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536; --dsd-filter — фильтр:
+      sharp (по умолчанию: ровно до 40 кГц), soft (мягкий спад: ровно до 22 кГц, звон
+      втрое короче) или minimum (минимальная фаза: без звона до звука));
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
       --format, по умолчанию S32_LE или DSD_U32_BE)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
-                    [--dsd-rate <кГц>|max] [--token-file <файл>] [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
+                    [--dsd-rate <кГц>|max] [--dsd-filter sharp|soft|minimum] [--token-file <файл>]
+                    [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token}
@@ -288,6 +291,7 @@ fn play(args: &[String]) -> Result<()> {
     let mut way = DsdWay {
         mode: DsdMode::Auto,
         up: 1,
+        filter: device::Filter::Sharp,
     };
     let mut dump = None;
     let mut format = None;
@@ -298,6 +302,7 @@ fn play(args: &[String]) -> Result<()> {
             "--device" => device = value()?.clone(),
             "--dsd" => way.mode = DsdMode::parse(value()?)?,
             "--dsd-rate" => way.up = DsdWay::parse_up(value()?)?,
+            "--dsd-filter" => way.filter = DsdWay::parse_filter(value()?)?,
             "--dump" => dump = Some(value()?.clone()),
             "--format" => {
                 let v = value()?;
@@ -440,6 +445,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         dsd: DsdWay {
             mode: DsdMode::Auto,
             up: 1,
+            filter: device::Filter::Sharp,
         },
         token: String::new(),
         dump: None,
@@ -455,6 +461,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
             "--device" => o.device = value()?.clone(),
             "--dsd" => o.dsd.mode = DsdMode::parse(value()?)?,
             "--dsd-rate" => o.dsd.up = DsdWay::parse_up(value()?)?,
+            "--dsd-filter" => o.dsd.filter = DsdWay::parse_filter(value()?)?,
             "--token-file" => token_file = value()?.clone(),
             "--dump" => o.dump = Some(value()?.clone()),
             "--realtime" => o.realtime = true,

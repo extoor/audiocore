@@ -104,7 +104,12 @@ Besides the formats:
   a byte's highest bit first, left and right interleaved — a DSF's blocks and bit order
   undone, DST decoded; a seek is exact to the byte (checked: our DSF, DSDIFF and DST in
   pieces of any size, and real DSF from DSD64 to DSD512 against a reader of our own in
-  Python, the same bytes).
+  Python, the same bytes). Those bits made PCM for a DAC (`dsd::RawPcm`, quasar-sink) at
+  88.2 kHz and up to 16 times that, with a choice of the filter at the top of the band
+  (`dsd::Filter`, 0.19.0): sharp (the above, linear phase: flat to 40 kHz, nothing from
+  48.2), soft (linear phase, flat to 22.05 kHz, nothing from 66.15, ringing three times
+  shorter) or minimum phase (the sharp one's magnitude, no ringing before a sound); 120 dB
+  each.
 - **DST** (Direct Stream Transfer, ISO/IEC 14496-3 subpart 10: SACD's lossless
   compression, in DSDIFF rips), our own decoder (`dst::Dst`): each frame (1/75 s) on its
   own, its channels split into segments with their own prediction filter (up to 128 taps

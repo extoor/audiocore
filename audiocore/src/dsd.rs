@@ -57,6 +57,54 @@ const MAX_RATE: u32 = 100_000;
 const PASS: f64 = 0.4535;
 /// The stopbands' attenuation, dB.
 const ATTENUATION: f64 = 120.0;
+/// [`Filter::Soft`]'s flat band, a fraction of the stream's rate (22.05 kHz at 88.2 kHz);
+/// stopped from `1 - SOFT` of it (66.15 kHz).
+const SOFT: f64 = 0.25;
+/// How much further its filter reaches than Kaiser's estimate ([`half_band_longer`]).
+const SOFT_MORE: usize = 8;
+
+/// How DSD made PCM by [`RawPcm`] rolls off at the top of the band (quasar-sink's DSD to
+/// PCM for a DAC; the PCM read, [`DsdPush::read`], is always `Sharp`). It is the last
+/// halving to the stream's rate and the first doubling above it that differ: they hold the
+/// steep part; the other steps are wide and flat in the band. All keep 120 dB of
+/// attenuation where they stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    /// Linear phase, flat to 40 kHz, nothing from 48.2 kHz (at 88.2 kHz; at 96: 43.5 and
+    /// 52.5): the steepest; it rings at 44.1 kHz for ±0.5 ms, as much before a sound as
+    /// after it.
+    #[default]
+    Sharp,
+    /// Linear phase, flat to 22.05 kHz, nothing from 66.15 kHz: a slow roll-off above
+    /// hearing (−6 dB at 44.1 kHz), ringing about five times shorter. What lies between
+    /// 44.1 and 66.15 kHz (DSD's noise) folds into 22.05–44.1 kHz. A PCM rate below the
+    /// stream's (44.1 or 48 kHz) has no room for it: sharp there.
+    Soft,
+    /// The sharp one's magnitude with minimum phase: no ringing before a sound, all of it
+    /// after (about as long as the sharp one's whole); the phase turns, the most near the
+    /// top of the band, and the sound comes a few samples later.
+    Minimum,
+}
+
+impl Filter {
+    /// By name: `sharp`, `soft`, `minimum`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "sharp" => Self::Sharp,
+            "soft" => Self::Soft,
+            "minimum" => Self::Minimum,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sharp => "sharp",
+            Self::Soft => "soft",
+            Self::Minimum => "minimum",
+        }
+    }
+}
 /// Entries of a byte table: 256 bytes, and 256 for "no signal" (before the start, after
 /// the end: the filters run on into silence there, not into a DSD pattern).
 const TABLE: usize = 257;
@@ -403,9 +451,15 @@ fn first_step(info: &Info, out: u32) -> (Vec<f64>, usize) {
 /// A half-band filter at input rate `r` (the output at `r / 2`), the band up to `pass` kept: the taps at the odd
 /// distances 1, 3, 5, … from the centre (the even ones are zero, the centre is 1/2).
 fn half_band(r: f64, pass: f64) -> Vec<f64> {
+    half_band_longer(r, pass, 0)
+}
+
+/// [`half_band`] reaching `more` (even) further: Kaiser's estimate of the length falls
+/// short for a short filter ([`Filter::Soft`]'s: 114 dB, not 120).
+fn half_band_longer(r: f64, pass: f64, more: usize) -> Vec<f64> {
     // flat to `pass` (that of the output rate at the end), stopped from `r / 2 - pass`:
     // nothing folds into the band kept
-    let k = (kaiser_length((r / 2.0 - 2.0 * pass) / r) / 2) | 1;
+    let k = ((kaiser_length((r / 2.0 - 2.0 * pass) / r) / 2) | 1) + more;
     let reach = k as f64 + 1.0;
     let mut taps: Vec<f64> = (1..=k)
         .step_by(2)
@@ -419,6 +473,182 @@ fn half_band(r: f64, pass: f64) -> Vec<f64> {
     let scale = 0.5 / (sum - 0.5);
     taps.iter_mut().for_each(|t| *t *= scale);
     taps
+}
+
+/// A filter's whole taps from [`half_band`]'s (the centre 1/2, the taps at odd distances
+/// either side, zeros between): `2k + 1` of them.
+fn half_band_whole(taps: &[f64]) -> Vec<f64> {
+    let k = 2 * taps.len() - 1;
+    let mut h = vec![0.0; 2 * k + 1];
+    h[k] = 0.5;
+    for (i, &t) in taps.iter().enumerate() {
+        let o = 2 * i + 1;
+        h[k - o] = t;
+        h[k + o] = t;
+    }
+    h
+}
+
+/// In place, radix 2 (`x.len()` a power of two), `e^{-i…}`; `inverse`: `e^{+i…}`, not
+/// scaled.
+fn fft(x: &mut [(f64, f64)], inverse: bool) {
+    let n = x.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            x.swap(i, j);
+        }
+    }
+    let sign = if inverse { 1.0 } else { -1.0 };
+    let turn: Vec<(f64, f64)> = (0..n / 2)
+        .map(|k| {
+            let (s, c) = (sign * 2.0 * std::f64::consts::PI * k as f64 / n as f64).sin_cos();
+            (c, s)
+        })
+        .collect();
+    let mut len = 2;
+    while len <= n {
+        let (half, step) = (len / 2, n / len);
+        for start in (0..n).step_by(len) {
+            for k in 0..half {
+                let (c, s) = turn[k * step];
+                let (ur, ui) = x[start + k];
+                let (vr, vi) = x[start + k + half];
+                let (vr, vi) = (vr * c - vi * s, vr * s + vi * c);
+                x[start + k] = (ur + vr, ui + vi);
+                x[start + k + half] = (ur - vr, ui - vi);
+            }
+        }
+        len <<= 1;
+    }
+}
+
+/// A minimum-phase filter with the magnitude of `h` (a linear-phase one), as long as it:
+/// by the real cepstrum on a fine grid (its folding gives the minimum-phase log spectrum
+/// whose real part is the magnitude's log). The stopband's zeros floored 200 dB down;
+/// the sum of the taps kept.
+fn minimum_phase(h: &[f64]) -> Vec<f64> {
+    let n = (h.len() * 64).next_power_of_two();
+    let mut x: Vec<(f64, f64)> = (0..n)
+        .map(|i| (h.get(i).copied().unwrap_or(0.0), 0.0))
+        .collect();
+    fft(&mut x, false);
+    let peak = x.iter().map(|v| v.0.hypot(v.1)).fold(0.0, f64::max);
+    for v in &mut x {
+        *v = (v.0.hypot(v.1).max(peak * 1e-10).ln(), 0.0);
+    }
+    // the real cepstrum, its causal part doubled
+    fft(&mut x, true);
+    for (i, v) in x.iter_mut().enumerate() {
+        let w = match i {
+            0 => 1.0,
+            i if i == n / 2 => 1.0,
+            i if i < n / 2 => 2.0,
+            _ => 0.0,
+        };
+        *v = (v.0 * w / n as f64, 0.0);
+    }
+    fft(&mut x, false);
+    for v in &mut x {
+        let m = v.0.exp();
+        *v = (m * v.1.cos(), m * v.1.sin());
+    }
+    fft(&mut x, true);
+    let mut out: Vec<f64> = x[..h.len()].iter().map(|v| v.0 / n as f64).collect();
+    let (want, got): (f64, f64) = (h.iter().sum(), out.iter().sum());
+    out.iter_mut().for_each(|t| *t *= want / got);
+    out
+}
+
+/// A halving, either kind.
+enum Halve {
+    Linear(Halving),
+    Minimum(MinHalving),
+}
+
+impl Halve {
+    fn push(&mut self, input: &[f32]) {
+        match self {
+            Self::Linear(h) => h.push(input),
+            Self::Minimum(h) => h.push(input),
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Self::Linear(h) = self {
+            h.finish();
+        }
+    }
+
+    fn run(&mut self, out: &mut Vec<f32>) {
+        match self {
+            Self::Linear(h) => h.run(out),
+            Self::Minimum(h) => h.run(out),
+        }
+    }
+}
+
+/// A halving by a minimum-phase filter (all its taps; not half-band any more): output
+/// `j` from inputs `2j - L + 1 ..= 2j` — none ahead, so the end needs no silence after it.
+struct MinHalving {
+    /// The taps backwards: `taps[L - 1 - n]` weighs input `2j - n`.
+    taps: Vec<f32>,
+    /// Interleaved stereo input; `buf[0]` is input frame `base`.
+    buf: Vec<f32>,
+    base: i64,
+    fed: u64,
+    made: u64,
+}
+
+impl MinHalving {
+    /// By [`half_band`]'s taps, made minimum phase.
+    fn new(half: &[f64]) -> Self {
+        let h = minimum_phase(&half_band_whole(half));
+        let taps: Vec<f32> = h.iter().rev().map(|&t| t as f32).collect();
+        let l = taps.len();
+        Self {
+            taps,
+            buf: vec![0.0; 2 * (l - 1)],
+            base: -(l as i64 - 1),
+            fed: 0,
+            made: 0,
+        }
+    }
+
+    fn push(&mut self, input: &[f32]) {
+        self.buf.extend_from_slice(input);
+        self.fed += (input.len() / 2) as u64;
+    }
+
+    fn run(&mut self, out: &mut Vec<f32>) {
+        let l = self.taps.len();
+        while 2 * self.made < self.fed {
+            let at = (2 * self.made as i64 - (l as i64 - 1) - self.base) as usize;
+            let (mut a, mut b) = (0f32, 0f32);
+            for (t, f) in self
+                .taps
+                .iter()
+                .zip(self.buf[2 * at..2 * (at + l)].as_chunks::<2>().0)
+            {
+                a += t * f[0];
+                b += t * f[1];
+            }
+            out.push(a);
+            out.push(b);
+            self.made += 1;
+        }
+        let drop = (2 * self.made as i64 - l as i64 - self.base).max(0) as usize;
+        if drop > 4096 {
+            self.buf.drain(..2 * drop);
+            self.base += drop as i64;
+        }
+    }
 }
 
 /// One halving: stereo frames in, every other one out, filtered.
@@ -438,8 +668,9 @@ struct Halving {
 }
 
 impl Halving {
-    fn new(r: f64, pass: f64) -> Self {
-        let taps: Vec<f32> = half_band(r, pass).iter().map(|&t| t as f32).collect();
+    /// By [`half_band`]'s taps.
+    fn new(half: &[f64]) -> Self {
+        let taps: Vec<f32> = half.iter().map(|&t| t as f32).collect();
         let k = 2 * taps.len() - 1;
         Self {
             taps,
@@ -507,12 +738,35 @@ struct Decimator {
     fed: u64,
     made: u64,
     finished: bool,
-    halvings: Vec<Halving>,
+    halvings: Vec<Halve>,
 }
 
 impl Decimator {
     /// To `out` frames a second: the stream's rate ([`Info::rate`]) or that halved.
     fn new(info: &Info, out: u32) -> Self {
+        Self::build(info, out, |r, pass, _| {
+            Halve::Linear(Halving::new(&half_band(r, pass)))
+        })
+    }
+
+    /// As [`Decimator::new`], the last halving as `filter` says (apart, so that the PCM read
+    /// carries none of the other filters: the WebAssembly module stays as small).
+    fn with(info: &Info, out: u32, filter: Filter) -> Self {
+        let soft = out == info.rate();
+        Self::build(info, out, |r, pass, last| match filter {
+            Filter::Soft if last && soft => Halve::Linear(Halving::new(&half_band_longer(
+                r,
+                SOFT * f64::from(out),
+                SOFT_MORE,
+            ))),
+            Filter::Minimum if last => Halve::Minimum(MinHalving::new(&half_band(r, pass))),
+            _ => Halve::Linear(Halving::new(&half_band(r, pass))),
+        })
+    }
+
+    /// The tables and the halvings, each made by `halving` (its input rate, the band kept,
+    /// whether it is the last).
+    fn build(info: &Info, out: u32, halving: impl Fn(f64, f64, bool) -> Halve) -> Self {
         let (taps, m) = first_step(info, out);
         let mut tables = vec![0f32; m * TABLE];
         for (g, t) in tables.as_chunks_mut::<TABLE>().0.iter_mut().enumerate() {
@@ -528,9 +782,10 @@ impl Decimator {
         }
         let h = m / 2;
         let mut r = f64::from(info.dsd_rate / 8);
-        let halvings = (0..(info.dsd_rate / 8 / out).trailing_zeros())
-            .map(|_| {
-                let s = Halving::new(r, PASS * f64::from(out));
+        let n = (info.dsd_rate / 8 / out).trailing_zeros();
+        let halvings = (0..n)
+            .map(|i| {
+                let s = halving(r, PASS * f64::from(out), i + 1 == n);
                 r /= 2.0;
                 s
             })
@@ -614,8 +869,9 @@ impl Decimator {
 pub struct RawPcm {
     dec: Decimator,
     /// To a rate above the stream's: doublings after it.
-    ups: Vec<Doubling>,
+    ups: Vec<Up>,
     rate: u32,
+    filter: Filter,
     /// A left byte whose right one has not come yet.
     half: Option<u8>,
     /// Frames between the steps.
@@ -650,6 +906,11 @@ impl RawPcm {
     /// above the audio band stays out, as at the stream's rate, and the DAC gets a rate its
     /// own filters need not raise. Halved: flat to `PASS` of that rate.
     pub fn at(dsd_rate: u32, rate: u32) -> Option<Self> {
+        Self::with(dsd_rate, rate, Filter::Sharp)
+    }
+
+    /// As [`RawPcm::at`], the top of the band rolled off as `filter` says.
+    pub fn with(dsd_rate: u32, rate: u32, filter: Filter) -> Option<Self> {
         let info = Self::info(dsd_rate);
         let base = info.rate();
         let (down, ups) = if rate == base / 2 && base.is_multiple_of(2) {
@@ -659,20 +920,30 @@ impl RawPcm {
             (base, k)
         };
         let mut r = f64::from(base);
+        // the first doubling: the band to 40 kHz kept, its images out from 48.2 (soft: 22.05
+        // and 66.15); after it nothing lies above that, and that is all a later one must keep
+        let first = if filter == Filter::Soft { SOFT } else { PASS };
         let ups = (0..ups)
             .map(|i| {
-                // the first: the band to 40 kHz kept, its images out from 48.2; after it
-                // nothing lies above 48.2 kHz, and that is all a later one must keep
-                let pass = if i == 0 { PASS } else { 1.0 - PASS } * f64::from(base);
-                let d = Doubling::new(2.0 * r, pass);
+                let pass = if i == 0 { first } else { 1.0 - first } * f64::from(base);
+                let d = match filter {
+                    Filter::Minimum if i == 0 => {
+                        Up::Minimum(MinDoubling::new(&half_band(2.0 * r, pass)))
+                    }
+                    Filter::Soft if i == 0 => {
+                        Up::Linear(Doubling::new(&half_band_longer(2.0 * r, pass, SOFT_MORE)))
+                    }
+                    _ => Up::Linear(Doubling::new(&half_band(2.0 * r, pass))),
+                };
                 r *= 2.0;
                 d
             })
             .collect();
         Some(Self {
-            dec: Decimator::new(&info, down),
+            dec: Decimator::with(&info, down, filter),
             ups,
             rate,
+            filter,
             half: None,
             a: Vec::new(),
             b: Vec::new(),
@@ -682,6 +953,10 @@ impl RawPcm {
     /// The PCM rate.
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    pub fn filter(&self) -> Filter {
+        self.filter
     }
 
     /// Byte pairs in (any pieces: a pair may be split between two); the interleaved stereo
@@ -721,6 +996,91 @@ impl RawPcm {
     }
 }
 
+/// A doubling, either kind.
+enum Up {
+    Linear(Doubling),
+    Minimum(MinDoubling),
+}
+
+impl Up {
+    fn push(&mut self, input: &[f32]) {
+        match self {
+            Self::Linear(d) => d.push(input),
+            Self::Minimum(d) => d.push(input),
+        }
+    }
+
+    fn run(&mut self, out: &mut Vec<f32>) {
+        match self {
+            Self::Linear(d) => d.run(out),
+            Self::Minimum(d) => d.run(out),
+        }
+    }
+}
+
+/// A doubling by a minimum-phase filter (all its taps): outputs `2j` and `2j + 1` from
+/// inputs `j - P + 1 ..= j`, by its even and its odd taps (polyphase), times 2.
+struct MinDoubling {
+    /// The even taps and the odd ones, each backwards and times 2 (`P` of each, the odd
+    /// ones padded with a zero).
+    even: Vec<f32>,
+    odd: Vec<f32>,
+    buf: Vec<f32>,
+    base: i64,
+    fed: u64,
+    made: u64,
+}
+
+impl MinDoubling {
+    /// By [`half_band`]'s taps, made minimum phase.
+    fn new(half: &[f64]) -> Self {
+        let h = minimum_phase(&half_band_whole(half));
+        let p = h.len().div_ceil(2);
+        let phase = |o: usize| -> Vec<f32> {
+            (0..p)
+                .rev()
+                .map(|i| h.get(2 * i + o).map_or(0.0, |&t| (2.0 * t) as f32))
+                .collect()
+        };
+        Self {
+            even: phase(0),
+            odd: phase(1),
+            buf: vec![0.0; 2 * (p - 1)],
+            base: -(p as i64 - 1),
+            fed: 0,
+            made: 0,
+        }
+    }
+
+    fn push(&mut self, input: &[f32]) {
+        self.buf.extend_from_slice(input);
+        self.fed += (input.len() / 2) as u64;
+    }
+
+    fn run(&mut self, out: &mut Vec<f32>) {
+        let p = self.even.len();
+        while self.made < self.fed {
+            let at = (self.made as i64 - (p as i64 - 1) - self.base) as usize;
+            let x = self.buf[2 * at..2 * (at + p)].as_chunks::<2>().0;
+            for taps in [&self.even, &self.odd] {
+                let (mut a, mut b) = (0f32, 0f32);
+                for (t, f) in taps.iter().zip(x) {
+                    a += t * f[0];
+                    b += t * f[1];
+                }
+                out.push(a);
+                out.push(b);
+            }
+            self.made += 1;
+        }
+        let drop = (self.made as i64 - p as i64 - self.base).max(0) as usize;
+        if drop > 4096 {
+            self.buf.drain(..2 * drop);
+            self.base += drop as i64;
+        }
+    }
+}
+
 /// One doubling: stereo frames in at `r`, twice as many out — the input with a zero after
 /// each frame, through the half-band filter at `2r` (`half_band`: the band up to `pass`
 /// kept, its images out from `r - pass`), times 2. An even output is the input frame
@@ -738,11 +1098,9 @@ struct Doubling {
 }
 
 impl Doubling {
-    fn new(r: f64, pass: f64) -> Self {
-        let taps: Vec<f32> = half_band(r, pass)
-            .iter()
-            .map(|&t| (2.0 * t) as f32)
-            .collect();
+    /// By [`half_band`]'s taps.
+    fn new(half: &[f64]) -> Self {
+        let taps: Vec<f32> = half.iter().map(|&t| (2.0 * t) as f32).collect();
         let n = taps.len();
         Self {
             taps,
@@ -1472,6 +1830,197 @@ mod tests {
         }
     }
 
+    /// The f64 taps of a filter's steep stage (the last halving, at twice the stream's rate
+    /// `base`; the first doubling's are the same), and its stop edge.
+    fn steep(filter: Filter, base: f64) -> (Vec<f64>, f64) {
+        let pass = if filter == Filter::Soft { SOFT } else { PASS } * base;
+        let more = if filter == Filter::Soft { SOFT_MORE } else { 0 };
+        let h = half_band_whole(&half_band_longer(2.0 * base, pass, more));
+        let h = if filter == Filter::Minimum {
+            minimum_phase(&h)
+        } else {
+            h
+        };
+        (h, base - pass)
+    }
+
+    /// `h`'s magnitude at `f` (rate `r`), dB.
+    fn gain(h: &[f64], f: f64, r: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, &t) in h.iter().enumerate() {
+            let (s, c) = (2.0 * PI * f * n as f64 / r).sin_cos();
+            re += t * c;
+            im -= t * s;
+        }
+        20.0 * re.hypot(im).log10()
+    }
+
+    const FILTERS: [Filter; 3] = [Filter::Sharp, Filter::Soft, Filter::Minimum];
+
+    #[test]
+    fn filters_by_design() {
+        for base in [88_200.0, 96_000.0] {
+            let r = 2.0 * base;
+            let (sharp, _) = steep(Filter::Sharp, base);
+            for filter in FILTERS {
+                let (h, stop) = steep(filter, base);
+                // flat to 20 kHz (and to its own edge)
+                let edge = if filter == Filter::Soft { SOFT } else { PASS } * base;
+                let flat = (0..=200)
+                    .map(|i| gain(&h, edge * f64::from(i) / 200.0, r).abs())
+                    .fold(0.0, f64::max);
+                // stopped from its edge on
+                let stopped = (0..=400)
+                    .map(|i| gain(&h, stop + (base - stop) * f64::from(i) / 400.0, r))
+                    .fold(f64::MIN, f64::max);
+                // the ringing: from the first tap 60 dB under the peak to it, and from it
+                // to the last
+                let peak = (0..h.len())
+                    .max_by(|&a, &b| h[a].abs().total_cmp(&h[b].abs()))
+                    .unwrap();
+                let big = |n: &usize| h[*n].abs() > h[peak].abs() * 1e-3;
+                let first = (0..h.len()).find(big).unwrap();
+                let last = (0..h.len()).rev().find(big).unwrap();
+                let us = |n: usize| n as f64 / r * 1e6;
+                eprintln!(
+                    "{:>7} at {:.1} kHz: {} taps, flat to {:.2} kHz ±{flat:.1e} dB, \
+                     from {:.2} kHz {stopped:.1} dB, ringing {:.0} µs before, {:.0} after",
+                    filter.name(),
+                    base / 1000.0,
+                    h.len(),
+                    edge / 1000.0,
+                    stop / 1000.0,
+                    us(peak - first),
+                    us(last - peak),
+                );
+                assert!(flat < 1e-4, "{filter:?} {base}");
+                assert!(stopped < -119.0, "{filter:?} {base}");
+                match filter {
+                    // nothing rings before the sound: the peak comes within its rise
+                    Filter::Minimum => {
+                        assert!(peak - first < 8, "{peak} {first}");
+                        // the sharp one's magnitude, through the band and its edge
+                        for i in 0..=100 {
+                            let f = stop * f64::from(i) / 100.0;
+                            let (a, b) = (gain(&h, f, r), gain(&sharp, f, r));
+                            assert!((a - b).abs() < 1e-3 || b < -100.0, "{f}: {a} {b}");
+                        }
+                    }
+                    _ => assert_eq!(peak - first, last - peak),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn minimum_phase_stages_follow_their_taps() {
+        // an impulse in: the halving gives every other tap, the doubling every tap times 2
+        let (h, _) = steep(Filter::Minimum, 88_200.0);
+        for q in [40usize, 41] {
+            let mut x = vec![0f32; 2 * 600];
+            x[2 * q] = 1.0;
+            x[2 * q + 1] = -1.0;
+            let mut s = MinHalving::new(&half_band(176_400.0, PASS * 88_200.0));
+            let mut y = Vec::new();
+            for c in x.chunks(34) {
+                s.push(c);
+                s.run(&mut y);
+            }
+            assert_eq!(y.len(), 600);
+            for j in 0..300usize {
+                let want = (2 * j)
+                    .checked_sub(q)
+                    .and_then(|n| h.get(n))
+                    .copied()
+                    .unwrap_or(0.0);
+                assert!((f64::from(y[2 * j]) - want).abs() < 1e-6, "{q} {j}");
+                assert!((f64::from(y[2 * j + 1]) + want).abs() < 1e-6, "{q} {j}");
+            }
+        }
+        let q = 30;
+        let mut x = vec![0f32; 2 * 300];
+        x[2 * q] = 1.0;
+        let mut d = MinDoubling::new(&half_band(176_400.0, PASS * 88_200.0));
+        let mut y = Vec::new();
+        for c in x.chunks(22) {
+            d.push(c);
+            d.run(&mut y);
+        }
+        assert_eq!(y.len(), 4 * 300);
+        for m in 0..600usize {
+            let want = (m
+                .checked_sub(2 * q)
+                .and_then(|n| h.get(n))
+                .copied()
+                .unwrap_or(0.0))
+                * 2.0;
+            assert!((f64::from(y[2 * m]) - want).abs() < 2e-6, "{m}");
+        }
+    }
+
+    #[test]
+    fn every_filter_keeps_the_band() {
+        let rate = 2 * DSD64;
+        let bits = rate as usize / 4;
+        let l = pack(&modulate(1000.0, 0.5, rate, bits, 0.0), false);
+        let r = pack(&modulate(18_000.0, 0.25, rate, bits, 1.0), false);
+        let pairs: Vec<u8> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
+        for filter in FILTERS {
+            for want in [44_100, 88_200, 176_400, 352_800] {
+                let mut p = RawPcm::with(rate, want, filter).expect("a rate it makes");
+                assert_eq!((p.rate(), p.filter()), (want, filter));
+                let mut out = Vec::new();
+                for c in pairs.chunks(7_777) {
+                    p.push(c, &mut out);
+                }
+                let (al, el) = fit(&out, 0, 1000.0, f64::from(want));
+                let (ar, er) = fit(&out, 1, 18_000.0, f64::from(want));
+                assert!(
+                    (al - 0.5).abs() < 1e-3 && (ar - 0.25).abs() < 1e-3,
+                    "{filter:?} {want}: {al} {ar}"
+                );
+                assert!(20.0 * (el / al).log10() < -50.0, "{filter:?} {want}");
+                assert!(20.0 * (er / ar).log10() < -50.0, "{filter:?} {want}");
+            }
+        }
+    }
+
+    /// What each filter costs: `DSD_FILTER_COST=1 cargo test --release -p audiocore
+    /// filter_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn filter_cost() {
+        for (name, rate) in [("DSD64", DSD64), ("DSD512", 8 * DSD64)] {
+            let bits = rate as usize;
+            let l = pack(&modulate(1000.0, 0.5, rate, bits, 0.0), false);
+            let pairs: Vec<u8> = l.iter().flat_map(|&a| [a, a]).collect();
+            for want in [88_200, 176_400, 1_411_200] {
+                let line: Vec<String> = FILTERS
+                    .iter()
+                    .map(|&filter| {
+                        let mut p = RawPcm::with(rate, want, filter).unwrap();
+                        let mut out = Vec::with_capacity(4 * want as usize);
+                        let t = std::time::Instant::now();
+                        for c in pairs.chunks(65_536) {
+                            out.clear();
+                            p.push(c, &mut out);
+                        }
+                        format!(
+                            "{} {:.1}%",
+                            filter.name(),
+                            t.elapsed().as_secs_f64() * 100.0
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "{name} → {:.1} kHz: {}",
+                    f64::from(want) / 1000.0,
+                    line.join(", ")
+                );
+            }
+        }
+    }
+
     #[test]
     fn doubling_keeps_the_frames_and_takes_out_the_images() {
         // the stream's frames are every other one at twice the rate, exactly
@@ -1493,7 +2042,7 @@ mod tests {
             );
         }
         // a tone near the top of the band: its image (88.2 kHz less it) is gone
-        let mut d = Doubling::new(176_400.0, PASS * 88_200.0);
+        let mut d = Doubling::new(&half_band(176_400.0, PASS * 88_200.0));
         let x: Vec<f32> = (0..88_200)
             .flat_map(|i| {
                 let v = (0.9 * (2.0 * PI * 39_000.0 * i as f64 / 88_200.0).sin()) as f32;

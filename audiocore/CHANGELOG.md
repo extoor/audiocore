@@ -6,6 +6,20 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.19.0
+
+- `dsd::Filter` and `dsd::RawPcm::with`: DSD made PCM with a choice of how the top of the
+  band rolls off. `Sharp` is what it was (bit for bit): linear phase, flat to 40 kHz,
+  nothing from 48.2. `Soft` is linear phase, flat to 22.05 kHz, nothing from 66.15, its
+  ringing three times shorter (±96 µs, not ±300); at 44.1/48 kHz it is sharp. `Minimum`
+  has the sharp one's magnitude (within 0.001 dB) with minimum phase: no ringing before a
+  sound. It is the last halving and the first doubling that differ; all keep 120 dB
+  (119.3–119.6 measured). The minimum-phase filter is made from the sharp one by the real
+  cepstrum on a fine grid (its own FFT), at the start of a stream. Cost, DSD512 to
+  88.2 kHz: sharp 14.8% of an x86 core, soft 14.0, minimum 15.2. The PCM read
+  (`DsdPush::read`, the player in the browser) stays sharp and carries none of the others
+  (the WebAssembly module: +1.2 KB).
+
 ## 0.18.1
 
 - The pushed streams (FLAC, WAV, DSD, Ogg, AAC) let go of the bytes they decoded once they

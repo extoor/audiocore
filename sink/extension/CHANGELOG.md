@@ -3,6 +3,10 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.3
+
+- The window's buttons stay on one line ("Find in the network" wrapped in two in English).
+
 ## 0.5.2
 
 - "Allow on <site>": the site is noted before the browser is asked, not after (were the

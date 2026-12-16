@@ -43,6 +43,9 @@ const TRANSPORT: u32 = fourcc(b"tran");
 const TRANSPORT_USB: u32 = fourcc(b"usb ");
 const HOG: u32 = fourcc(b"oink");
 const NOMINAL_RATE: u32 = fourcc(b"nsrt");
+/// kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyDeviceIsAlive
+const RUNNING_SOMEWHERE: u32 = fourcc(b"gone");
+const ALIVE: u32 = fourcc(b"livn");
 const BUFFER_FRAMES: u32 = fourcc(b"fsiz");
 const LATENCY: u32 = fourcc(b"ltnc");
 const SAFETY: u32 = fourcc(b"saft");
@@ -587,6 +590,40 @@ fn restore(dev: ObjId, stream: ObjId, before: &Asbd) {
     qlog::warn!("CoreAudio: прежний формат не вернулся за 2 с");
 }
 
+/// How often the device is started before giving up, and the pause between ([`Pcm::open`]).
+const START_TRIES: u32 = 3;
+const START_PAUSE: Duration = Duration::from_millis(500);
+
+/// The IOProc made and the device started, the IOProc seen called (a device that said 0 and
+/// never calls it is not running); on failure nothing is left of it.
+fn start(api: &Api, dev: ObjId, shared: &Arc<Shared>, proc_id: &mut *mut c_void) -> Result<()> {
+    *proc_id = std::ptr::null_mut();
+    // SAFETY: the Shared outlives the IOProc (destroyed in Drop, or below, before it goes)
+    check(
+        unsafe { (api.create_proc)(dev, io_proc, Arc::as_ptr(shared).cast_mut().cast(), proc_id) },
+        "IOProc",
+    )?;
+    // SAFETY: the IOProc just made
+    let mut started = check(unsafe { (api.start)(dev, *proc_id) }, "старт");
+    if started.is_ok() {
+        let since = Instant::now();
+        while shared.calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            if since.elapsed() > Duration::from_secs(2) {
+                started = Err(anyhow!("CoreAudio: нет вызовов за 2 с"));
+                // SAFETY: the IOProc started above
+                unsafe { (api.stop)(dev, *proc_id) };
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if started.is_err() {
+        // SAFETY: as above, stopped (or never started)
+        unsafe { (api.destroy_proc)(dev, *proc_id) };
+    }
+    started
+}
+
 fn unhog(dev: ObjId) {
     // SAFETY: no arguments
     let me = unsafe { libc::getpid() };
@@ -614,9 +651,11 @@ impl Pcm {
         let (stream, formats) = stream(dev)?;
         let want = physical(&formats, format, rate)
             .with_context(|| format!("{name}: не принимает {} на {rate} Гц", format.name()))?;
+        let t0 = Instant::now();
         hog(dev)?;
         let before: Asbd = get(stream, addr(PHYSICAL_FORMAT, GLOBAL)).unwrap_or_default();
         let opened = (|| -> Result<Self> {
+            let t_hog = t0.elapsed();
             set(stream, addr(PHYSICAL_FORMAT, GLOBAL), &want)?;
             // the rate changes on the device's own time
             let since = Instant::now();
@@ -636,6 +675,7 @@ impl Pcm {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
+            let t_format = t0.elapsed() - t_hog;
             let virt: Asbd = get(stream, addr(VIRTUAL_FORMAT, GLOBAL))?;
             if virt.format_id != LPCM || virt.flags & FLAG_FLOAT == 0 || virt.bits != 32 {
                 bail!("{name}: IOProc ждёт не float32 ({} бит)", virt.bits);
@@ -655,41 +695,45 @@ impl Pcm {
                 calls: std::sync::atomic::AtomicU64::new(0),
             });
             let api = api()?;
+            // started: the IOProc called. A USB DAC that has just said its new rate may not run
+            // at it yet: AudioDeviceStart then blocks for seconds and fails (35), or says 0 and
+            // never calls the IOProc (macOS, 15–16.12.2026: 44.1 kHz, then 352.8 kHz at once);
+            // again after a pause, a few times
             let mut proc_id = std::ptr::null_mut();
-            // SAFETY: the Shared outlives the IOProc (destroyed in Drop before it goes)
-            check(
-                unsafe {
-                    (api.create_proc)(
-                        dev,
-                        io_proc,
-                        Arc::as_ptr(&shared).cast_mut().cast(),
-                        &mut proc_id,
-                    )
-                },
-                "IOProc",
-            )?;
-            // SAFETY: the IOProc just made
-            let mut started = check(unsafe { (api.start)(dev, proc_id) }, "старт");
-            // started is not running: the IOProc must be called (a device still changing
-            // its format said 0 and never called it)
-            if started.is_ok() {
-                let since = Instant::now();
-                while shared.calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-                    if since.elapsed() > Duration::from_secs(2) {
-                        started = Err(anyhow!(
-                            "CoreAudio: {name} не запустился (нет вызовов за 2 с)"
-                        ));
-                        // SAFETY: the IOProc started above
-                        unsafe { (api.stop)(dev, proc_id) };
-                        break;
+            let mut tries = 0;
+            let t_start = Instant::now();
+            loop {
+                tries += 1;
+                let tried = Instant::now();
+                match start(api, dev, &shared, &mut proc_id) {
+                    Ok(()) => break,
+                    Err(e) if tries < START_TRIES => {
+                        qlog::warn!(
+                            "{name}: {} {rate} Гц не запустился за {:.1} с ({e:#}), повтор {}",
+                            format.name(),
+                            tried.elapsed().as_secs_f64(),
+                            tries + 1
+                        );
+                        std::thread::sleep(START_PAUSE);
                     }
-                    std::thread::sleep(Duration::from_millis(5));
+                    Err(e) => {
+                        return Err(e.context(format!(
+                            "{name}: {} {rate} Гц не запустился ({tries} раза, {:.1} с)",
+                            format.name(),
+                            t_start.elapsed().as_secs_f64()
+                        )));
+                    }
                 }
             }
-            if let Err(e) = started {
-                // SAFETY: as above, stopped (or never started)
-                unsafe { (api.destroy_proc)(dev, proc_id) };
-                return Err(e);
+            let took = t0.elapsed();
+            if took > Duration::from_secs(1) {
+                qlog::warn!(
+                    "{name}: открытие на {rate} Гц — {:.1} с (захват {:.2}, формат {:.2}, старт {:.2}, попыток {tries})",
+                    took.as_secs_f64(),
+                    t_hog.as_secs_f64(),
+                    t_format.as_secs_f64(),
+                    t_start.elapsed().as_secs_f64()
+                );
             }
             Ok(Self {
                 dev,
@@ -713,7 +757,20 @@ impl Pcm {
                 ),
             })
         })();
-        if opened.is_err() {
+        if let Err(e) = &opened {
+            // what the device says of itself, for the log: a DAC that would not start
+            let now: Asbd = get(stream, addr(PHYSICAL_FORMAT, GLOBAL)).unwrap_or_default();
+            qlog::warn!(
+                "{name}: {e:#}; устройство: формат {} бит {} Гц, частота {} Гц, живо {}, работает где-то {}, захват у pid {}, было {} бит {} Гц",
+                now.bits,
+                now.rate,
+                get::<f64>(dev, addr(NOMINAL_RATE, GLOBAL)).unwrap_or(0.0),
+                get::<u32>(dev, addr(ALIVE, GLOBAL)).map_or(-1, i64::from),
+                get::<u32>(dev, addr(RUNNING_SOMEWHERE, GLOBAL)).map_or(-1, i64::from),
+                hog_owner(dev).unwrap_or(0),
+                before.bits,
+                before.rate
+            );
             restore(dev, stream, &before);
             unhog(dev);
         }

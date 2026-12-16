@@ -223,7 +223,7 @@ FLAC на DSD — безшовно), перемотка теж; PT3 між ни�
 як із Raspberry Pi, — адреса пристрою `ws://127.0.0.1:7700`. Плеєр показує його у «Виході» й
 грає на ЦАП біт у біт.
 
-На macOS через Homebrew — cask із нашого tap (оновлюється `brew upgrade`):
+На macOS через Homebrew — cask із нашого tap (оновлюється `brew update && brew upgrade`: без `brew update` застаріла копія tap каже, що оновлювати нічого):
 
 ```
 brew install extoor/tap/quasar-sink

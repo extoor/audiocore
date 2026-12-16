@@ -229,7 +229,7 @@ here and listens only to this computer (`127.0.0.1:7700`; no mDNS); the browser 
 talks to it as to a Raspberry Pi — the device's address is `ws://127.0.0.1:7700`. The
 player then shows it under "Output" and plays bit for bit to the DAC.
 
-On macOS with Homebrew — the cask from our tap (upgrades with `brew upgrade`):
+On macOS with Homebrew — the cask from our tap (upgrades with `brew update && brew upgrade`: without `brew update` a stale copy of the tap says there is nothing to upgrade):
 
 ```
 brew install extoor/tap/quasar-sink

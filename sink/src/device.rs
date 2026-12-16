@@ -5,7 +5,8 @@
 use crate::format::Format;
 use crate::hw;
 use crate::stream::Kind;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+pub use audiocore::dsd::Filter;
 
 /// `--device` when none is named: found anew at each opening — a USB output (a DAC
 /// plugged in later is taken), else the system's default.
@@ -61,14 +62,28 @@ impl DsdMode {
 }
 
 /// How DSD goes out: the mode, and the rate DSD made PCM is made at — the stream's (88.2
-/// or 96 kHz) times `up` (1, 2, 4, 8, 16), 0: the highest of them the device takes.
+/// or 96 kHz) times `up` (1, 2, 4, 8, 16), 0: the highest of them the device takes — and
+/// the filter making it (the top of the band: sharp or soft, linear or minimum phase,
+/// normal or wide — `audiocore::dsd::Filter`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DsdWay {
     pub mode: DsdMode,
     pub up: u32,
+    pub filter: Filter,
 }
 
 impl DsdWay {
+    /// `--dsd-filter`: words with `-` between — `sharp` or `soft`, `linear` or `minimum`,
+    /// `normal` or `wide` (`wide-soft-minimum`).
+    pub fn parse_filter(s: &str) -> Result<Filter> {
+        Filter::parse(s).with_context(|| {
+            format!(
+                "--dsd-filter: слова через «-» — sharp или soft, linear или minimum, normal или wide \
+                 (например wide-soft-minimum), не «{s}»"
+            )
+        })
+    }
+
     /// `--dsd-rate`: 88.2, 176.4, 352.8, 705.6, 1411.2 (kHz; the 48 kHz family's DSD at the
     /// same multiple: 96 … 1536) or max.
     pub fn parse_up(s: &str) -> Result<u32> {
@@ -99,6 +114,8 @@ pub struct Out {
     pub dop: bool,
     /// DSD made PCM: its rate (bits a second a channel); 0 — not.
     pub dsd: u32,
+    /// The filter making it PCM (sharp when it is not made PCM).
+    pub filter: Filter,
 }
 
 impl Out {
@@ -107,7 +124,11 @@ impl Out {
         let how = if self.dop {
             " DoP".to_string()
         } else if self.dsd > 0 {
-            format!(" из DSD{}", self.dsd / 44_100)
+            format!(
+                " из DSD{}, фильтр {}",
+                self.dsd / 44_100,
+                self.filter.name()
+            )
         } else {
             String::new()
         };
@@ -164,6 +185,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                 rate,
                 dop: false,
                 dsd: 0,
+                filter: Filter::default(),
             })
         }
         Kind::Dsd { rate, .. } => {
@@ -175,6 +197,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                     rate: r,
                     dop: false,
                     dsd: 0,
+                    filter: Filter::default(),
                 });
             }
             if matches!(mode, DsdMode::Dop | DsdMode::Auto)
@@ -185,6 +208,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                     rate: r,
                     dop: true,
                     dsd: 0,
+                    filter: Filter::default(),
                 });
             }
             for r in pcm_rates(rate, way.up) {
@@ -194,6 +218,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                         rate: r,
                         dop: false,
                         dsd: rate,
+                        filter: way.filter.at(rate, r),
                     });
                 }
             }
@@ -270,12 +295,14 @@ pub fn assume(kind: Kind, way: DsdWay) -> Out {
             rate,
             dop: false,
             dsd: 0,
+            filter: Filter::default(),
         },
         Kind::Dsd { rate, .. } if mode == DsdMode::Pcm => Out {
             format: Format::S32Le,
             rate: pcm_rates(rate, way.up.max(1))[0],
             dop: false,
             dsd: rate,
+            filter: way.filter.at(rate, pcm_rates(rate, way.up.max(1))[0]),
         },
         Kind::Dsd { rate, .. } => {
             let dop = mode == DsdMode::Dop;
@@ -285,6 +312,7 @@ pub fn assume(kind: Kind, way: DsdWay) -> Out {
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
                 dsd: 0,
+                filter: Filter::default(),
             }
         }
     }
@@ -298,6 +326,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
             rate,
             dop: false,
             dsd: 0,
+            filter: Filter::default(),
         },
         Kind::Dsd { rate, .. } => {
             let dop = !format.name().starts_with("DSD");
@@ -306,6 +335,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
                 dsd: 0,
+                filter: Filter::default(),
             }
         }
     }

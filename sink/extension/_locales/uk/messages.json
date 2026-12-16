@@ -33,7 +33,7 @@
   "message": "з'єднуюся…"
  },
  "ok": {
-  "message": "відповідає: quasar-sink $A$, DSD $B$",
+  "message": "відповідає: quasar-sink $A$, вихід: $B$",
   "placeholders": {
    "a": {
     "content": "$1"
@@ -98,5 +98,8 @@
  },
  "here": {
   "message": "цей комп'ютер"
+ },
+ "noOutputs": {
+  "message": "немає"
  }
 }

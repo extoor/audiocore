@@ -16,18 +16,24 @@ const keep = (devices) => chrome.storage.local.set({ devices, names: namesOf(dev
 const say = (text, how = "") => { said.textContent = text; said.className = how; };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
 
-// The device answers? hello with its token, as the bridge does.
+// The device answers? Its outputs with the token ("outputs" instead of "hello": a peek, as
+// the player's Output page asks) — a hello would take the device over from the page
+// playing there, and the page would go on in the browser.
 function check(dev) {
   say(t("checking"));
   return new Promise((done) => {
     let ws;
     try { ws = new WebSocket(dev.url); } catch { say(t("unreachable"), "bad"); done(); return; }
     const timer = setTimeout(() => { ws.close(); say(t("unreachable"), "bad"); done(); }, 5000);
-    ws.onopen = () => ws.send(JSON.stringify({ t: "hello", token: dev.token }));
+    ws.onopen = () => ws.send(JSON.stringify({ t: "outputs", token: dev.token }));
     ws.onmessage = (m) => {
       let v = {};
       try { v = JSON.parse(m.data); } catch { /* not ours */ }
-      if (v.t === "hello") say(t("ok", v.version || "?", v.dsd || "?"), "good");
+      if (v.t === "outputs") {
+        const list = Array.isArray(v.list) ? v.list : [];
+        const out = list.find((o) => o && o.id === v.auto) || list[0];
+        say(t("ok", v.version || "?", out && typeof out.name === "string" ? out.name.slice(0, 60) : t("noOutputs")), "good");
+      }
       else if (v.t === "denied") say(t("denied"), "bad");
       else return;
       clearTimeout(timer);

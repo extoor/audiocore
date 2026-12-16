@@ -37,6 +37,7 @@ mod launchd;
 mod browser;
 mod client;
 mod device;
+mod dsdview;
 mod fetch;
 mod format;
 #[cfg(unix)]

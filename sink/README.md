@@ -121,9 +121,11 @@ computer, and a closed section's file by a link the site signs for the visitor.
   binary frames, little-endian: `1` (the kind), `2` (channels), two zero bytes, the
   stream's id (u32), its rate (u32), the frame's sample rate (u32), the stream frame its
   first sample is at (u64), then 16-bit samples, left and right. At most 48 kHz: higher PCM
-  is converted to 44.1 or 48 kHz by the engine's converter, DSD as it is goes through the
-  engine's DSD filters first (`dsd::RawPcm`; DSD64 — 3% of a core of the development
-  server, DSD512 — 15%); in a thread of its own at the ordinary priority (the audio thread
+  is converted to 44.1 or 48 kHz by the engine's converter; DSD as it is goes straight to
+  44.1 or 48 kHz by filters made for a view (`src/dsdview.rs`, 0.10.1: a CIC filter of
+  order 4 on the bits, then two half-band filters; the spectra as with the engine's 120 dB
+  filters but 0.6 dB less at 20 kHz, folded noise below −115 dB; DSD512 — 2.8% of a core of
+  the development server instead of 14, DSD64 — 0.8 instead of 3.8); in a thread of its own at the ordinary priority (the audio thread
   only hands it copies, dropped when it lags). The page plays the frames silently into its
   analysers at the moment they are heard: `time` says where the hearing is, the device's
   buffer ahead of it.

@@ -6,14 +6,18 @@
 //! Made in a thread of its own at the ordinary priority: the audio thread only hands it
 //! copies of what it wrote (and drops them if it lags behind). PCM above 48 kHz is
 //! converted to its family's 44.1 or 48 kHz by the engine's sample-rate converter; DSD as
-//! it is goes through the engine's DSD filters first (`dsd::RawPcm`: DSD64 takes 3% of a
-//! core of the development server, DSD512 15%). Only while the page asks for it (`vis`).
+//! it is goes straight to 44.1 or 48 kHz by filters of its own, made for a view
+//! (`dsdview`: a fifth of the engine's `dsd::RawPcm` with the converter — DSD512 takes
+//! 2.8% of a core of the development server instead of 14 — the spectra the same but
+//! 0.6 dB less at 20 kHz); a rate those don't take, by the engine's. Only while the page
+//! asks for it (`vis`).
 //!
 //! A piece: a binary WebSocket frame, little-endian — `1` (a byte: the kind), `2` (the
 //! channels), two zero bytes, the stream's id (u32), its frames a second (u32), the
 //! piece's samples a second (u32), the stream frame its first sample is at (u64), then
 //! the samples, i16, left and right.
 
+use crate::dsdview::DsdView;
 use audiocore::dsd::RawPcm;
 use audiocore::resample::Resampler;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -73,10 +77,36 @@ struct Conv {
     /// The stream frame of the first output, and the outputs made since.
     pos0: u64,
     made: u64,
-    dsd: Option<RawPcm>,
+    dsd: Option<Dsd>,
     /// To `out_rate` (none: the PCM's own rate).
     rs: Option<Resampler>,
     out_rate: u32,
+}
+
+/// DSD's way to PCM: the view's filters, or the engine's (a rate the view doesn't take).
+enum Dsd {
+    View(DsdView),
+    Engine(RawPcm),
+}
+
+impl Dsd {
+    fn new(dsd_rate: u32) -> Self {
+        DsdView::new(dsd_rate).map_or_else(|| Self::Engine(RawPcm::new(dsd_rate)), Self::View)
+    }
+
+    fn rate(&self) -> u32 {
+        match self {
+            Self::View(v) => v.rate(),
+            Self::Engine(e) => e.rate(),
+        }
+    }
+
+    fn push(&mut self, pairs: &[u8], out: &mut Vec<f32>) {
+        match self {
+            Self::View(v) => v.push(pairs, out),
+            Self::Engine(e) => e.push(pairs, out),
+        }
+    }
 }
 
 /// The rate a PCM rate is sent at: as it is up to 48 kHz, else its family's.
@@ -107,10 +137,10 @@ fn run(rx: &Receiver<Piece>, mut out: impl FnMut(Vec<u8>) -> bool) {
             .is_none_or(|c| c.id != p.id || c.rate != p.rate || c.next != p.pos);
         if fresh {
             let dsd = match &p.sound {
-                Sound::Dsd { dsd_rate, .. } => Some(RawPcm::new(*dsd_rate)),
+                Sound::Dsd { dsd_rate, .. } => Some(Dsd::new(*dsd_rate)),
                 Sound::Pcm(_) => None,
             };
-            let pcm_rate = dsd.as_ref().map_or(p.rate, RawPcm::rate);
+            let pcm_rate = dsd.as_ref().map_or(p.rate, Dsd::rate);
             let to = out_rate(pcm_rate);
             conv = Some(Conv {
                 id: p.id,

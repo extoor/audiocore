@@ -46,7 +46,7 @@ pub const PORT: u16 = 7700;
 /// A WebSocket message at most (the page sends a stream in pieces of up to ~1 MB).
 const MAX_MESSAGE: usize = 4 << 20;
 /// Bytes a stream may hold not decoded yet (the page keeps at most 32 MB ahead, 128 MB
-/// when the device downloads itself — 45 s of DSD512 — and a piece of 16 MB on top).
+/// when the device downloads itself — 24 s of DSD512 — and a piece of 16 MB on top).
 const MAX_AHEAD: usize = 192 << 20;
 /// Streams open at once (playing, the next one, a seek's new one, a spare).
 const MAX_STREAMS: usize = 4;

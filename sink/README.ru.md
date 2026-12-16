@@ -237,7 +237,7 @@ HTTPS нельзя открывать `ws://` в локальную сеть (с
 ним, как с Raspberry Pi, — адрес устройства `ws://127.0.0.1:7700`. Плеер показывает его в
 «Выходе» и играет на ЦАП бит в бит.
 
-На macOS через Homebrew — cask из нашего tap (обновляется `brew upgrade`):
+На macOS через Homebrew — cask из нашего tap (обновляется `brew update && brew upgrade`: без `brew update` устаревшая копия tap говорит, что обновлять нечего):
 
 ```
 brew install extoor/tap/quasar-sink

@@ -33,7 +33,7 @@
   "message": "connecting…"
  },
  "ok": {
-  "message": "answers: quasar-sink $A$, DSD $B$",
+  "message": "answers: quasar-sink $A$, output: $B$",
   "placeholders": {
    "a": {
     "content": "$1"
@@ -98,5 +98,8 @@
  },
  "here": {
   "message": "this computer"
+ },
+ "noOutputs": {
+  "message": "none"
  }
 }

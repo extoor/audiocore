@@ -179,8 +179,9 @@ the local network (mixed content); the extension's own frame may.
   above; with no device yet at once: a device found fills in its own address), a name (what
   the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
   /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
-  "On a computer") — with a check (`hello`: the version and the DSD
-  mode, or why not); and the sites: "Allow on <site>" for the tab's site asks the
+  "On a computer") — with a check (`outputs` with the token, as the
+  player's Output page asks: it takes the device over from no one; the version and the
+  output, or why not; extension 0.5.4); and the sites: "Allow on <site>" for the tab's site asks the
   browser's permission for it and registers the content script there (HTTPS sites, and
   `http://localhost` for development). The browser may drop such a registration when the
   extension is reloaded or updated (the site still listed, its pages getting nothing), so

@@ -1696,7 +1696,7 @@ impl Player {
     }
 }
 
-/// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen }`: the outputs
+/// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen, version }`: the outputs
 /// (`id` — what `output` takes; `dsd` — the DSD modes it can do, `device::modes`, and `pcm`
 /// — the multiples of 88.2 kHz it takes for DSD made PCM, `device::pcm_ups`; absent if never
 /// asked: busy), the one `auto` would take now, and the one picked.
@@ -1748,6 +1748,8 @@ fn outputs(chosen: Option<&str>) -> Value {
             .collect::<Vec<_>>(),
         "auto": auto,
         "chosen": chosen,
+        // for a check that must not take the device over (the extension's window)
+        "version": env!("CARGO_PKG_VERSION"),
     })
 }
 

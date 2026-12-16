@@ -3,6 +3,13 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.4
+
+- "Check" no longer cuts off what plays on the device: it said `hello`, which takes the
+  device over (one controller at a time), and the page playing there went on in the
+  browser, in PCM, after a click. It now asks for the outputs with the token, as the
+  player's Output page does, and shows the version and the output the device would use.
+
 ## 0.5.3
 
 - The window's buttons stay on one line ("Find in the network" wrapped in two in English).

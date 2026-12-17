@@ -23,6 +23,7 @@ use crate::fetch;
 use crate::format::Busy;
 use crate::hw::{self, Pcm};
 use crate::out;
+use crate::relay;
 use crate::stream::{Kind, Start, Stream};
 use crate::vis::{self, Vis};
 use anyhow::{Context, Result, anyhow, bail};
@@ -83,6 +84,9 @@ pub struct Options {
     /// The token to our browser extension that asks for it (`token`) from an address of
     /// the local network, without being given it (`--no-auto-token`: off).
     pub auto_token: bool,
+    /// Where the devices in the network this one carries a page's controller to are kept
+    /// (`relay`); `None`: in memory only.
+    pub devices: Option<std::path::PathBuf>,
 }
 
 /// A message from a connection to the audio thread.
@@ -109,6 +113,27 @@ enum Cmd {
         /// The page's site (`https://host`), as the extension's bridge says.
         #[serde(default)]
         site: Option<String>,
+        /// From this computer: not here, carried on to that device in the network (`relay`).
+        #[serde(default)]
+        to: Option<String>,
+    },
+    /// Before `hello`, instead of it, from this computer with the token: the devices in the
+    /// network kept for `to` (ids), and the connection closed.
+    Devices {
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// As `devices`, after looking for them in the network and pairing with new ones.
+    Find {
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// As `devices`, that one forgotten first.
+    Forget {
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(default)]
+        id: String,
     },
     /// Before `hello`, instead of it: the device's name and version, and the connection
     /// closed (how the extension finds a device by the common name and keeps its own)
@@ -181,6 +206,9 @@ enum Cmd {
     Outputs {
         #[serde(default)]
         token: Option<String>,
+        /// From this computer: that device's outputs, asked there (`relay`).
+        #[serde(default)]
+        to: Option<String>,
     },
     /// DSD this way from now on (`native`, `dop`, `pcm`, `auto`), or as started (`--dsd`):
     /// `null`.
@@ -275,6 +303,7 @@ pub fn serve(o: Options) -> Result<()> {
         .into();
     let unknown = Arc::new(AtomicUsize::new(0));
     let pairing = Arc::new(Pairing::new());
+    let store = Arc::new(relay::Store::open(o.devices.clone()));
     if o.auto_token {
         qlog::info!(
             "сопряжение открыто на час: расширение или страница сайта может взять токен сама"
@@ -291,7 +320,7 @@ pub fn serve(o: Options) -> Result<()> {
         n += 1;
         // counted until past its hello (or the thread never starts)
         let pending = Unknown(unknown.clone());
-        let (tx, token, me) = (tx.clone(), token.clone(), me.clone());
+        let (tx, token, me, store) = (tx.clone(), token.clone(), me.clone(), store.clone());
         let auto = o.auto_token.then(|| pairing.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
@@ -299,7 +328,7 @@ pub fn serve(o: Options) -> Result<()> {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
-                match connection(conn, n, &tx, &token, &me, auto, pending) {
+                match connection(conn, n, &tx, &token, &me, auto, &store, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -475,6 +504,7 @@ fn plain(a: SocketAddr) -> SocketAddr {
     SocketAddr::new(a.ip().to_canonical(), a.port())
 }
 
+#[allow(clippy::too_many_arguments)] // what each connection shares with the service
 fn connection(
     conn: TcpStream,
     n: u64,
@@ -482,6 +512,7 @@ fn connection(
     token: &str,
     me: &str,
     auto_token: Option<Arc<Pairing>>,
+    store: &relay::Store,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -518,8 +549,80 @@ fn connection(
     // a page of a site (not our extension): what it may download from is its own origin,
     // whatever it claims
     let page = from.as_deref().filter(|o| page_origin(o));
+    let ok = |t: &str| same(t.as_bytes(), token.as_bytes());
+    // what only a controller on this computer may ask: the devices in the network (`relay`)
+    let here = peer.ip().is_loopback();
+    let answer = |ws: &mut WebSocket<TcpStream>, v: Value| {
+        let _ = ws.send(Message::text(v.to_string()));
+        let _ = ws.close(None);
+        let _ = ws.flush();
+    };
+    match &hello {
+        Some(
+            Cmd::Devices { token: Some(t) }
+            | Cmd::Find { token: Some(t) }
+            | Cmd::Forget { token: Some(t), .. },
+        ) if ok(t) && here => {
+            if let Some(p) = &auto_token {
+                p.used();
+            }
+            drop(pending);
+            let v = match &hello {
+                Some(Cmd::Find { .. }) => {
+                    ws.get_mut().set_read_timeout(None)?;
+                    relay::find(store, me)
+                }
+                Some(Cmd::Forget { id, .. }) => {
+                    store.forget(id);
+                    json!({ "t": "devices", "list": store.names() })
+                }
+                _ => json!({ "t": "devices", "list": store.names() }),
+            };
+            answer(&mut ws, v);
+            return Ok(());
+        }
+        Some(Cmd::Outputs {
+            token: Some(t),
+            to: Some(id),
+        }) if ok(t) && here => {
+            if let Some(p) = &auto_token {
+                p.used();
+            }
+            drop(pending);
+            let v = store
+                .get(id)
+                .map_or_else(|| json!({ "t": "gone" }), |d| relay::outputs(&d));
+            answer(&mut ws, v);
+            return Ok(());
+        }
+        Some(Cmd::Hello {
+            token: t,
+            site: s,
+            to: Some(id),
+        }) if ok(t) && here => {
+            if let Some(p) = &auto_token {
+                p.used();
+            }
+            drop(pending);
+            let site = match page {
+                Some(o) => Some(o.to_string()),
+                None => s.clone().filter(|s| s.len() <= 256),
+            };
+            let Some(dev) = store.get(id) else {
+                answer(&mut ws, json!({ "t": "gone" }));
+                bail!("нет устройства {id}");
+            };
+            qlog::info!("{peer}: пульт для {id}");
+            return relay::carry(&mut ws, &dev, site);
+        }
+        _ => {}
+    }
     let site = match hello {
-        Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
+        Some(Cmd::Hello {
+            token: t,
+            site: s,
+            to: None,
+        }) if ok(&t) => {
             if let Some(p) = &auto_token {
                 p.used();
             }
@@ -528,7 +631,10 @@ fn connection(
                 None => s.filter(|s| s.len() <= 256),
             }
         }
-        Some(Cmd::Outputs { token: Some(t) }) if same(t.as_bytes(), token.as_bytes()) => {
+        Some(Cmd::Outputs {
+            token: Some(t),
+            to: None,
+        }) if ok(&t) => {
             if let Some(p) = &auto_token {
                 p.used();
             }
@@ -540,8 +646,12 @@ fn connection(
         Some(Cmd::Token) => {
             // our extension, or a page of a site on this computer (the browser lets a page
             // reach it only with the visitor's leave: Chrome asks once per site)
+            // and a program (no `Origin`): quasar-sink on a computer of the network that
+            // carries a page to this device (`relay`) — it could claim our extension's
+            // `Origin` anyway; the pairing (once, within the hour) is what guards
             let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'))
-                || page.is_some();
+                || page.is_some()
+                || from.is_none();
             let local = local_network(peer.ip());
             // why not, in the order the asker can do something about it
             let why = match &auto_token {
@@ -666,7 +776,7 @@ fn pump(
 /// An address of the local network: this computer, a private range (IPv4 RFC 1918, IPv6
 /// unique local fc00::/7) or link-local (169.254/16, fe80::/10). Never one of the
 /// internet: a port forwarded to the device must not hand the token out.
-fn local_network(ip: std::net::IpAddr) -> bool {
+pub fn local_network(ip: std::net::IpAddr) -> bool {
     match ip.to_canonical() {
         std::net::IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local(),
         std::net::IpAddr::V6(a) => {
@@ -1386,7 +1496,13 @@ impl Player {
             }
             Cmd::Output { id } => self.output(id),
             Cmd::Dsd { mode, rate, filter } => self.dsd(mode, rate, filter),
-            Cmd::Hello { .. } | Cmd::Who | Cmd::Token | Cmd::Other => {}
+            Cmd::Hello { .. }
+            | Cmd::Who
+            | Cmd::Token
+            | Cmd::Devices { .. }
+            | Cmd::Find { .. }
+            | Cmd::Forget { .. }
+            | Cmd::Other => {}
         }
     }
 

@@ -40,6 +40,7 @@ const LOG: usize = 1;
 const EXTENSION: usize = 2;
 const AT_SIGN_IN: usize = 3;
 const QUIT: usize = 4;
+const PAIR: usize = 5;
 /// The key of programs started at sign-in, and our value in it.
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("quasar-sink");
@@ -53,6 +54,8 @@ struct Words {
     error: &'static str,
     log: &'static str,
     extension: &'static str,
+    /// Opens pairing again: the next browser — extension or page — gets the token.
+    pair: &'static str,
     at_sign_in: &'static str,
     quit: &'static str,
 }
@@ -67,6 +70,7 @@ fn words() -> &'static Words {
             error: "Помилка",
             log: "Відкрити журнал",
             extension: "Тека розширення браузера",
+            pair: "Підключити браузер (10 хвилин)",
             at_sign_in: "Запускати під час входу в Windows",
             quit: "Вийти",
         },
@@ -76,6 +80,7 @@ fn words() -> &'static Words {
             error: "Ошибка",
             log: "Открыть журнал",
             extension: "Папка расширения браузера",
+            pair: "Подключить браузер (10 минут)",
             at_sign_in: "Запускать при входе в Windows",
             quit: "Выйти",
         },
@@ -85,6 +90,7 @@ fn words() -> &'static Words {
             error: "Error",
             log: "Open the log",
             extension: "The browser extension's folder",
+            pair: "Pair a browser (10 minutes)",
             at_sign_in: "Start at Windows sign-in",
             quit: "Quit",
         },
@@ -221,6 +227,8 @@ fn menu(hwnd: HWND) {
         if extension_dir().is_some() {
             let _ = AppendMenuW(m, MF_STRING, EXTENSION, PCWSTR(ext.as_ptr()));
         }
+        let pair = wide(w.pair);
+        let _ = AppendMenuW(m, MF_STRING, PAIR, PCWSTR(pair.as_ptr()));
         let start = wide(w.at_sign_in);
         let checked = if at_sign_in() { MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(m, MF_STRING | checked, AT_SIGN_IN, PCWSTR(start.as_ptr()));
@@ -281,6 +289,9 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     if let Err(e) = set_at_sign_in(!at_sign_in()) {
                         qlog::warn!("{e:#}");
                     }
+                }
+                PAIR => {
+                    crate::serve::pair_again();
                 }
                 QUIT => quit(hwnd),
                 _ => {}

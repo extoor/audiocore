@@ -31,9 +31,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::HandshakeError;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -276,7 +276,10 @@ pub fn serve(o: Options) -> Result<()> {
     let unknown = Arc::new(AtomicUsize::new(0));
     let pairing = Arc::new(Pairing::new());
     if o.auto_token {
-        qlog::info!("сопряжение открыто на час: расширение может взять токен само");
+        qlog::info!(
+            "сопряжение открыто на час: расширение или страница сайта может взять токен сама"
+        );
+        let _ = PAIRING.set(pairing.clone());
     }
     let mut n = 0u64;
     for conn in listener.incoming() {
@@ -382,30 +385,59 @@ pub fn valid_label(s: &str) -> bool {
 /// A connection not past its hello: counted until dropped.
 struct Unknown(Arc<AtomicUsize>);
 
-/// How long after the service starts our extension may take the token by itself.
+/// How long after the service starts our extension or a page may take the token by itself.
 const PAIR_WITHIN: Duration = Duration::from_secs(3600);
+/// How long pairing stays open when opened again by hand (`pair_again`: the tray icon's menu).
+const PAIR_AGAIN: Duration = Duration::from_secs(600);
 
-/// The token given by itself only to pair: within `PAIR_WITHIN` of the start and until the
-/// device is paired — the token given once, or used by someone who has it (a browser paired
-/// before, back after a restart). Then a program in the network forging our extension's
-/// `Origin` gets nothing; other browsers of the owner get the device by the extension's sync.
+/// The token given by itself only to pair: within `PAIR_WITHIN` of the start (or
+/// `PAIR_AGAIN` of opening it again) and until the device is paired — the token given
+/// once, or used by someone who has it (a browser paired before, back after a restart).
+/// Then a program in the network forging our extension's `Origin` gets nothing; other
+/// browsers of the owner get the device by the extension's sync.
 struct Pairing {
-    since: Instant,
+    /// Since when, for how long.
+    open: Mutex<(Instant, Duration)>,
     paired: AtomicBool,
+}
+
+/// The service's pairing, for the tray icon (`pair_again`); none with `--no-auto-token`.
+static PAIRING: std::sync::OnceLock<Arc<Pairing>> = std::sync::OnceLock::new();
+
+/// Opens pairing again for `PAIR_AGAIN`: the next browser (extension or page) gets the
+/// token. False if the service gives no token by itself (`--no-auto-token`) or isn't up.
+#[cfg_attr(not(windows), allow(dead_code))] // the tray icon's menu
+pub fn pair_again() -> bool {
+    let Some(p) = PAIRING.get() else {
+        return false;
+    };
+    *p.open
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = (Instant::now(), PAIR_AGAIN);
+    p.paired.store(false, Ordering::Relaxed);
+    qlog::info!("сопряжение открыто снова на 10 минут");
+    true
 }
 
 impl Pairing {
     fn new() -> Self {
         Self {
-            since: Instant::now(),
+            open: Mutex::new((Instant::now(), PAIR_WITHIN)),
             paired: AtomicBool::new(false),
         }
+    }
+    fn within(&self) -> bool {
+        let (since, long) = *self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        since.elapsed() <= long
     }
     /// Why the token can't be given now, if it can't.
     fn closed(&self) -> Option<&'static str> {
         if self.paired.load(Ordering::Relaxed) {
             Some("paired")
-        } else if self.since.elapsed() > PAIR_WITHIN {
+        } else if !self.within() {
             Some("late")
         } else {
             None
@@ -413,7 +445,7 @@ impl Pairing {
     }
     /// Takes the one giving: false if another took it first, or the time ran out.
     fn give(&self) -> bool {
-        self.since.elapsed() <= PAIR_WITHIN
+        self.within()
             && self
                 .paired
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
@@ -421,7 +453,7 @@ impl Pairing {
     }
     /// The token was used: paired before.
     fn used(&self) {
-        if !self.paired.swap(true, Ordering::Relaxed) && self.since.elapsed() <= PAIR_WITHIN {
+        if !self.paired.swap(true, Ordering::Relaxed) && self.within() {
             qlog::info!("сопряжение закрыто: токеном уже пользуются");
         }
     }
@@ -468,7 +500,7 @@ fn connection(
             .get("origin")
             .and_then(|o| o.to_str().ok())
             .map(str::to_string);
-        origin(req, res)
+        origin(req, res, peer.ip())
     };
     let mut ws = match tungstenite::accept_hdr_with_config(conn, check, Some(config)) {
         Ok(ws) => ws,
@@ -483,12 +515,18 @@ fn connection(
         Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
         _ => None,
     };
+    // a page of a site (not our extension): what it may download from is its own origin,
+    // whatever it claims
+    let page = from.as_deref().filter(|o| page_origin(o));
     let site = match hello {
         Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
             if let Some(p) = &auto_token {
                 p.used();
             }
-            s.filter(|s| s.len() <= 256)
+            match page {
+                Some(o) => Some(o.to_string()),
+                None => s.filter(|s| s.len() <= 256),
+            }
         }
         Some(Cmd::Outputs { token: Some(t) }) if same(t.as_bytes(), token.as_bytes()) => {
             if let Some(p) = &auto_token {
@@ -500,7 +538,10 @@ fn connection(
             return Ok(());
         }
         Some(Cmd::Token) => {
-            let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'));
+            // our extension, or a page of a site on this computer (the browser lets a page
+            // reach it only with the visitor's leave: Chrome asks once per site)
+            let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'))
+                || page.is_some();
             let local = local_network(peer.ip());
             // why not, in the order the asker can do something about it
             let why = match &auto_token {
@@ -518,23 +559,28 @@ fn connection(
             let _ = ws.close(None);
             let _ = ws.flush();
             if given {
-                qlog::info!("{peer}: токен выдан расширению");
+                match page {
+                    Some(o) => qlog::info!("{peer}: токен выдан странице {o}"),
+                    None => qlog::info!("{peer}: токен выдан расширению"),
+                }
                 return Ok(());
             }
             bail!(
                 "токен не выдан: {}",
                 match why {
                     Some("off") => "автовыдача выключена (--no-auto-token)",
-                    Some("origin") => "просит не наше расширение",
+                    Some("origin") => "просит не наше расширение и не страница на этом компьютере",
                     Some("network") => "адрес не из локальной сети",
                     Some("paired") =>
-                        "устройство уже сопряжено (перезапуск службы откроет сопряжение на час)",
+                        "устройство уже сопряжено (перезапуск службы откроет сопряжение на час, меню значка — на 10 минут)",
                     _ =>
-                        "сопряжение закрыто: прошёл час после запуска службы (перезапуск откроет снова)",
+                        "сопряжение закрыто: прошёл час после запуска службы (перезапуск или меню значка откроют снова)",
                 }
             );
         }
-        Some(Cmd::Who) => {
+        // the name and version without the token: for our extension's search of the
+        // network, not for a page (any site the visitor let reach this computer)
+        Some(Cmd::Who) if page.is_none() => {
             let _ = ws.send(Message::text(
                 json!({ "t": "who", "name": me, "version": env!("CARGO_PKG_VERSION") }).to_string(),
             ));
@@ -629,9 +675,10 @@ fn local_network(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Only a browser extension's page, or a program (no `Origin`), may connect.
+/// Only a browser extension's page, a program (no `Origin`), or — from this computer only — a
+/// page of a site (`page_origin`) may connect; each still needs the token.
 #[allow(clippy::result_large_err)] // tungstenite's callback type
-fn origin(req: &Request, res: Response) -> Result<Response, ErrorResponse> {
+fn origin(req: &Request, res: Response, peer: std::net::IpAddr) -> Result<Response, ErrorResponse> {
     let Some(o) = req.headers().get("origin") else {
         return Ok(res);
     };
@@ -643,6 +690,7 @@ fn origin(req: &Request, res: Response) -> Result<Response, ErrorResponse> {
     ]
     .iter()
     .any(|p| o.starts_with(p))
+        || (peer.to_canonical().is_loopback() && page_origin(o))
     {
         return Ok(res);
     }
@@ -650,6 +698,32 @@ fn origin(req: &Request, res: Response) -> Result<Response, ErrorResponse> {
     let mut e = ErrorResponse::new(None);
     *e.status_mut() = StatusCode::FORBIDDEN;
     Err(e)
+}
+
+/// A page's origin the service talks to: a site on HTTPS, or one on this computer (a
+/// site in development) on HTTP; only a scheme, a host and a port.
+fn page_origin(o: &str) -> bool {
+    let rest = if let Some(r) = o.strip_prefix("https://") {
+        r
+    } else if let Some(r) = o.strip_prefix("http://") {
+        let host = r.rsplit_once(':').map_or(r, |(h, p)| {
+            if p.bytes().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                r
+            }
+        });
+        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return false;
+        }
+        r
+    } else {
+        return false;
+    };
+    (1..=253).contains(&rest.len())
+        && rest
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
 }
 
 /// Equal, in a time that does not tell where they differ.
@@ -1940,7 +2014,7 @@ pub fn write_token(file: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAIR_WITHIN, Pairing, local_network};
+    use super::{PAIR_WITHIN, Pairing, local_network, page_origin};
     use std::time::Instant;
 
     #[test]
@@ -1960,12 +2034,36 @@ mod tests {
         let Some(long_ago) = Instant::now().checked_sub(PAIR_WITHIN * 2) else {
             return;
         };
-        let p = Pairing {
-            since: long_ago,
-            ..p
-        };
+        *p.open.lock().unwrap() = (long_ago, PAIR_WITHIN);
         assert_eq!(p.closed(), Some("late"));
         assert!(!p.give());
+    }
+
+    #[test]
+    fn pages_by_their_origin() {
+        for o in [
+            "https://example.org",
+            "https://radio.example.org:8443",
+            "http://localhost:8080",
+            "http://127.0.0.1:7070",
+            "http://[::1]:8080",
+            "http://localhost",
+        ] {
+            assert!(page_origin(o), "{o}");
+        }
+        for o in [
+            "http://example.org",
+            "http://192.0.2.1:8080",
+            "http://localhost.example.org",
+            "https://",
+            "https://a/b",
+            "https://a b",
+            "file://",
+            "null",
+            "chrome-extension://abc",
+        ] {
+            assert!(!page_origin(o), "{o}");
+        }
     }
 
     #[test]

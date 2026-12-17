@@ -146,7 +146,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
 - One controller at a time: a newer one takes over (the older is closed); one leaving
   stops the sound. A connection from a web page (an `Origin` other than a browser
-  extension's) is refused; a program (no `Origin`) may connect.
+  extension's) is refused (but for a page on this very computer, 0.13.0 — below); a program
+  (no `Origin`) may connect.
 - The device is held only while there is sound: paused, stopped or at the end it is let
   go, so other players (mpd, Roon …) may use it; a pause keeps what the device had not
   played yet and plays it first when the sound goes on. A busy device is reported with the
@@ -166,8 +167,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   version and closes: the extension keeps that name, the common one may pass to another
   device after a restart. `{ "t": "token" }` instead of `hello` (0.12.1) answers the token
   (`{ "t": "token", "token", "name" }`) only to our extension — the `Origin`
-  `chrome-extension://<its ID>`, which a web page can't send (pages are refused at the
-  handshake anyway) — from an address of the local network (loopback, private, link-local;
+  `chrome-extension://<its ID>`, which a web page can't send (a page other than one on
+  this very computer, below, is refused at the handshake anyway) — from an address of the local network (loopback, private, link-local;
   never a public one: a port forwarded to the device gives nothing), else `denied`; each
   answer is in the log (`denied` says why: `off`, `origin`, `network`, `paired`, `late`). Only to
   pair (0.12.2): within an hour of the service's start and once — given once, or used by
@@ -176,6 +177,18 @@ computer, and a closed section's file by a link the site signs for the visitor.
   The owner's other browsers get the device from the extension's sync, not from the
   device. `--no-auto-token` turns it off (a shared or guest network; on the Pi —
   `QS_OPTIONS="--no-auto-token"` in the service's settings).
+- A page of a site on this very computer, without the extension (0.13.0; the site's player
+  0.49.0): a connection from the computer itself (loopback) with a page's `Origin` — a site
+  on HTTPS, or `http://localhost`, `127.0.0.1`, `[::1]` for one in development — passes the
+  handshake. Such a page asks `token` as the extension does, under the same pairing (once,
+  within the hour), keeps it in the site's `localStorage` and then says `hello` with it; what
+  the device downloads by itself comes only from that page's own origin (the `Origin`, not
+  what `hello` claims), `who` is not answered to it. `ws://127.0.0.1` is no mixed content
+  for an HTTPS page; Chrome asks the visitor once whether the site may reach apps on this
+  computer, and the player knocks only when the visitor connects it (Options › Output ›
+  quasar-sink here), never by itself. Pairing closed (another browser paired first, or the
+  hour passed): the tray icon's menu “Pair a browser” opens it again for 10 minutes, a
+  restart of the service for an hour.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
@@ -186,7 +199,9 @@ computer, and a closed section's file by a link the site signs for the visitor.
 
 Checked (13.12.2026): FLAC 16/44.1 and 24/96, AAC in MP4 (`moov` at the end too), MP3,
 DSF, DSDIFF and DST through `serve --dump` give the same bytes as `play --dump`, with a
-pause too; a wrong token and a web page's `Origin` are refused.
+pause too; a wrong token and a web page's `Origin` are refused. A page on this computer
+(17.12.2026, headless Chromium, `serve --dump`): FLAC 24/96 the same bytes as `play --dump`, the
+device downloading by itself; a second browser after pairing — `paired`.
 
 ## Browser extension
 
@@ -285,7 +300,7 @@ it, no administrator: `QuasarSink-Setup-<version>.exe` or, for those who prefer 
 `QuasarSink-<version>.msi` — the same. It puts the program in
 `%LOCALAPPDATA%\Programs\Quasar Sink` and starts it: an icon by the clock (its tip and menu
 say what it does — the DAC free, playing on it and how, an error; the menu opens the log and
-the extension's folder, starts it at sign-in or not, quits), at each sign-in too; adds a
+the extension's folder, opens pairing again for 10 minutes (“Pair a browser”, 0.13.0), starts it at sign-in or not, quits), at each sign-in too; adds a
 Start menu shortcut, the browser's way to it (Chrome, Edge, Chromium, Brave), and an
 uninstaller in Settings → Apps. Not signed: Windows SmartScreen asks once ("More info" →
 "Run anyway"). The extension is not in the stores yet: it comes as a folder beside the

@@ -203,6 +203,13 @@ extern "C" fn pair(_this: Id, _cmd: Sel, _sender: Id) {
     crate::serve::pair_again();
 }
 
+extern "C" fn page(_this: Id, _cmd: Sel, _sender: Id) {
+    // the default browser
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg(crate::page::url())
+        .spawn();
+}
+
 extern "C" fn log(_this: Id, _cmd: Sel, _sender: Id) {
     if let Ok(p) = crate::launchd::log() {
         // Console, the system's viewer of logs
@@ -248,8 +255,9 @@ fn show() -> Result<()> {
         if cls.is_null() {
             return Err(anyhow!("значок: класс меню не создаётся"));
         }
-        let methods: [(&CStr, extern "C" fn(Id, Sel, Id)); 5] = [
+        let methods: [(&CStr, extern "C" fn(Id, Sel, Id)); 6] = [
             (c"tick:", tick),
+            (c"page:", page),
             (c"pair:", pair),
             (c"log:", log),
             (c"login:", login),
@@ -310,6 +318,7 @@ fn show() -> Result<()> {
     let now = status::line(&status::get(), w);
     let state = add(&now, None);
     separator();
+    add(w.page, Some(c"page:"));
     add(w.pair, Some(c"pair:"));
     add(w.log, Some(c"log:"));
     let at_login = add(w.at_sign_in, Some(c"login:"));

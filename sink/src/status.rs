@@ -1,4 +1,5 @@
-//! What the service is doing, for whoever shows it (the tray icon on Windows): the DAC
+//! What the service is doing, for whoever shows it (the icon: by the clock on Windows, in
+//! the menu bar on macOS): the DAC
 //! taken and how, free, or the last error; changed where the service logs it.
 
 use std::sync::Mutex;
@@ -23,7 +24,7 @@ pub fn set(s: Status) {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))] // read by the tray icon
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))] // read by the icon
 pub fn get() -> Status {
     NOW.lock().map(|s| s.clone()).unwrap_or_default()
 }
@@ -51,4 +52,127 @@ pub fn playing(opened: &str, out: &crate::device::Out) -> Status {
         format!("{} kHz", khz(out.rate))
     };
     Status::Playing { device, how }
+}
+
+/// "Start at login", by system.
+#[cfg(target_os = "macos")]
+const AT: [&str; 3] = [
+    "Запускати під час входу в macOS",
+    "Запускать при входе в macOS",
+    "Start at macOS login",
+];
+#[cfg(windows)]
+const AT: [&str; 3] = [
+    "Запускати під час входу в Windows",
+    "Запускать при входе в Windows",
+    "Start at Windows sign-in",
+];
+#[cfg(not(any(windows, target_os = "macos")))]
+const AT: [&str; 3] = [
+    "Запускати під час входу в систему",
+    "Запускать при входе в систему",
+    "Start at login",
+];
+
+/// The words of the icon, by language (`uk`, `ru`, else English).
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+pub struct Words {
+    pub idle: &'static str,
+    pub playing: &'static str,
+    pub error: &'static str,
+    pub log: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))] // the folder is the installer's, on Windows
+    pub extension: &'static str,
+    /// Opens pairing again: the next browser — extension or page — gets the token.
+    pub pair: &'static str,
+    pub at_sign_in: &'static str,
+    pub quit: &'static str,
+}
+
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+pub fn words(lang: &str) -> &'static Words {
+    match lang {
+        "uk" => &Words {
+            idle: "ЦАП вільний",
+            playing: "Грає",
+            error: "Помилка",
+            log: "Відкрити журнал",
+            extension: "Тека розширення браузера",
+            pair: "Підключити браузер (10 хвилин)",
+            at_sign_in: AT[0],
+            quit: "Вийти",
+        },
+        "ru" => &Words {
+            idle: "ЦАП свободен",
+            playing: "Играет",
+            error: "Ошибка",
+            log: "Открыть журнал",
+            extension: "Папка расширения браузера",
+            pair: "Подключить браузер (10 минут)",
+            at_sign_in: AT[1],
+            quit: "Выйти",
+        },
+        _ => &Words {
+            idle: "The DAC is free",
+            playing: "Playing",
+            error: "Error",
+            log: "Open the log",
+            extension: "The browser extension's folder",
+            pair: "Pair a browser (10 minutes)",
+            at_sign_in: AT[2],
+            quit: "Quit",
+        },
+    }
+}
+
+/// What the icon says now (its tip; the menu's line under the version).
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+pub fn line(s: &Status, w: &Words) -> String {
+    let full = match s {
+        Status::Idle => w.idle.to_string(),
+        Status::Playing { device, how } => format!("{}: {device}, {how}", w.playing),
+        Status::Error(e) => format!("{}: {e}", w.error),
+    };
+    // a menu's line: the whole of it is in the log
+    if full.chars().count() > LINE {
+        let cut: String = full.chars().take(LINE - 1).collect();
+        format!("{cut}…")
+    } else {
+        full
+    }
+}
+
+/// The longest line the icon shows.
+const LINE: usize = 80;
+
+/// The menu's first line.
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+pub fn version() -> String {
+    concat!("quasar-sink ", env!("CARGO_PKG_VERSION")).to_string()
+}
+
+/// One icon per user: a lock on a file beside the token, held while the process lives;
+/// `false` — another process holds it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn alone(token_file: &str) -> anyhow::Result<bool> {
+    use anyhow::Context;
+    use std::os::fd::AsRawFd;
+    let dir = std::path::Path::new(token_file)
+        .parent()
+        .unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("tray.lock"))
+        .context("tray.lock")?;
+    #[allow(unsafe_code)]
+    // SAFETY: an open file's descriptor
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(false);
+    }
+    // the lock goes with the process
+    std::mem::forget(f);
+    Ok(true)
 }

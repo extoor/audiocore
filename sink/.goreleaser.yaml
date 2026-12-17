@@ -165,6 +165,8 @@ homebrew_casks:
       launchctl: [io.github.extoor.quasar-sink]
       trash:
         - ~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist
+        # kept aside by the icon's "Start at login" turned off
+        - ~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist.off
         - ~/Library/Logs/quasar-sink.log
         # the native messaging host (`browser install`); not taken at uninstall: an upgrade
         # uninstalls the old cask too, and a manifest left behind only fails to start

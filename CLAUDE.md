@@ -576,11 +576,29 @@
          `%LOCALAPPDATA%\quasar-sink\quasar-sink.log`, старше 4 МБ — `.log.1`). Проверено под Wine: тихая установка,
          реестр, значок, порт, второй запуск, обновление поверх работающего, `--quit`, удаление — у EXE и MSI
          (MSI — и обновление 0.12.0 → 0.12.1); на настоящей Windows — нет.
-         TODO (владелец, 17.12.2026: «сначала Windows»): значок quasar-sink и на macOS (строка меню, NSStatusItem
-         через objc без SDK — служба `service` им и станет) и на Linux (StatusNotifierItem по D-Bus: KDE, XFCE,
-         Cinnamon, GNOME с AppIndicator; не на Pi без экрана): пользователь видит, что программа запущена, в меню —
-         что играет (формат, частота, DoP / native / PCM и фильтр), ЦАП, какая страница управляет, запас и скорость
-         загрузки, версия, журнал; состояние — общее `sink/src/status.rs`, как у значка Windows.
+         Значок на macOS (quasar-sink 0.15.0, 17.12.2026, просьба владельца: «как в Windows, так же и на Маке»):
+         `sink/src/menubar.rs` — `quasar-sink tray` на macOS: serve в потоке, NSStatusItem через рантайм Objective-C
+         (`dlopen` libobjc и AppKit, `objc_msgSend` — типом каждого сообщения, класс меню — свой), картинка — 48.png
+         расширения, 18 точек; меню — версия, состояние (раз в секунду, только если изменилось), «Подключить браузер»,
+         журнал (Console), «Запускать при входе в macOS» (`launchd::set_at_login`: файл агента — в `.plist.off` и
+         обратно), «Выйти» (`launchctl bootout` своего агента — до следующего входа); слова — общие с Windows
+         (`status::words`, язык — `NSLocale.preferredLanguages`); один на пользователя (`flock` на `tray.lock` рядом с
+         токеном); без сеанса с экраном (`CGSessionCopyCurrentDictionary`) — служба без значка; агент `service` —
+         теперь `tray`, `service restart` переводит агента `serve` прежних версий; проверено только сборкой и clippy
+         (macOS без SDK здесь) — на маке владельца ещё нет.
+         Значок на Linux (quasar-sink 0.15.0, 17.12.2026, просьба владельца: «только там, где есть рабочий стол»):
+         `sink/src/sni.rs` — `quasar-sink tray` на Linux: StatusNotifierItem и меню com.canonical.dbusmenu по D-Bus
+         сеанса, протокол — свой (вход EXTERNAL, разбор и запись сообщений, без библиотек); картинка — готовыми
+         пикселями (`sink/src/icons/<n>.rgba` из PNG расширения через `magick … rgba:`, ARGB в `IconPixmap`); трея ещё
+         нет — ждёт `NameOwnerChanged` наблюдателя и регистрируется, когда он появится (и заново после перезапуска
+         панели); без шины сеанса — служба без значка (Pi, системная служба `install.sh`); токен — `~/.config/
+         quasar-sink/token` (его же находит хост расширения), журнал без терминала — `~/.local/state/quasar-sink/
+         quasar-sink.log` (без цвета, больше 4 МБ — `.log.1`), «Запускать при входе» — `~/.config/autostart/
+         quasar-sink.desktop`; язык — `LANG`; строка состояния — до 80 знаков (`status::line`). Проверено: на своей
+         шине gdbus — свойства, меню, нажатия; в настоящей панели XFCE 4.20 на Xvfb (снимки) — значок, меню,
+         галочка автозапуска, «Играет», «Выйти»; панель после службы — значок пришёл сам.
+         Дальше (TODO): в меню значков — что играет подробнее (формат, DoP / native / PCM и фильтр), какая страница
+         управляет, запас и скорость загрузки.
          TODO на будущее (владелец, 13.12.2026: «хорошо бы, но не сейчас»): Android. Android 14+ (API 34)
          даёт PCM бит в бит на USB-ЦАП (`AudioMixerAttributes`, `MIXER_BEHAVIOR_BIT_PERFECT`); native DSD
          и бит в бит на старых версиях — только свой драйвер USB Audio Class в пространстве

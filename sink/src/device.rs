@@ -18,10 +18,28 @@ pub fn path(spec: &str) -> Result<String> {
     if spec != AUTO {
         return hw::device_path(spec);
     }
-    match auto_of(&hw::list()) {
+    let found = match auto_of(&hw::list()) {
         Some(l) => hw::device_path(&l.spec),
-        None => hw::device_path(hw::DEFAULT),
+        // the system's default: none while we hold it (CoreAudio's hog mode leaves the
+        // system without a default output) — then the one auto took before
+        None => hw::device_path(hw::DEFAULT).or_else(|e| last_auto().ok_or(e)),
+    };
+    if let Ok(p) = &found {
+        *LAST_AUTO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.clone());
     }
+    found
+}
+
+/// What `auto` was last found to be (see `path`).
+static LAST_AUTO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn last_auto() -> Option<String> {
+    LAST_AUTO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// What `auto` plays on: the system's default output if it is USB (a computer with a

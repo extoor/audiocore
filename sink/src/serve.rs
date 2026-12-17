@@ -1866,9 +1866,13 @@ fn outputs(chosen: Option<&str>) -> Value {
                 .map(|k| (k.1.clone(), k.2.clone())),
         }
     };
+    // what auto plays on: a USB output, the system's default — or, with neither (the
+    // default playing in CoreAudio's hog mode has no default then: the player's "auto"
+    // was left without its name), the one auto took last
     let auto = device::auto_of(&list)
         .or_else(|| list.iter().find(|l| l.default))
-        .map(|l| l.spec.clone());
+        .map(|l| l.spec.clone())
+        .or_else(|| device::last_auto().filter(|s| list.iter().any(|l| &l.spec == s)));
     json!({
         "t": "outputs",
         "list": list

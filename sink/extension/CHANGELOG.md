@@ -3,6 +3,17 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.6.1
+
+- The devices in the network are shared by the browsers of one account (Chrome's sync, a
+  key per device: its name, address and token): a device paired in one comes to the
+  others with its token, a token renewed or a device removed in one is so in all. This
+  computer's own device is never shared (each computer has its own service and token),
+  and the ids stay each browser's own.
+- A device that gives no token because it is paired already (quasar-sink 0.12.2 gives it
+  once, within an hour of its start) is told apart: the window says it comes by the sync,
+  or by a restart of quasar-sink there, or by pasting.
+
 ## 0.6.0
 
 - A device found in the network joins with its token by itself: "Find in the network"

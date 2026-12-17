@@ -274,6 +274,10 @@ pub fn serve(o: Options) -> Result<()> {
         .unwrap_or_else(|| hostname().to_ascii_lowercase())
         .into();
     let unknown = Arc::new(AtomicUsize::new(0));
+    let pairing = Arc::new(Pairing::new());
+    if o.auto_token {
+        qlog::info!("сопряжение открыто на час: расширение может взять токен само");
+    }
     let mut n = 0u64;
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
@@ -285,7 +289,7 @@ pub fn serve(o: Options) -> Result<()> {
         // counted until past its hello (or the thread never starts)
         let pending = Unknown(unknown.clone());
         let (tx, token, me) = (tx.clone(), token.clone(), me.clone());
-        let auto = o.auto_token;
+        let auto = o.auto_token.then(|| pairing.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
             .spawn(move || {
@@ -378,6 +382,51 @@ pub fn valid_label(s: &str) -> bool {
 /// A connection not past its hello: counted until dropped.
 struct Unknown(Arc<AtomicUsize>);
 
+/// How long after the service starts our extension may take the token by itself.
+const PAIR_WITHIN: Duration = Duration::from_secs(3600);
+
+/// The token given by itself only to pair: within `PAIR_WITHIN` of the start and until the
+/// device is paired — the token given once, or used by someone who has it (a browser paired
+/// before, back after a restart). Then a program in the network forging our extension's
+/// `Origin` gets nothing; other browsers of the owner get the device by the extension's sync.
+struct Pairing {
+    since: Instant,
+    paired: AtomicBool,
+}
+
+impl Pairing {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            paired: AtomicBool::new(false),
+        }
+    }
+    /// Why the token can't be given now, if it can't.
+    fn closed(&self) -> Option<&'static str> {
+        if self.paired.load(Ordering::Relaxed) {
+            Some("paired")
+        } else if self.since.elapsed() > PAIR_WITHIN {
+            Some("late")
+        } else {
+            None
+        }
+    }
+    /// Takes the one giving: false if another took it first, or the time ran out.
+    fn give(&self) -> bool {
+        self.since.elapsed() <= PAIR_WITHIN
+            && self
+                .paired
+                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+    }
+    /// The token was used: paired before.
+    fn used(&self) {
+        if !self.paired.swap(true, Ordering::Relaxed) && self.since.elapsed() <= PAIR_WITHIN {
+            qlog::info!("сопряжение закрыто: токеном уже пользуются");
+        }
+    }
+}
+
 impl Drop for Unknown {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -400,7 +449,7 @@ fn connection(
     tx: &SyncSender<Event>,
     token: &str,
     me: &str,
-    auto_token: bool,
+    auto_token: Option<Arc<Pairing>>,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -436,9 +485,15 @@ fn connection(
     };
     let site = match hello {
         Some(Cmd::Hello { token: t, site: s }) if same(t.as_bytes(), token.as_bytes()) => {
+            if let Some(p) = &auto_token {
+                p.used();
+            }
             s.filter(|s| s.len() <= 256)
         }
         Some(Cmd::Outputs { token: Some(t) }) if same(t.as_bytes(), token.as_bytes()) => {
+            if let Some(p) = &auto_token {
+                p.used();
+            }
             let _ = ws.send(Message::text(outputs(None).to_string()));
             let _ = ws.close(None);
             let _ = ws.flush();
@@ -446,11 +501,18 @@ fn connection(
         }
         Some(Cmd::Token) => {
             let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'));
-            let given = auto_token && ours && local_network(peer.ip());
-            let answer = if given {
-                json!({ "t": "token", "token": token, "name": me })
-            } else {
-                json!({ "t": "denied" })
+            let local = local_network(peer.ip());
+            // why not, in the order the asker can do something about it
+            let why = match &auto_token {
+                None => Some("off"),
+                Some(_) if !ours => Some("origin"),
+                Some(_) if !local => Some("network"),
+                Some(p) => p.closed().or_else(|| (!p.give()).then_some("paired")),
+            };
+            let given = why.is_none();
+            let answer = match why {
+                None => json!({ "t": "token", "token": token, "name": me }),
+                Some(w) => json!({ "t": "denied", "why": w }),
             };
             let _ = ws.send(Message::text(answer.to_string()));
             let _ = ws.close(None);
@@ -461,12 +523,14 @@ fn connection(
             }
             bail!(
                 "токен не выдан: {}",
-                if !auto_token {
-                    "автовыдача выключена (--no-auto-token)"
-                } else if !ours {
-                    "просит не наше расширение"
-                } else {
-                    "адрес не из локальной сети"
+                match why {
+                    Some("off") => "автовыдача выключена (--no-auto-token)",
+                    Some("origin") => "просит не наше расширение",
+                    Some("network") => "адрес не из локальной сети",
+                    Some("paired") =>
+                        "устройство уже сопряжено (перезапуск службы откроет сопряжение на час)",
+                    _ =>
+                        "сопряжение закрыто: прошёл час после запуска службы (перезапуск откроет снова)",
                 }
             );
         }
@@ -1872,7 +1936,33 @@ pub fn write_token(file: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::local_network;
+    use super::{PAIR_WITHIN, Pairing, local_network};
+    use std::time::Instant;
+
+    #[test]
+    fn the_token_given_once_within_the_hour() {
+        let p = Pairing::new();
+        assert_eq!(p.closed(), None);
+        assert!(p.give());
+        assert!(!p.give(), "a second asker gets nothing");
+        assert_eq!(p.closed(), Some("paired"));
+        // used by a browser that had it: closed without a giving
+        let p = Pairing::new();
+        p.used();
+        assert_eq!(p.closed(), Some("paired"));
+        assert!(!p.give());
+        // late
+        let p = Pairing::new();
+        let Some(long_ago) = Instant::now().checked_sub(PAIR_WITHIN * 2) else {
+            return;
+        };
+        let p = Pairing {
+            since: long_ago,
+            ..p
+        };
+        assert_eq!(p.closed(), Some("late"));
+        assert!(!p.give());
+    }
 
     #[test]
     fn the_token_only_to_the_local_network() {

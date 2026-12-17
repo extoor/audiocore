@@ -169,10 +169,13 @@ computer, and a closed section's file by a link the site signs for the visitor.
   `chrome-extension://<its ID>`, which a web page can't send (pages are refused at the
   handshake anyway) — from an address of the local network (loopback, private, link-local;
   never a public one: a port forwarded to the device gives nothing), else `denied`; each
-  answer is in the log. A program in the local network can claim that `Origin` too: the
-  owner's choice (17.12.2026) — the home network is private. `--no-auto-token` turns it
-  off (a shared or guest network; on the Pi — `QS_OPTIONS="--no-auto-token"` in the
-  service's settings).
+  answer is in the log (`denied` says why: `off`, `origin`, `network`, `paired`, `late`). Only to
+  pair (0.12.2): within an hour of the service's start and once — given once, or used by
+  a browser that has it (back after a restart), and pairing is closed until the next
+  start: a program in the local network claiming that `Origin` (it can) gets nothing then.
+  The owner's other browsers get the device from the extension's sync, not from the
+  device. `--no-auto-token` turns it off (a shared or guest network; on the Pi —
+  `QS_OPTIONS="--no-auto-token"` in the service's settings).
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
@@ -199,8 +202,10 @@ the local network (mixed content); the extension's own frame may.
 - Its window (the toolbar button): the devices — "Find in the network" (the common names
   above; with no device yet at once: a device found fills in its own address), a name (what
   the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (a device
-  found gives it by itself, extension 0.6.0 and quasar-sink 0.12.1; a refused token is taken
-  again at the check; else `cat /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
+  found gives it by itself, extension 0.6.0 and quasar-sink 0.12.1, once since 0.12.2 — a device in the
+  network then comes to the other browsers of the same account by Chrome's sync with its token
+  (extension 0.6.1; never this computer's own device: each computer has its own); a refused token is taken
+  again at the check, while pairing is open; else `cat /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
   "On a computer") — with a check (`outputs` with the token, as the
   player's Output page asks: it takes the device over from no one; the version and the
   output, or why not; extension 0.5.4); and the sites: "Allow on <site>" for the tab's site asks the

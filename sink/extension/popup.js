@@ -39,8 +39,8 @@ function check(dev) {
         // the device's token changed (a new one made there): taken again, if it gives it
         clearTimeout(timer);
         ws.close();
-        tokenOf(dev.url).then(async (token) => {
-          if (!token || token === dev.token) { say(t("denied"), "bad"); done(); return; }
+        tokenOf(dev.url).then(async ({ token, why }) => {
+          if (!token || token === dev.token) { say(t(paired(why) ? "deniedPaired" : "denied"), "bad"); done(); return; }
           const { devices } = await load();
           const d = devices.find((x) => x.id === dev.id);
           if (d) { d.token = token; await keep(devices); }
@@ -86,19 +86,22 @@ function who(url) {
 // The device's token, if it gives it: quasar-sink 0.12.1+ gives it to this extension (the
 // browser marks the request with the extension's origin, no page can) at an address of the
 // local network, unless started with --no-auto-token.
+// the device gives its token once, within an hour of its start (quasar-sink 0.12.2): paired
+const paired = (why) => why === "paired" || why === "late";
 function tokenOf(url) {
   return new Promise((done) => {
     let ws;
-    try { ws = new WebSocket(url); } catch { done(null); return; }
-    const timer = setTimeout(() => { ws.close(); done(null); }, 6000);
+    try { ws = new WebSocket(url); } catch { done({}); return; }
+    const timer = setTimeout(() => { ws.close(); done({}); }, 6000);
     const end = (v) => { clearTimeout(timer); ws.close(); done(v); };
     ws.onopen = () => ws.send(JSON.stringify({ t: "token" }));
     ws.onmessage = (m) => {
       let v = {};
       try { v = JSON.parse(m.data); } catch { /* not ours */ }
-      end(v.t === "token" && typeof v.token === "string" && /^[0-9a-f]{64}$/i.test(v.token) ? v.token : null);
+      end(v.t === "token" && typeof v.token === "string" && /^[0-9a-f]{64}$/i.test(v.token) ? { token: v.token }
+        : { why: typeof v.why === "string" ? v.why : "" });
     };
-    ws.onerror = () => end(null);
+    ws.onerror = () => end({});
   });
 }
 
@@ -114,8 +117,8 @@ async function find() {
   const tokens = await Promise.all(fresh.map((d) => tokenOf(d.url)));
   const added = [];
   fresh.forEach((d, i) => {
-    if (!tokens[i]) return;
-    const dev = { id: crypto.randomUUID(), name: (d.name || "quasar-sink").slice(0, 40), url: d.url, token: tokens[i] };
+    if (!tokens[i].token) return;
+    const dev = { id: crypto.randomUUID(), name: (d.name || "quasar-sink").slice(0, 40), url: d.url, token: tokens[i].token };
     devices.push(dev);
     added.push(dev);
   });
@@ -124,7 +127,7 @@ async function find() {
     await show();
     say(t("added", added.map((d) => d.name).join(", ")), "good");
   }
-  const rest = fresh.filter((_, i) => !tokens[i]);
+  const rest = fresh.map((d, i) => ({ ...d, why: tokens[i].why })).filter((_, i) => !tokens[i].token);
   status.textContent = rest.length || added.length ? "" : t(got.length ? "foundKnown" : "foundNone");
   list.replaceChildren(...rest.map((d) => {
     const li = el("li");
@@ -133,7 +136,7 @@ async function find() {
       form.elements.name.value ||= "Pi";
       form.elements.url.value = d.url;
       form.elements.token.focus();
-      say(t("pasteToken"));
+      say(t(paired(d.why) ? "pairedHint" : "pasteToken"));
     };
     li.append(el("span", "n", d.name || "quasar-sink"), el("span", "u", `${d.url}${d.version ? `  ${d.version}` : ""}`), use);
     return li;

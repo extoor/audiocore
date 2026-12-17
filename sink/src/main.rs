@@ -45,6 +45,7 @@ mod mdns;
 #[cfg(unix)]
 mod net;
 mod out;
+mod relay;
 mod ring;
 mod serve;
 mod source;
@@ -123,8 +124,8 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token};
-      токен сам получает расширение браузера с адреса локальной сети (не адреса интернета)
-      или страница сайта с этого же компьютера — один раз, час после запуска (сопряжение;
+      токен сам получает расширение браузера или quasar-sink другого компьютера с адреса
+      локальной сети (не адреса интернета) или страница сайта с этого же компьютера — один раз, час после запуска (сопряжение;
       меню значка открывает его снова на 10 минут); --no-auto-token — только вручную
       (общая или гостевая сеть)
   quasar-sink token --new [<файл>]
@@ -465,6 +466,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         realtime: false,
         mdns: defaults::MDNS.then(serve::default_label),
         auto_token: true,
+        devices: None,
     };
     let mut token_file = defaults::token_file();
     let mut it = args.iter();
@@ -494,6 +496,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     if o.realtime && o.dump.is_none() {
         bail!("--realtime — только вместе с --dump");
     }
+    // the devices in the network a page is carried to: beside the token
+    o.devices = Some(std::path::Path::new(&token_file).with_file_name("devices.json"));
     Ok((o, token_file))
 }
 

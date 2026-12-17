@@ -595,6 +595,54 @@ fn count(raw: &[u8]) -> u16 {
     }
 }
 
+/// The addresses of `host` (a `.local` name), asked of the network once: a one-shot
+/// query from a port of our own, which responders answer to that port (RFC 6762 §5.1) —
+/// for a system that resolves no `.local` names itself (Linux without nss-mdns).
+pub fn resolve(host: &str, wait: Duration) -> Vec<IpAddr> {
+    let Ok(s) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else {
+        return Vec::new();
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+    // id, no flags, two questions
+    let mut q = vec![0x51, 0x53, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+    for kind in [A, AAAA] {
+        q.extend(name(host));
+        q.extend(kind.to_be_bytes());
+        q.extend(IN.to_be_bytes());
+    }
+    if s.send_to(&q, (GROUP4, PORT)).is_err() {
+        return Vec::new();
+    }
+    let want = host.trim_end_matches('.');
+    let until = Instant::now() + wait;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1500];
+    while Instant::now() < until {
+        let Ok((n, _)) = s.recv_from(&mut buf) else {
+            if out.is_empty() {
+                continue;
+            }
+            break;
+        };
+        let Some(p) = Query::parse(&buf[..n]) else {
+            continue;
+        };
+        if !p.response {
+            continue;
+        }
+        for (owner, kind, data) in &p.records {
+            if (*kind == A || *kind == AAAA)
+                && owner.trim_end_matches('.').eq_ignore_ascii_case(want)
+                && let Some(a) = addr_of(data)
+                && !out.contains(&a)
+            {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
 /// A name in DNS form (labels, no compression).
 fn name(n: &str) -> Vec<u8> {
     let mut v = Vec::with_capacity(n.len() + 2);

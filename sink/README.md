@@ -166,7 +166,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   them. `{ "t": "who" }` instead of `hello` (no token) answers the device's own name and
   version and closes: the extension keeps that name, the common one may pass to another
   device after a restart. `{ "t": "token" }` instead of `hello` (0.12.1) answers the token
-  (`{ "t": "token", "token", "name" }`) only to our extension — the `Origin`
+  (`{ "t": "token", "token", "name" }`) only to our extension (and, 0.14.0, to a program
+  without an `Origin`: quasar-sink of another computer, below) — the `Origin`
   `chrome-extension://<its ID>`, which a web page can't send (a page other than one on
   this very computer, below, is refused at the handshake anyway) — from an address of the local network (loopback, private, link-local;
   never a public one: a port forwarded to the device gives nothing), else `denied`; each
@@ -189,6 +190,18 @@ computer, and a closed section's file by a link the site signs for the visitor.
   quasar-sink here), never by itself. Pairing closed (another browser paired first, or the
   hour passed): the tray icon's menu “Pair a browser” opens it again for 10 minutes, a
   restart of the service for an hour.
+- On to a device in the network (0.14.0, `relay.rs`; player 0.50.0): such a page can't open
+  `ws://` into the network (mixed content), so quasar-sink here carries it there. From this
+  computer, with its token: `{ "t": "find" }` asks the common names `quasar-sink[-2..-4].local`
+  (the system's resolver, else one mDNS question of its own) and the devices kept, `who`
+  each, and takes the token of a new one while it pairs (`token` without an `Origin`: a
+  program — another quasar-sink — may ask too, under the same once-within-the-hour pairing);
+  the devices are kept in `devices.json` beside the token (0600; their addresses and tokens
+  never reach the page, it sees ids — the devices' own names) and the answer is `{ "t":
+  "devices", "list", "found", "denied" }` (`devices` — the list only, `forget` — one dropped).
+  `outputs` and `hello` with `to: <id>` go there with that device's token and the page's
+  site, and the connection is carried both ways as it is until either side goes; addresses
+  only of the local network.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the

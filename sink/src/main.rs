@@ -50,6 +50,8 @@ mod out;
 mod relay;
 mod ring;
 mod serve;
+#[cfg(target_os = "linux")]
+mod sni;
 mod source;
 mod status;
 mod stream;
@@ -139,8 +141,10 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
   quasar-sink tray [ключи serve]
       serve со значком: Windows — у часов (его запускает quasar-sink-tray.exe без окна;
-      журнал %LOCALAPPDATA%\\quasar-sink\\quasar-sink.log), macOS — в строке меню (без
-      экрана — без значка); токена нет — создаётся
+      журнал %LOCALAPPDATA%\\quasar-sink\\quasar-sink.log), macOS — в строке меню, Linux —
+      в трее рабочего стола (токен ~/.config/quasar-sink/token, журнал
+      ~/.local/state/quasar-sink/quasar-sink.log, «Запускать при входе» — автозапуск XDG);
+      без экрана — без значка; токена нет — создаётся
   quasar-sink browser install | remove
       расширение браузера само берёт адрес и токен службы этого компьютера (Chrome, Chromium,
       Edge, Brave; native messaging — только нашему расширению): манифест для браузеров
@@ -541,9 +545,16 @@ fn tray(args: &[String]) -> Result<()> {
     menubar::run(o, &token_file)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn tray(_args: &[String]) -> Result<()> {
-    bail!("значок — на Windows и macOS");
+/// Linux with a desktop: the service with an icon in the tray (see sni.rs); the token —
+/// the user's own, unless named.
+#[cfg(target_os = "linux")]
+fn tray(args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    if !args.iter().any(|a| a == "--token-file") {
+        args.extend(["--token-file".to_string(), sni::token_file()]);
+    }
+    let (o, token_file) = serve_options(&args)?;
+    sni::run(o, &token_file)
 }
 
 fn send(args: &[String]) -> Result<()> {

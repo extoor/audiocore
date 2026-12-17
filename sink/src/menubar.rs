@@ -330,28 +330,8 @@ fn show() -> Result<()> {
     Ok(())
 }
 
-/// One per user: a lock on a file beside the token, held while the process lives.
-fn alone(token_file: &str) -> Result<bool> {
-    use std::os::fd::AsRawFd;
-    let dir = Path::new(token_file).parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("tray.lock"))
-        .context("tray.lock")?;
-    // SAFETY: an open file's descriptor
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Ok(false);
-    }
-    // the lock goes with the process
-    std::mem::forget(f);
-    Ok(true)
-}
-
 pub fn run(o: crate::serve::Options, token_file: &str) -> Result<()> {
-    if !alone(token_file)? {
+    if !status::alone(token_file)? {
         qlog::info!("значок уже есть");
         return Ok(());
     }

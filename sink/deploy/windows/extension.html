@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>quasar-sink — browser extension</title>
+<!-- Opened by the installer when it is done: how to add the extension that came with it
+     (it is not in a store yet, so the browser takes it as an unpacked one). One page in
+     three languages, by the browser's; the folder's path from the page's own place. -->
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b1a3a; color: #d7e3ff; font: 16px/1.55 Consolas, "Cascadia Mono", monospace; }
+  main { max-width: 46rem; margin: 2.5rem auto; padding: 1.5rem 2rem; border: 3px double #6fa8ff; background: #10244d; }
+  h1 { margin: 0 0 .3rem; font-size: 1.35rem; color: #ffe066; letter-spacing: .03em; }
+  .langs { float: right; font-size: .9rem; }
+  .langs a { color: #9cc3ff; cursor: pointer; text-decoration: none; margin-left: .6rem; }
+  .langs a.on { color: #ffe066; font-weight: bold; }
+  ol { padding-left: 1.4rem; } li { margin: .9rem 0; }
+  code, .path { background: #071330; color: #9ff0b0; padding: .1rem .35rem; border: 1px solid #2d4f8f; }
+  .path { display: inline-block; margin-top: .3rem; word-break: break-all; }
+  button { font: inherit; font-size: .85rem; margin-left: .5rem; background: #2d4f8f; color: #fff; border: 1px solid #6fa8ff; padding: .05rem .6rem; cursor: pointer; }
+  button:hover { background: #3d66b5; }
+  .note { color: #9cb3dd; font-size: .9rem; border-top: 1px solid #2d4f8f; padding-top: .8rem; margin-top: 1.2rem; }
+  [data-l] { display: none; } [data-l].on { display: block; } li[data-l].on { display: list-item; } span[data-l].on { display: inline; }
+</style>
+</head>
+<body>
+<main>
+  <div class="langs"><a data-pick="en">EN</a><a data-pick="uk">UA</a><a data-pick="ru">RU</a></div>
+  <h1>quasar-sink</h1>
+  <p data-l="en">The program is installed and runs: its icon is by the clock. Now add its browser extension, once — it is what lets the site's player play through quasar-sink.</p>
+  <p data-l="uk">Програму встановлено, вона працює: її значок біля годинника. Тепер додайте її розширення браузера, один раз — саме воно дає плеєру сайту грати через quasar-sink.</p>
+  <p data-l="ru">Программа установлена и работает: её значок у часов. Теперь добавьте её расширение браузера, один раз — именно оно даёт плееру сайта играть через quasar-sink.</p>
+  <ol>
+    <li data-l="en">Open the browser's extensions page: type its address into the address bar and press Enter —
+      <code>chrome://extensions</code><button data-copy="chrome://extensions">copy</button> (Chrome),
+      <code>edge://extensions</code><button data-copy="edge://extensions">copy</button> (Edge),
+      <code>brave://extensions</code><button data-copy="brave://extensions">copy</button> (Brave).</li>
+    <li data-l="uk">Відкрийте сторінку розширень браузера: введіть її адресу в рядок адреси й натисніть Enter —
+      <code>chrome://extensions</code><button data-copy="chrome://extensions">копіювати</button> (Chrome),
+      <code>edge://extensions</code><button data-copy="edge://extensions">копіювати</button> (Edge),
+      <code>brave://extensions</code><button data-copy="brave://extensions">копіювати</button> (Brave).</li>
+    <li data-l="ru">Откройте страницу расширений браузера: введите её адрес в строку адреса и нажмите Enter —
+      <code>chrome://extensions</code><button data-copy="chrome://extensions">копировать</button> (Chrome),
+      <code>edge://extensions</code><button data-copy="edge://extensions">копировать</button> (Edge),
+      <code>brave://extensions</code><button data-copy="brave://extensions">копировать</button> (Brave).</li>
+    <li data-l="en">Turn on <b>Developer mode</b> (Chrome, Brave — the switch at the top right; Edge — on the left).</li>
+    <li data-l="uk">Увімкніть <b>Режим розробника</b> (Chrome, Brave — перемикач угорі праворуч; Edge — ліворуч).</li>
+    <li data-l="ru">Включите <b>Режим разработчика</b> (Chrome, Brave — переключатель вверху справа; Edge — слева).</li>
+    <li data-l="en">Press <b>Load unpacked</b> and choose this folder (the installer has opened it too):<br><span class="path"></span><button data-copy-path>copy</button></li>
+    <li data-l="uk">Натисніть <b>Завантажити розпаковане</b> і виберіть цю теку (інсталятор теж її відкрив):<br><span class="path"></span><button data-copy-path>копіювати</button></li>
+    <li data-l="ru">Нажмите <b>Загрузить распакованное</b> и выберите эту папку (установщик тоже её открыл):<br><span class="path"></span><button data-copy-path>копировать</button></li>
+    <li data-l="en">Open the site, press the extension's icon (pin it next to the address bar) and <b>Allow on</b> the site. The player then plays through quasar-sink by itself (<b>O</b> → Output shows it).</li>
+    <li data-l="uk">Відкрийте сайт, натисніть значок розширення (закріпіть його біля рядка адреси) і <b>Дозволити на</b> сайті. Далі плеєр сам грає через quasar-sink (<b>O</b> → Вихід це показує).</li>
+    <li data-l="ru">Откройте сайт, нажмите значок расширения (закрепите его у строки адреса) и <b>Разрешить на</b> сайте. Дальше плеер сам играет через quasar-sink (<b>O</b> → Выход это показывает).</li>
+  </ol>
+  <p class="note" data-l="en">The browser may remind you about extensions in developer mode: that is expected while the extension is not in the stores. After quasar-sink is updated, press ↻ on the extension's card. The menu of the icon by the clock opens this folder and the log again.</p>
+  <p class="note" data-l="uk">Браузер може нагадувати про розширення в режимі розробника: так і має бути, поки розширення немає в магазинах. Після оновлення quasar-sink натисніть ↻ на картці розширення. Меню значка біля годинника знову відкриє цю теку і журнал.</p>
+  <p class="note" data-l="ru">Браузер может напоминать о расширениях в режиме разработчика: так и должно быть, пока расширения нет в магазинах. После обновления quasar-sink нажмите ↻ на карточке расширения. Меню значка у часов снова откроет эту папку и журнал.</p>
+</main>
+<script>
+  // the folder beside this page: file:///C:/Users/…/Quasar%20Sink/extension.html → C:\Users\…\Quasar Sink\extension
+  const here = decodeURIComponent(location.pathname).replace(/^\/([A-Za-z]:)/, "$1").replace(/\//g, "\\");
+  const folder = here.replace(/[^\\]*$/, "") + "extension";
+  document.querySelectorAll(".path").forEach((e) => { e.textContent = folder; });
+  const copy = (text, b) => navigator.clipboard.writeText(text).then(() => { const t = b.textContent; b.textContent = "✓"; setTimeout(() => { b.textContent = t; }, 1200); }, () => {});
+  document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => copy(b.dataset.copy, b)));
+  document.querySelectorAll("[data-copy-path]").forEach((b) => b.addEventListener("click", () => copy(folder, b)));
+  const show = (l) => {
+    document.documentElement.lang = l;
+    document.querySelectorAll("[data-l]").forEach((e) => e.classList.toggle("on", e.dataset.l === l));
+    document.querySelectorAll("[data-pick]").forEach((a) => a.classList.toggle("on", a.dataset.pick === l));
+  };
+  document.querySelectorAll("[data-pick]").forEach((a) => a.addEventListener("click", () => show(a.dataset.pick)));
+  const want = (navigator.languages || [navigator.language || "en"]).map((l) => l.slice(0, 2).toLowerCase()).find((l) => ["en", "uk", "ru"].includes(l));
+  show(want || "en");
+</script>
+</body>
+</html>

@@ -260,7 +260,26 @@ Brave цього користувача; `brew uninstall --zap` прибирає
 комп'ютер», коли запускається і коли відкривається його вікно, і оновлює токен після
 `token --new`. Більше нічого вводити не треба.
 
-Вручну або на Windows:
+На Windows — інсталятор з останнього випуску (0.12.0 і новіші), для користувача, який його
+запускає, без адміністратора: `QuasarSink-Setup-<версія>.exe` або, кому так зручніше,
+`QuasarSink-<версія>.msi` — те саме. Він кладе програму в
+`%LOCALAPPDATA%\Programs\Quasar Sink` і запускає її: значок біля годинника (його підказка й
+меню кажуть, що вона робить — ЦАП вільний, грає на ньому і як, помилка; меню відкриває журнал
+і теку розширення, вмикає запуск під час входу, виходить), і під час кожного входу; додає
+ярлик у меню «Пуск», шлях браузера до неї (Chrome, Edge, Chromium, Brave) і видалення в
+Параметри → Програми. Без підпису: Windows SmartScreen питає один раз («Докладніше» →
+«Усе одно запустити»). Розширення поки немає в магазинах: воно лежить текою поруч із
+програмою, а інсталятор наприкінці показує, як його додати (режим розробника →
+«Завантажити розпаковане» → ця тека; один раз; після оновлення — ↻ на розширенні). Тихо,
+встановити чи оновити (значок спершу закривається, потім запускається знову):
+`QuasarSink-Setup-<версія>.exe /S` (`/D=<тека>` — в іншу) або
+`msiexec /i QuasarSink-<версія>.msi /qn`; видалити:
+`"%LOCALAPPDATA%\Programs\Quasar Sink\uninstall.exe" /S` або `msiexec /x … /qn`. Токен і
+журнал (`%LOCALAPPDATA%\quasar-sink`) лишаються. Значок — це служба зі значком:
+`quasar-sink tray`, яку запускає `quasar-sink-tray.exe` без консолі (він же з `--quit`
+закриває її); інсталятори збирає `sink/deploy/windows/build.sh` (NSIS, wixl).
+
+Вручну (macOS або Windows без інсталятора):
 
 1. Завантажити з останнього випуску: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) або
    `-darwin-amd64.tar.gz` (Intel), `quasar-sink-windows-amd64.zip`; розпакувати.
@@ -351,7 +370,9 @@ DoP), і потік запису, вищий за потік звуку, коп�
 Випуски — усі через GoReleaser (workflow `release`, який — каже тег):
 - `sink-v<версія>` (версія з `sink/Cargo.toml`) — `sink/.goreleaser.yaml` збирає статичні
   програми Linux для arm64 і amd64, програми macOS (arm64, amd64; `.tar.gz`) і Windows
-  (amd64; `.zip` з ліцензіями та `NOTICE.txt`) — ці дві крос-збіркою cargo-zigbuild (Zig,
+  (amd64; `.zip` з ліцензіями та `NOTICE.txt`, і інсталятори `QuasarSink-Setup-<версія>.exe`
+  та `QuasarSink-<версія>.msi` — NSIS і wixl, гачок збірки, `sink/deploy/windows/build.sh`) —
+  ці дві крос-збіркою cargo-zigbuild (Zig,
   `.github/zig.sh`) —, SHA256SUMS та `install.sh` із сумами Linux
   (`sink/deploy/install-sums.sh`) і публікує їх як останній випуск; потім cask Homebrew
   (`homebrew_casks`) іде в tap extoor/homebrew-tap (його ключ розгортання — секрет

@@ -75,6 +75,9 @@ jobs:
             echo "::endgroup::"
           done
           file target/*-apple-darwin/release/quasar-sink target/x86_64-pc-windows-gnu/release/quasar-sink.exe
+          # the Windows installers, as the release makes them (NSIS, wixl)
+          sudo apt-get install -y -qq nsis wixl
+          sh sink/deploy/windows/build.sh target/x86_64-pc-windows-gnu/release 0.0.0 "$RUNNER_TEMP/setup"
       # its installer: plain sh (dash, busybox), checked as such (shellcheck is on the runner)
       - name: quasar-sink install.sh
         run: |

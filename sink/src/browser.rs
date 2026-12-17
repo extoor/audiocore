@@ -203,9 +203,11 @@ pub fn remove() -> Result<()> {
 
 /// Windows: the manifest beside the token, named by a key of each browser.
 #[cfg(windows)]
-const KEYS: [&str; 2] = [
+const KEYS: [&str; 4] = [
     "Software\\Google\\Chrome\\NativeMessagingHosts\\",
     "Software\\Microsoft\\Edge\\NativeMessagingHosts\\",
+    "Software\\Chromium\\NativeMessagingHosts\\",
+    "Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\",
 ];
 
 #[cfg(windows)]

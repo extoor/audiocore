@@ -266,7 +266,26 @@ can reach it), and it answers with the address and the token; the extension adds
 "this computer" when it starts and when its window opens, and renews the token after
 `token --new`. Nothing else to type.
 
-By hand, or on Windows:
+On Windows — the installer from the latest release (0.12.0 and later), for the user who runs
+it, no administrator: `QuasarSink-Setup-<version>.exe` or, for those who prefer it,
+`QuasarSink-<version>.msi` — the same. It puts the program in
+`%LOCALAPPDATA%\Programs\Quasar Sink` and starts it: an icon by the clock (its tip and menu
+say what it does — the DAC free, playing on it and how, an error; the menu opens the log and
+the extension's folder, starts it at sign-in or not, quits), at each sign-in too; adds a
+Start menu shortcut, the browser's way to it (Chrome, Edge, Chromium, Brave), and an
+uninstaller in Settings → Apps. Not signed: Windows SmartScreen asks once ("More info" →
+"Run anyway"). The extension is not in the stores yet: it comes as a folder beside the
+program, and the installer ends by showing how to add it (developer mode → "Load unpacked"
+→ that folder; once; after an update press ↻ on the extension). Silent, to install or
+update (the icon closed first, started again after): `QuasarSink-Setup-<version>.exe /S`
+(`/D=<folder>` elsewhere) or `msiexec /i QuasarSink-<version>.msi /qn`; to remove:
+`"%LOCALAPPDATA%\Programs\Quasar Sink\uninstall.exe" /S` or `msiexec /x … /qn`. The
+token and the log (`%LOCALAPPDATA%\quasar-sink`) stay. The icon is the service with an icon:
+`quasar-sink tray` started by `quasar-sink-tray.exe` without a console (that one with
+`--quit` closes it); the installers are built by `sink/deploy/windows/build.sh` (NSIS,
+wixl).
+
+By hand (macOS, or Windows without the installer):
 
 1. Download from the latest release: `quasar-sink-darwin-arm64.tar.gz` (Apple silicon) or
    `-darwin-amd64.tar.gz` (Intel), `quasar-sink-windows-amd64.zip`; unpack.
@@ -357,7 +376,9 @@ plays. Its token, for the player: `cat /etc/quasar-sink/token` as root.
 Releases, all by GoReleaser (the workflow `release`, the tag says which):
 - `sink-v<version>` (the version in `sink/Cargo.toml`) — `sink/.goreleaser.yaml` builds the
   static Linux programs for arm64 and amd64, the macOS ones (arm64, amd64; `.tar.gz`) and the
-  Windows one (amd64; `.zip` with the licenses and `NOTICE.txt`) — those two cross-built by
+  Windows one (amd64; `.zip` with the licenses and `NOTICE.txt`, and the installers
+  `QuasarSink-Setup-<version>.exe` and `QuasarSink-<version>.msi` — NSIS and wixl, a hook of
+  the build, `sink/deploy/windows/build.sh`) — those two cross-built by
   cargo-zigbuild (Zig, `.github/zig.sh`) —, SHA256SUMS and `install.sh` with the Linux sums
   (`sink/deploy/install-sums.sh`) and publishes them as the latest release; then the
   Homebrew cask (`homebrew_casks`) goes to the tap extoor/homebrew-tap (its deploy key — the

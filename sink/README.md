@@ -297,7 +297,8 @@ start; another output — `service start --device <device>`. `service start` ins
 (`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, log
 `~/Library/Logs/quasar-sink.log`); `service stop` removes it, `status` tells, `restart`
 restarts it (the cask does it after an upgrade; an agent of `serve` from before 0.15.0
-becomes one of `tray` then, its keys kept). The icon's menu, as on Windows: the version,
+becomes one of `tray` then, its keys kept; and since 0.15.1 `serve` started by this agent is
+the icon anyway). The icon's menu, as on Windows: the version,
 what the service does (the DAC free, playing on it and how, an error), "Pair a browser
 (10 minutes)", the log (in Console), "Start at macOS login" (off — the agent's file is kept
 aside as `….plist.off`) and "Quit" (until the next login). In the user's language

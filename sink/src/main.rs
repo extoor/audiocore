@@ -450,6 +450,12 @@ fn play(args: &[String]) -> Result<()> {
 }
 
 fn serve(args: &[String]) -> Result<()> {
+    // macOS: the agent of `service` is the icon's, also when its file still says `serve`
+    // (written before 0.15.0, and not rewritten: an upgrade's hook may not run)
+    #[cfg(target_os = "macos")]
+    if std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(launchd::LABEL) {
+        return tray(args);
+    }
     let (mut o, token_file) = serve_options(args)?;
     o.token = serve::read_token(&token_file)?;
     // the browser extension's way to this service (see browser::ensure)

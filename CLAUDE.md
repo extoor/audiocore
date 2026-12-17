@@ -584,7 +584,7 @@
          обратно), «Выйти» (`launchctl bootout` своего агента — до следующего входа); слова — общие с Windows
          (`status::words`, язык — `NSLocale.preferredLanguages`); один на пользователя (`flock` на `tray.lock` рядом с
          токеном); без сеанса с экраном (`CGSessionCopyCurrentDictionary`) — служба без значка; агент `service` —
-         теперь `tray`, `service restart` переводит агента `serve` прежних версий; проверено только сборкой и clippy
+         теперь `tray`, `service restart` переводит агента `serve` прежних версий (на маке владельца после `brew upgrade` не перевёл — агент остался `serve`; с 0.15.1 `serve`, запущенный агентом — `XPC_SERVICE_NAME` = метка, — сам идёт со значком); проверено только сборкой и clippy
          (macOS без SDK здесь) — на маке владельца ещё нет.
          Значок на Linux (quasar-sink 0.15.0, 17.12.2026, просьба владельца: «только там, где есть рабочий стол»):
          `sink/src/sni.rs` — `quasar-sink tray` на Linux: StatusNotifierItem и меню com.canonical.dbusmenu по D-Bus

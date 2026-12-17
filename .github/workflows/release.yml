@@ -47,6 +47,10 @@ jobs:
       - name: Zig and cargo-zigbuild
         if: startsWith(github.ref_name, 'sink-v')
         run: sh .github/zig.sh
+      # the Windows installers: NSIS (the .exe) and wixl of msitools (the .msi)
+      - name: NSIS and wixl
+        if: startsWith(github.ref_name, 'sink-v')
+        run: sudo apt-get install -y -qq nsis wixl
       # GoReleaser (without Pro) takes only a plain semver tag, not a prefixed one (sink-v…):
       # its validation is skipped (--skip=validate); what it checked besides — nothing
       # changed in the working tree — is checked here

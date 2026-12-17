@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- quasar-sink's MSI (wixl, msitools): the same as the NSIS installer, for those who
+     prefer an MSI — per user, no administrator (%LOCALAPPDATA%\Programs\Quasar Sink),
+     started at sign-in, a Start menu shortcut, the browser's way to it, the extension as a
+     folder. Silent: msiexec /i QuasarSink-<version>.msi /qn (an update too: a major
+     upgrade replaces the older one). The files: files.wxs, made by msi-files.py. Built by
+     build.sh: wixl -a x64 -D Version=<x.y.z> -D Stage=<folder> quasar-sink.wxs files.wxs -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Quasar Sink" Language="1033" Version="$(var.Version)"
+           Manufacturer="extoor" UpgradeCode="3F0B5C1E-8A2D-4D7B-9C61-5E2A71B4D9A0">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="quasar-sink $(var.Version)"
+             Comments="Bit-perfect player output: the site's sound straight to a DAC"/>
+    <Media Id="1" Cabinet="quasar.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer quasar-sink is installed already."/>
+    <Property Id="ARPPRODUCTICON" Value="QuasarIcon"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/extoor/audiocore/tree/main/sink"/>
+    <Property Id="ARPNOREPAIR" Value="1"/>
+    <Icon Id="QuasarIcon" SourceFile="$(var.Stage)/quasar-sink.ico"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="Quasar Sink">
+            <!-- at sign-in, the Start menu, the browser's way to the program: the keys of
+                 Chrome, Edge, Chromium and Brave name the manifest the icon writes at each
+                 start (beside the token); all of it gone on uninstall -->
+            <Component Id="Setup" Guid="7C2E4A91-0B3D-4F6E-8D15-2A9C3E7B6F04">
+              <RegistryValue Root="HKCU" Key="Software\quasar-sink" Name="installed" Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="quasar-sink" Type="string" Value="&quot;[INSTALLDIR]quasar-sink-tray.exe&quot;"/>
+              <RegistryValue Root="HKCU" Key="Software\Google\Chrome\NativeMessagingHosts\io.github.extoor.quasar_sink" Type="string" Value="[LocalAppDataFolder]quasar-sink\io.github.extoor.quasar_sink.json"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Edge\NativeMessagingHosts\io.github.extoor.quasar_sink" Type="string" Value="[LocalAppDataFolder]quasar-sink\io.github.extoor.quasar_sink.json"/>
+              <RegistryValue Root="HKCU" Key="Software\Chromium\NativeMessagingHosts\io.github.extoor.quasar_sink" Type="string" Value="[LocalAppDataFolder]quasar-sink\io.github.extoor.quasar_sink.json"/>
+              <RegistryValue Root="HKCU" Key="Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\io.github.extoor.quasar_sink" Type="string" Value="[LocalAppDataFolder]quasar-sink\io.github.extoor.quasar_sink.json"/>
+              <File Id="Icon" Name="quasar-sink.ico" Source="$(var.Stage)/quasar-sink.ico"/>
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall"/>
+            </Component>
+          </Directory>
+          <Component Id="Programs" Guid="5A0E9C37-2D61-4B8F-A4C3-9E17B2D60F85">
+            <RemoveFolder Id="RemoveProgramsDir" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\quasar-sink" Name="programs" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Shortcut" Guid="1E8D3B72-5C4A-4A19-B0F2-6D7E9A3C5B18">
+          <Shortcut Id="StartMenu" Name="Quasar Sink" Target="[INSTALLDIR]quasar-sink-tray.exe"
+                    WorkingDirectory="INSTALLDIR" Icon="QuasarIcon"/>
+          <RegistryValue Root="HKCU" Key="Software\quasar-sink" Name="shortcut" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Setup"/>
+      <ComponentRef Id="Programs"/>
+      <ComponentRef Id="Shortcut"/>
+      <ComponentGroupRef Id="Files"/>
+    </Feature>
+
+    <!-- the running icon closed before its files are replaced or removed (its own window
+         told to; no console; the program where it is installed, absent on a first install);
+         started again after an install or an update -->
+    <CustomAction Id="QuitTray" FileKey="TrayExe" ExeCommand="--quit" Return="ignore"/>
+    <CustomAction Id="StartTray" FileKey="TrayExe" ExeCommand="" Return="asyncNoWait"/>
+    <InstallExecuteSequence>
+      <Custom Action="QuitTray" Before="InstallValidate">Installed OR WIX_UPGRADE_DETECTED</Custom>
+      <Custom Action="StartTray" After="InstallFinalize">NOT (REMOVE~="ALL")</Custom>
+    </InstallExecuteSequence>
+
+    <!-- (ARPNOMODIFY: set by WixUI_Minimal) its license page shows License.rtf of the folder wixl runs in (build.sh: the notice) -->
+    <UIRef Id="WixUI_Minimal"/>
+  </Product>
+</Wix>

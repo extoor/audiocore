@@ -48,7 +48,10 @@ mod out;
 mod ring;
 mod serve;
 mod source;
+mod status;
 mod stream;
+#[cfg(windows)]
+mod tray;
 mod vis;
 
 use anyhow::{Context, Result, bail};
@@ -127,6 +130,9 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink service start [ключи serve] | stop | restart | status
       macOS: serve службой пользователя (launchd) — при входе в систему, перезапуск,
       журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
+  quasar-sink tray [ключи serve]
+      Windows: serve со значком у часов (его запускает quasar-sink-tray.exe без окна;
+      журнал %LOCALAPPDATA%\\quasar-sink\\quasar-sink.log); токена нет — создаётся
   quasar-sink browser install | remove
       расширение браузера само берёт адрес и токен службы этого компьютера (Chrome, Chromium,
       Edge, Brave; native messaging — только нашему расширению): манифест для браузеров
@@ -173,6 +179,7 @@ fn run() -> Result<()> {
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
         Some("service") => service(&args[1..]),
+        Some("tray") => tray(&args[1..]),
         // started by the browser for our extension (native messaging; see browser.rs)
         Some(o) if o.starts_with("chrome-extension://") => browser::host(o),
         Some("browser") => match args.get(1).map(String::as_str) {
@@ -504,7 +511,19 @@ fn service(_args: &[String]) -> Result<()> {
     #[cfg(target_os = "linux")]
     bail!("на Linux служба ставится install.sh (OpenRC или systemd), см. README");
     #[cfg(windows)]
-    bail!("на Windows службы пока нет: quasar-sink serve в окне терминала");
+    bail!("на Windows служба — значок у часов: quasar-sink-tray.exe (ставит установщик)");
+}
+
+/// Windows: the service with an icon by the clock, `serve`'s keys (see tray.rs).
+#[cfg(windows)]
+fn tray(args: &[String]) -> Result<()> {
+    let (o, token_file) = serve_options(args)?;
+    tray::run(o, &token_file)
+}
+
+#[cfg(not(windows))]
+fn tray(_args: &[String]) -> Result<()> {
+    bail!("значок у часов — только на Windows");
 }
 
 fn send(args: &[String]) -> Result<()> {

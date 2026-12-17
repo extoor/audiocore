@@ -58,6 +58,11 @@ builds:
     command: zigbuild
     flags: [--release, --locked, --package=quasar-sink]
     targets: [x86_64-pc-windows-gnu]
+    # the installers (.exe by NSIS, .msi by wixl; for the user, no administrator) from the
+    # programs cargo built (quasar-sink.exe and the icon's quasar-sink-tray.exe)
+    hooks:
+      post:
+        - sh sink/deploy/windows/build.sh target/x86_64-pc-windows-gnu/release {{ trimprefix .Tag "sink-v" }} dist/sink/setup
 
 archives:
   # Linux: the programs as they are, under the names install.sh asks for
@@ -91,6 +96,8 @@ archives:
 checksum:
   name_template: SHA256SUMS
   algorithm: sha256
+  extra_files:
+    - glob: dist/sink/setup/QuasarSink-*
 
 # install.sh: written after the checksums (GoReleaser's last step that runs a command on
 # them is `signs`), with the version and the sums of the programs in it
@@ -114,9 +121,11 @@ release:
     name: audiocore
   name_template: 'quasar-sink {{ trimprefix .Tag "sink-v" }}'
   make_latest: true
+  extra_files:
+    - glob: dist/sink/setup/QuasarSink-*
   header: |
     quasar-sink {{ trimprefix .Tag "sink-v" }}: static Linux programs (arm64 — Raspberry Pi, amd64) and install.sh, macOS (arm64, amd64) and Windows (amd64) programs. Install or upgrade on Linux:
-    `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh`; macOS and Windows — sink/README.md.
+    `curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh`; on Windows — QuasarSink-Setup-{{ trimprefix .Tag "sink-v" }}.exe or QuasarSink-{{ trimprefix .Tag "sink-v" }}.msi (for the user, no administrator; silent: `/S`, `msiexec /i … /qn`); macOS — sink/README.md.
     The Windows program includes an ASIO host and is distributed under the GNU GPL v3 (its source: this repository); the rest of quasar-sink is MIT. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
 
 # Homebrew (macOS): the cask in the tap github.com/extoor/homebrew-tap —

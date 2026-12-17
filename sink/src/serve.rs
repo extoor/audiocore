@@ -1030,6 +1030,7 @@ impl Player {
             d.cut();
             d.close(false);
             qlog::info!("ЦАП свободен");
+            crate::status::set(crate::status::Status::Idle);
         }
     }
 
@@ -1327,6 +1328,7 @@ impl Player {
         d.cut();
         d.close(false);
         qlog::info!("пауза: ЦАП свободен");
+        crate::status::set(crate::status::Status::Idle);
     }
 
     fn wait(&mut self, id: u32) {
@@ -1452,6 +1454,7 @@ impl Player {
                     .find_map(|c| c.downcast_ref::<Busy>())
                     .map(|b| b.to_string());
                 qlog::warn!("{e:#}");
+                crate::status::set(crate::status::Status::Error(format!("{e:#}")));
                 self.send(
                     &json!({ "t": "error", "id": id, "message": format!("{e:#}"), "busy": busy }),
                 );
@@ -1470,6 +1473,7 @@ impl Player {
         let r = d.write(&refeed).and_then(|()| d.write(&self.bytes));
         if let Err(e) = r {
             qlog::error!("ЦАП: {e:#}");
+            crate::status::set(crate::status::Status::Error(format!("{e:#}")));
             self.send(&json!({ "t": "error", "id": id, "message": format!("ЦАП: {e:#}") }));
             if let Some(d) = self.dev.take() {
                 d.close(false);
@@ -1584,6 +1588,7 @@ impl Player {
             }
         };
         qlog::info!("ЦАП: {} ({what})", out.describe());
+        crate::status::set(crate::status::playing(&what, &out));
         self.send(&json!({
             "t": "out",
             "format": out.format.name(),
@@ -1709,6 +1714,7 @@ impl Player {
         {
             d.close(true);
             qlog::info!("ЦАП свободен");
+            crate::status::set(crate::status::Status::Idle);
         }
     }
 }

@@ -32,8 +32,8 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
                         [--dump <file>] [--format <format>]
 ```
 
-- `--device auto` (the default): a USB output — the first, if there are several —, else the
-  system's default (Linux: `hw:0,0`); looked up anew at each opening, so a DAC switched on or
+- `--device auto` (the default): a USB output — the system's default one if it is USB, else the first —, else
+  the system's default (Linux: `hw:0,0`); looked up anew at each opening, so a DAC switched on or
   plugged in later is taken without a restart. Several USB DACs, or a DAC on I2S — name it.
 - `devices` lists the outputs and what `--device` takes to name each (USB ones marked).
   Linux: `hw:CARD=<id>,DEV=<n>`; macOS: the device's UID, `default` or a part of its name;

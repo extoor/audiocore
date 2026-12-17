@@ -1747,9 +1747,7 @@ fn outputs(chosen: Option<&str>) -> Value {
                 .map(|k| (k.1.clone(), k.2.clone())),
         }
     };
-    let auto = list
-        .iter()
-        .find(|l| l.usb)
+    let auto = device::auto_of(&list)
         .or_else(|| list.iter().find(|l| l.default))
         .map(|l| l.spec.clone());
     json!({

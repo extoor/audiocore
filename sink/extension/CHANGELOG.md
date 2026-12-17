@@ -3,6 +3,12 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.5.5
+
+- "Check" waits 15 s for the answer, not 5: the first list of outputs after the program
+  starts asks each ASIO driver, and a network one (Diretta) took 5.7 s on Windows — the
+  check said "not answering" though the device was fine.
+
 ## 0.5.4
 
 - "Check" no longer cuts off what plays on the device: it said `hello`, which takes the

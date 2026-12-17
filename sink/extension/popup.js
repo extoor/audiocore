@@ -18,13 +18,14 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 
 // The device answers? Its outputs with the token ("outputs" instead of "hello": a peek, as
 // the player's Output page asks) — a hello would take the device over from the page
-// playing there, and the page would go on in the browser.
+// playing there, and the page would go on in the browser. The first answer after the
+// program starts can take seconds (each ASIO driver is loaded once): 15 s.
 function check(dev) {
   say(t("checking"));
   return new Promise((done) => {
     let ws;
     try { ws = new WebSocket(dev.url); } catch { say(t("unreachable"), "bad"); done(); return; }
-    const timer = setTimeout(() => { ws.close(); say(t("unreachable"), "bad"); done(); }, 5000);
+    const timer = setTimeout(() => { ws.close(); say(t("unreachable"), "bad"); done(); }, 15000);
     ws.onopen = () => ws.send(JSON.stringify({ t: "outputs", token: dev.token }));
     ws.onmessage = (m) => {
       let v = {};

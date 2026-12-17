@@ -94,12 +94,23 @@
   "message": "Взять"
  },
  "pasteToken": {
-  "message": "теперь его токен (cat /etc/quasar-sink/token на нём)"
+  "message": "токен не дал (quasar-sink до 0.12.1 или --no-auto-token): вставьте его — cat /etc/quasar-sink/token на нём"
  },
  "here": {
   "message": "этот компьютер"
  },
  "noOutputs": {
   "message": "нет"
+ },
+ "added": {
+  "message": "добавлено: $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
+ },
+ "renewed": {
+  "message": "токен снова взят с устройства"
  }
 }

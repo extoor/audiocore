@@ -94,12 +94,23 @@
   "message": "Use"
  },
  "pasteToken": {
-  "message": "now its token (cat /etc/quasar-sink/token on it)"
+  "message": "it gave no token (quasar-sink before 0.12.1, or --no-auto-token): paste it — cat /etc/quasar-sink/token on it"
  },
  "here": {
   "message": "this computer"
  },
  "noOutputs": {
   "message": "none"
+ },
+ "added": {
+  "message": "added: $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
+ },
+ "renewed": {
+  "message": "the token taken from the device again"
  }
 }

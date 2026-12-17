@@ -80,6 +80,9 @@ pub struct Options {
     pub realtime: bool,
     /// The mDNS name's label (`<label>.local`); `None`: no mDNS.
     pub mdns: Option<String>,
+    /// The token to our browser extension that asks for it (`token`) from an address of
+    /// the local network, without being given it (`--no-auto-token`: off).
+    pub auto_token: bool,
 }
 
 /// A message from a connection to the audio thread.
@@ -110,6 +113,9 @@ enum Cmd {
     /// Before `hello`, instead of it: the device's name and version, and the connection
     /// closed (how the extension finds a device by the common name and keeps its own)
     Who,
+    /// Before `hello`, instead of it: the token, if `auto_token` and the asker is our
+    /// extension (its `Origin`) at an address of the local network (`local_network`).
+    Token,
     Open {
         id: u32,
         #[serde(default)]
@@ -279,13 +285,14 @@ pub fn serve(o: Options) -> Result<()> {
         // counted until past its hello (or the thread never starts)
         let pending = Unknown(unknown.clone());
         let (tx, token, me) = (tx.clone(), token.clone(), me.clone());
+        let auto = o.auto_token;
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
             .spawn(move || {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
-                match connection(conn, n, &tx, &token, &me, pending) {
+                match connection(conn, n, &tx, &token, &me, auto, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -393,6 +400,7 @@ fn connection(
     tx: &SyncSender<Event>,
     token: &str,
     me: &str,
+    auto_token: bool,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -404,7 +412,16 @@ fn connection(
         .max_frame_size(Some(MAX_MESSAGE));
     // a plain HTTP request (a browser, curl) is told what this is, not just cut off
     let raw = conn.try_clone()?;
-    let mut ws = match tungstenite::accept_hdr_with_config(conn, origin, Some(config)) {
+    let mut from = None;
+    let check = |req: &Request, res: Response| {
+        from = req
+            .headers()
+            .get("origin")
+            .and_then(|o| o.to_str().ok())
+            .map(str::to_string);
+        origin(req, res)
+    };
+    let mut ws = match tungstenite::accept_hdr_with_config(conn, check, Some(config)) {
         Ok(ws) => ws,
         Err(e) => {
             if let HandshakeError::Failure(tungstenite::Error::Protocol(_)) = &e {
@@ -426,6 +443,32 @@ fn connection(
             let _ = ws.close(None);
             let _ = ws.flush();
             return Ok(());
+        }
+        Some(Cmd::Token) => {
+            let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'));
+            let given = auto_token && ours && local_network(peer.ip());
+            let answer = if given {
+                json!({ "t": "token", "token": token, "name": me })
+            } else {
+                json!({ "t": "denied" })
+            };
+            let _ = ws.send(Message::text(answer.to_string()));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            if given {
+                qlog::info!("{peer}: токен выдан расширению");
+                return Ok(());
+            }
+            bail!(
+                "токен не выдан: {}",
+                if !auto_token {
+                    "автовыдача выключена (--no-auto-token)"
+                } else if !ours {
+                    "просит не наше расширение"
+                } else {
+                    "адрес не из локальной сети"
+                }
+            );
         }
         Some(Cmd::Who) => {
             let _ = ws.send(Message::text(
@@ -506,6 +549,18 @@ fn pump(
         }
         if wrote {
             ws.flush()?;
+        }
+    }
+}
+
+/// An address of the local network: this computer, a private range (IPv4 RFC 1918, IPv6
+/// unique local fc00::/7) or link-local (169.254/16, fe80::/10). Never one of the
+/// internet: a port forwarded to the device must not hand the token out.
+fn local_network(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local(),
+        std::net::IpAddr::V6(a) => {
+            a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local()
         }
     }
 }
@@ -1193,7 +1248,7 @@ impl Player {
             }
             Cmd::Output { id } => self.output(id),
             Cmd::Dsd { mode, rate, filter } => self.dsd(mode, rate, filter),
-            Cmd::Hello { .. } | Cmd::Who | Cmd::Other => {}
+            Cmd::Hello { .. } | Cmd::Who | Cmd::Token | Cmd::Other => {}
         }
     }
 
@@ -1813,4 +1868,36 @@ pub fn write_token(file: &str) -> Result<String> {
         .with_context(|| format!("{file}: не создаётся"))?;
     writeln!(f, "{t}")?;
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_network;
+
+    #[test]
+    fn the_token_only_to_the_local_network() {
+        for a in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.9",
+            "192.168.1.20",
+            "169.254.3.4",
+            "::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(local_network(a.parse().unwrap()), "{a}");
+        }
+        for a in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.64.0.1",
+            "2001:db8::1",
+            "2a00:1450::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!local_network(a.parse().unwrap()), "{a}");
+        }
+    }
 }

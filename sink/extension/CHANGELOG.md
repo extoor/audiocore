@@ -3,8 +3,14 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
-## 0.5.5
+## 0.6.0
 
+- A device found in the network joins with its token by itself: "Find in the network"
+  asks each new one for it (`{t:"token"}`, quasar-sink 0.12.1+, which gives it only to
+  this extension at an address of the local network, unless `--no-auto-token`) and adds
+  it at once. A device that gives none is offered as before, with its token to paste.
+- "Check" takes the token again when the device refuses the one kept (a new one made
+  there).
 - "Check" waits 15 s for the answer, not 5: the first list of outputs after the program
   starts asks each ASIO driver, and a network one (Diretta) took 5.7 s on Windows — the
   check said "not answering" though the device was fine.

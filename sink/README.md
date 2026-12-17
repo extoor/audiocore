@@ -164,7 +164,15 @@ computer, and a closed section's file by a link the site signs for the visitor.
   can't browse DNS-SD, but it resolves these: the extension's "Find in the network" tries
   them. `{ "t": "who" }` instead of `hello` (no token) answers the device's own name and
   version and closes: the extension keeps that name, the common one may pass to another
-  device after a restart.
+  device after a restart. `{ "t": "token" }` instead of `hello` (0.12.1) answers the token
+  (`{ "t": "token", "token", "name" }`) only to our extension — the `Origin`
+  `chrome-extension://<its ID>`, which a web page can't send (pages are refused at the
+  handshake anyway) — from an address of the local network (loopback, private, link-local;
+  never a public one: a port forwarded to the device gives nothing), else `denied`; each
+  answer is in the log. A program in the local network can claim that `Origin` too: the
+  owner's choice (17.12.2026) — the home network is private. `--no-auto-token` turns it
+  off (a shared or guest network; on the Pi — `QS_OPTIONS="--no-auto-token"` in the
+  service's settings).
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
   connections waiting for their `hello` (10 s each).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
@@ -190,8 +198,9 @@ the local network (mixed content); the extension's own frame may.
   checks the PNGs are up to date: change the script, then run it).
 - Its window (the toolbar button): the devices — "Find in the network" (the common names
   above; with no device yet at once: a device found fills in its own address), a name (what
-  the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (`cat
-  /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
+  the player shows: `‹ Pi ›`), the address (`ws://quasar-<host>.local:7700`, or an IP), the token (a device
+  found gives it by itself, extension 0.6.0 and quasar-sink 0.12.1; a refused token is taken
+  again at the check; else `cat /etc/quasar-sink/token` on the device; this computer's quasar-sink is added by itself, see
   "On a computer") — with a check (`outputs` with the token, as the
   player's Output page asks: it takes the device over from no one; the version and the
   output, or why not; extension 0.5.4); and the sites: "Allow on <site>" for the tab's site asks the

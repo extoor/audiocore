@@ -119,10 +119,12 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       --format, по умолчанию S32_LE или DSD_U32_BE)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
                     [--dsd-rate <кГц>|max] [--dsd-filter <фильтр>] [--token-file <файл>]
-                    [--mdns <имя>|auto|off] [--dump <файл> [--realtime]]
+                    [--mdns <имя>|auto|off] [--no-auto-token] [--dump <файл> [--realtime]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
-      вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token}
+      вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token};
+      токен сам получает расширение браузера с адреса локальной сети (не страницы сайтов,
+      не адреса интернета), --no-auto-token — только вручную (общая или гостевая сеть)
   quasar-sink token --new [<файл>]
       новый токен спаривания в файл (только владельцу)
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
@@ -460,6 +462,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         dump: None,
         realtime: false,
         mdns: defaults::MDNS.then(serve::default_label),
+        auto_token: true,
     };
     let mut token_file = defaults::token_file();
     let mut it = args.iter();
@@ -472,6 +475,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
             "--dsd-rate" => o.dsd.up = DsdWay::parse_up(value()?)?,
             "--dsd-filter" => o.dsd.filter = DsdWay::parse_filter(value()?)?,
             "--token-file" => token_file = value()?.clone(),
+            "--no-auto-token" => o.auto_token = false,
             "--dump" => o.dump = Some(value()?.clone()),
             "--realtime" => o.realtime = true,
             "--mdns" => {

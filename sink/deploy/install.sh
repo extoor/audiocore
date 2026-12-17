@@ -211,6 +211,9 @@ write_conf() {
         echo "QS_PORT=\"$4\""
         echo "# the name it answers for by mDNS, <name>.local (IPv4 and IPv6): auto — quasar-<host>; off"
         echo "QS_MDNS=\"$5\""
+        echo "# more keys of quasar-sink serve; --no-auto-token: the browser extension no longer takes the"
+        echo "# token by itself from the local network (a shared or guest network) — it is pasted by hand"
+        echo "QS_OPTIONS=\"\""
         if [ "$6" = openrc ]; then
             echo "# real-time priority for the audio thread (45) and the writer into the device (47)"
             echo 'rc_ulimit="-r 50"'
@@ -237,8 +240,9 @@ description="quasar-sink: the site's player to the DAC, bit for bit"
 : "${QS_DSD:=auto}"
 : "${QS_PORT:=7700}"
 : "${QS_MDNS:=auto}"
+: "${QS_OPTIONS:=}"
 command=/usr/local/bin/quasar-sink
-command_args="serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token"
+command_args="serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token ${QS_OPTIONS}"
 command_user="quasar:audio"
 supervisor=supervise-daemon
 respawn_delay=2
@@ -270,9 +274,9 @@ Description=quasar-sink: the site's player to the DAC, bit for bit
 After=network.target sound.target
 
 [Service]
-Environment=QS_DEVICE=auto QS_DSD=auto QS_PORT=7700 QS_MDNS=auto NO_COLOR=1
+Environment=QS_DEVICE=auto QS_DSD=auto QS_PORT=7700 QS_MDNS=auto QS_OPTIONS= NO_COLOR=1
 EnvironmentFile=-/etc/default/quasar-sink
-ExecStart=/usr/local/bin/quasar-sink serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token
+ExecStart=/usr/local/bin/quasar-sink serve --listen [::]:${QS_PORT} --device ${QS_DEVICE} --dsd ${QS_DSD} --mdns ${QS_MDNS} --token-file /etc/quasar-sink/token $QS_OPTIONS
 User=quasar
 Group=audio
 LimitRTPRIO=50

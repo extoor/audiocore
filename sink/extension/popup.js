@@ -35,7 +35,21 @@ function check(dev) {
         const out = list.find((o) => o && o.id === v.auto) || list[0];
         say(t("ok", v.version || "?", out && typeof out.name === "string" ? out.name.slice(0, 60) : t("noOutputs")), "good");
       }
-      else if (v.t === "denied") say(t("denied"), "bad");
+      else if (v.t === "denied") {
+        // the device's token changed (a new one made there): taken again, if it gives it
+        clearTimeout(timer);
+        ws.close();
+        tokenOf(dev.url).then(async (token) => {
+          if (!token || token === dev.token) { say(t("denied"), "bad"); done(); return; }
+          const { devices } = await load();
+          const d = devices.find((x) => x.id === dev.id);
+          if (d) { d.token = token; await keep(devices); }
+          say(t("renewed"), "good");
+          done();
+          check({ ...dev, token });
+        });
+        return;
+      }
       else return;
       clearTimeout(timer);
       ws.close();
@@ -69,6 +83,25 @@ function who(url) {
     ws.onerror = () => end(null);
   });
 }
+// The device's token, if it gives it: quasar-sink 0.12.1+ gives it to this extension (the
+// browser marks the request with the extension's origin, no page can) at an address of the
+// local network, unless started with --no-auto-token.
+function tokenOf(url) {
+  return new Promise((done) => {
+    let ws;
+    try { ws = new WebSocket(url); } catch { done(null); return; }
+    const timer = setTimeout(() => { ws.close(); done(null); }, 6000);
+    const end = (v) => { clearTimeout(timer); ws.close(); done(v); };
+    ws.onopen = () => ws.send(JSON.stringify({ t: "token" }));
+    ws.onmessage = (m) => {
+      let v = {};
+      try { v = JSON.parse(m.data); } catch { /* not ours */ }
+      end(v.t === "token" && typeof v.token === "string" && /^[0-9a-f]{64}$/i.test(v.token) ? v.token : null);
+    };
+    ws.onerror = () => end(null);
+  });
+}
+
 async function find() {
   const button = $("#find"), status = $("#finding"), list = $("#found");
   button.disabled = true;
@@ -77,8 +110,23 @@ async function find() {
   const got = (await Promise.all(COMMON.map((n) => who(`ws://${n}.local:${PORT}`)))).filter(Boolean);
   const { devices } = await load();
   const seen = new Set(), fresh = got.filter((d) => !seen.has(d.url) && seen.add(d.url) && !devices.some((x) => x.url === d.url));
-  status.textContent = fresh.length ? "" : t(got.length ? "foundKnown" : "foundNone");
-  list.replaceChildren(...fresh.map((d) => {
+  // those that give their token: added at once, nothing to copy
+  const tokens = await Promise.all(fresh.map((d) => tokenOf(d.url)));
+  const added = [];
+  fresh.forEach((d, i) => {
+    if (!tokens[i]) return;
+    const dev = { id: crypto.randomUUID(), name: (d.name || "quasar-sink").slice(0, 40), url: d.url, token: tokens[i] };
+    devices.push(dev);
+    added.push(dev);
+  });
+  if (added.length) {
+    await keep(devices);
+    await show();
+    say(t("added", added.map((d) => d.name).join(", ")), "good");
+  }
+  const rest = fresh.filter((_, i) => !tokens[i]);
+  status.textContent = rest.length || added.length ? "" : t(got.length ? "foundKnown" : "foundNone");
+  list.replaceChildren(...rest.map((d) => {
     const li = el("li");
     const use = el("button", "", t("use"));
     use.onclick = () => {

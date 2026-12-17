@@ -4,8 +4,8 @@
 //!
 //! One controller at a time: its first message is `{ t: "hello", token }`, and a newer one
 //! takes over (the older is closed). A connection from a web page (any `Origin` but a
-//! browser extension's) is refused: a page can't reach a home network from HTTPS anyway,
-//! and no page should. The device is held only while there is sound to play: paused,
+//! browser extension's) is refused, but for a page on this computer of a site the visitor
+//! allowed on the service's page (`page`, `sites`), with that site's own token. The device is held only while there is sound to play: paused,
 //! stopped or ended, it is let go (other players — mpd, Roon — may take it), and a busy
 //! device is reported with the program holding it.
 //!
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,8 +51,11 @@ const MAX_MESSAGE: usize = 4 << 20;
 const MAX_AHEAD: usize = 192 << 20;
 /// Streams open at once (playing, the next one, a seek's new one, a spare).
 const MAX_STREAMS: usize = 4;
-/// Connections not past their hello yet, and how long one has for it.
-const MAX_UNKNOWN: usize = 4;
+/// Connections not past their hello yet: from one address, from all; and how long one has
+/// for it. One address can't hold them all (a host in the network keeping connections
+/// open without a word would leave none for the controller).
+const MAX_UNKNOWN_EACH: usize = 4;
+const MAX_UNKNOWN: usize = 32;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// How often a connection looks for messages to send.
 const POLL: Duration = Duration::from_millis(10);
@@ -87,6 +90,9 @@ pub struct Options {
     /// Where the devices in the network this one carries a page's controller to are kept
     /// (`relay`); `None`: in memory only.
     pub devices: Option<std::path::PathBuf>,
+    /// The sites whose pages may use the service without the extension (`sites`), each
+    /// allowed on the service's page (`page`); `None`: in memory only.
+    pub sites: Option<std::path::PathBuf>,
 }
 
 /// A message from a connection to the audio thread.
@@ -301,26 +307,37 @@ pub fn serve(o: Options) -> Result<()> {
         .clone()
         .unwrap_or_else(|| hostname().to_ascii_lowercase())
         .into();
-    let unknown = Arc::new(AtomicUsize::new(0));
+    let unknown: Pending = Arc::default();
     let pairing = Arc::new(Pairing::new());
     let store = Arc::new(relay::Store::open(o.devices.clone()));
+    let sites = Arc::new(crate::sites::Sites::open(o.sites.clone()));
+    // the service's page (this computer only): what it works with
+    let page = Arc::new(crate::page::Ctx {
+        sites: sites.clone(),
+        store: store.clone(),
+        me: me.clone(),
+        nonce: new_token()?,
+    });
     if o.auto_token {
-        qlog::info!(
-            "сопряжение открыто на час: расширение или страница сайта может взять токен сама"
-        );
+        qlog::info!("сопряжение открыто на час: расширение может взять токен само");
         let _ = PAIRING.set(pairing.clone());
+    }
+    if let Ok(a) = listener.local_addr() {
+        crate::page::set_port(a.port());
     }
     let mut n = 0u64;
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
-        if unknown.load(Ordering::Relaxed) >= MAX_UNKNOWN {
+        let Ok(ip) = conn.peer_addr().map(|a| plain(a).ip()) else {
             continue;
-        }
-        unknown.fetch_add(1, Ordering::Relaxed);
-        n += 1;
+        };
         // counted until past its hello (or the thread never starts)
-        let pending = Unknown(unknown.clone());
+        let Some(pending) = Unknown::take(&unknown, ip) else {
+            continue;
+        };
+        n += 1;
         let (tx, token, me, store) = (tx.clone(), token.clone(), me.clone(), store.clone());
+        let (sites, page) = (sites.clone(), page.clone());
         let auto = o.auto_token.then(|| pairing.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("conn{n}"))
@@ -328,7 +345,19 @@ pub fn serve(o: Options) -> Result<()> {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
-                match connection(conn, n, &tx, &token, &me, auto, &store, pending) {
+                // this computer's browser asking for the service's page, not a WebSocket
+                if ip.is_loopback() {
+                    match crate::page::kind(&conn) {
+                        crate::page::Kind::Page => {
+                            crate::page::serve(conn, &page);
+                            drop(pending);
+                            return;
+                        }
+                        crate::page::Kind::Nothing => return,
+                        crate::page::Kind::Socket => {}
+                    }
+                }
+                match connection(conn, n, &tx, &token, &me, auto, &store, &sites, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -411,8 +440,25 @@ pub fn valid_label(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-/// A connection not past its hello: counted until dropped.
-struct Unknown(Arc<AtomicUsize>);
+/// The connections not past their hello, by address.
+type Pending = Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>;
+
+/// A connection not past its hello: counted (for its address) until dropped.
+struct Unknown(Pending, std::net::IpAddr);
+
+impl Unknown {
+    /// Counted, if its address and all have room.
+    fn take(p: &Pending, ip: std::net::IpAddr) -> Option<Self> {
+        let mut m = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let all: usize = m.values().sum();
+        let mine = m.entry(ip).or_insert(0);
+        if *mine >= MAX_UNKNOWN_EACH || all >= MAX_UNKNOWN {
+            return None;
+        }
+        *mine += 1;
+        Some(Self(p.clone(), ip))
+    }
+}
 
 /// How long after the service starts our extension or a page may take the token by itself.
 const PAIR_WITHIN: Duration = Duration::from_secs(3600);
@@ -490,7 +536,16 @@ impl Pairing {
 
 impl Drop for Unknown {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let mut m = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -513,6 +568,7 @@ fn connection(
     me: &str,
     auto_token: Option<Arc<Pairing>>,
     store: &relay::Store,
+    sites: &crate::sites::Sites,
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -549,7 +605,11 @@ fn connection(
     // a page of a site (not our extension): what it may download from is its own origin,
     // whatever it claims
     let page = from.as_deref().filter(|o| page_origin(o));
-    let ok = |t: &str| same(t.as_bytes(), token.as_bytes());
+    // a page's token is its site's own (allowed on the service's page), never the main one
+    let ok = |t: &str| match page {
+        Some(o) => sites.allows(o, t),
+        None => same(t.as_bytes(), token.as_bytes()),
+    };
     // what only a controller on this computer may ask: the devices in the network (`relay`)
     let here = peer.ip().is_loopback();
     let answer = |ws: &mut WebSocket<TcpStream>, v: Value| {
@@ -562,8 +622,15 @@ fn connection(
             Cmd::Devices { token: Some(t) }
             | Cmd::Find { token: Some(t) }
             | Cmd::Forget { token: Some(t), .. },
-        ) if ok(t) && here => {
-            if let Some(p) = &auto_token {
+        ) if ok(t)
+            && here
+            // searching and forgetting: on the service's page, not by a site's page
+            && (page.is_none() || matches!(hello, Some(Cmd::Devices { .. }))) =>
+        {
+            // the extension's or a program's token: paired (a site's own isn't pairing)
+            if page.is_none()
+                && let Some(p) = &auto_token
+            {
                 p.used();
             }
             drop(pending);
@@ -585,7 +652,10 @@ fn connection(
             token: Some(t),
             to: Some(id),
         }) if ok(t) && here => {
-            if let Some(p) = &auto_token {
+            // the extension's or a program's token: paired (a site's own isn't pairing)
+            if page.is_none()
+                && let Some(p) = &auto_token
+            {
                 p.used();
             }
             drop(pending);
@@ -600,7 +670,10 @@ fn connection(
             site: s,
             to: Some(id),
         }) if ok(t) && here => {
-            if let Some(p) = &auto_token {
+            // the extension's or a program's token: paired (a site's own isn't pairing)
+            if page.is_none()
+                && let Some(p) = &auto_token
+            {
                 p.used();
             }
             drop(pending);
@@ -623,7 +696,10 @@ fn connection(
             site: s,
             to: None,
         }) if ok(&t) => {
-            if let Some(p) = &auto_token {
+            // the extension's or a program's token: paired (a site's own isn't pairing)
+            if page.is_none()
+                && let Some(p) = &auto_token
+            {
                 p.used();
             }
             match page {
@@ -635,7 +711,10 @@ fn connection(
             token: Some(t),
             to: None,
         }) if ok(&t) => {
-            if let Some(p) = &auto_token {
+            // the extension's or a program's token: paired (a site's own isn't pairing)
+            if page.is_none()
+                && let Some(p) = &auto_token
+            {
                 p.used();
             }
             let _ = ws.send(Message::text(outputs(None).to_string()));
@@ -643,14 +722,27 @@ fn connection(
             let _ = ws.flush();
             return Ok(());
         }
+        // a page of a site: its own token if the visitor allowed the site on the service's
+        // page; else told to go there (`site`) — no pairing window for pages
+        Some(Cmd::Token) if page.is_some() => {
+            let o = page.unwrap_or_default();
+            let v = match sites.token_of(o) {
+                Some(t) => json!({ "t": "token", "token": t, "name": me }),
+                None => json!({ "t": "denied", "why": "site" }),
+            };
+            let given = v["t"] == "token";
+            answer(&mut ws, v);
+            if given {
+                qlog::info!("{peer}: токен сайта выдан странице {o}");
+                return Ok(());
+            }
+            bail!("токен не выдан: сайт {o} не разрешён (страница quasar-sink)");
+        }
         Some(Cmd::Token) => {
-            // our extension, or a page of a site on this computer (the browser lets a page
-            // reach it only with the visitor's leave: Chrome asks once per site)
-            // and a program (no `Origin`): quasar-sink on a computer of the network that
-            // carries a page to this device (`relay`) — it could claim our extension's
-            // `Origin` anyway; the pairing (once, within the hour) is what guards
+            // our extension, and a program (no `Origin`): quasar-sink on a computer of the
+            // network that carries a page to this device (`relay`) — it could claim our
+            // extension's `Origin` anyway; the pairing (once, within the hour) is what guards
             let ours = from.as_deref() == Some(crate::browser::EXTENSION.trim_end_matches('/'))
-                || page.is_some()
                 || from.is_none();
             let local = local_network(peer.ip());
             // why not, in the order the asker can do something about it
@@ -669,17 +761,14 @@ fn connection(
             let _ = ws.close(None);
             let _ = ws.flush();
             if given {
-                match page {
-                    Some(o) => qlog::info!("{peer}: токен выдан странице {o}"),
-                    None => qlog::info!("{peer}: токен выдан расширению"),
-                }
+                qlog::info!("{peer}: токен выдан расширению");
                 return Ok(());
             }
             bail!(
                 "токен не выдан: {}",
                 match why {
                     Some("off") => "автовыдача выключена (--no-auto-token)",
-                    Some("origin") => "просит не наше расширение и не страница на этом компьютере",
+                    Some("origin") => "просит не наше расширение",
                     Some("network") => "адрес не из локальной сети",
                     Some("paired") =>
                         "устройство уже сопряжено (перезапуск службы откроет сопряжение на час, меню значка — на 10 минут)",
@@ -812,7 +901,7 @@ fn origin(req: &Request, res: Response, peer: std::net::IpAddr) -> Result<Respon
 
 /// A page's origin the service talks to: a site on HTTPS, or one on this computer (a
 /// site in development) on HTTP; only a scheme, a host and a port.
-fn page_origin(o: &str) -> bool {
+pub(crate) fn page_origin(o: &str) -> bool {
     let rest = if let Some(r) = o.strip_prefix("https://") {
         r
     } else if let Some(r) = o.strip_prefix("http://") {
@@ -837,7 +926,7 @@ fn page_origin(o: &str) -> bool {
 }
 
 /// Equal, in a time that does not tell where they differ.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 

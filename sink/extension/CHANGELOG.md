@@ -3,6 +3,12 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.6.2
+
+- A link in the popup to quasar-sink's own page on this computer
+  (`http://127.0.0.1:7700/`, quasar-sink 0.16.0): the sites allowed to play without the
+  extension, the devices in the network.
+
 ## 0.6.1
 
 - The devices in the network are shared by the browsers of one account (Chrome's sync, a

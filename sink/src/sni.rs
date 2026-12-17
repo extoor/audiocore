@@ -530,7 +530,8 @@ const PAIR: i32 = 4;
 const LOG: i32 = 5;
 const AT_LOGIN: i32 = 6;
 const QUIT: i32 = 8;
-const ITEMS: [i32; 8] = [VERSION, STATE, 3, PAIR, LOG, AT_LOGIN, 7, QUIT];
+const PAGE: i32 = 9;
+const ITEMS: [i32; 9] = [VERSION, STATE, 3, PAGE, PAIR, LOG, AT_LOGIN, 7, QUIT];
 
 struct Tray {
     bus: Bus,
@@ -589,6 +590,7 @@ impl Tray {
                     VERSION => status::version(),
                     STATE => self.now.clone(),
                     PAIR => self.words.pair.into(),
+                    PAGE => self.words.page.into(),
                     LOG => self.words.log.into(),
                     AT_LOGIN => self.words.at_sign_in.into(),
                     _ => self.words.quit.into(),
@@ -721,6 +723,14 @@ impl Tray {
         match id {
             PAIR => {
                 crate::serve::pair_again();
+            }
+            PAGE => {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(crate::page::url())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
             }
             LOG => {
                 let _ = std::process::Command::new("xdg-open")

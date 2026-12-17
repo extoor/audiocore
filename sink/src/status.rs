@@ -83,8 +83,10 @@ pub struct Words {
     pub log: &'static str,
     #[cfg_attr(not(windows), allow(dead_code))] // the folder is the installer's, on Windows
     pub extension: &'static str,
-    /// Opens pairing again: the next browser — extension or page — gets the token.
+    /// Opens pairing again: the next browser extension gets the token.
     pub pair: &'static str,
+    /// Opens the service's page (`page`): the sites allowed, the devices in the network.
+    pub page: &'static str,
     pub at_sign_in: &'static str,
     pub quit: &'static str,
 }
@@ -98,7 +100,8 @@ pub fn words(lang: &str) -> &'static Words {
             error: "Помилка",
             log: "Відкрити журнал",
             extension: "Тека розширення браузера",
-            pair: "Підключити браузер (10 хвилин)",
+            pair: "Підключити розширення браузера (10 хвилин)",
+            page: "Сайти та пристрої…",
             at_sign_in: AT[0],
             quit: "Вийти",
         },
@@ -108,7 +111,8 @@ pub fn words(lang: &str) -> &'static Words {
             error: "Ошибка",
             log: "Открыть журнал",
             extension: "Папка расширения браузера",
-            pair: "Подключить браузер (10 минут)",
+            pair: "Подключить расширение браузера (10 минут)",
+            page: "Сайты и устройства…",
             at_sign_in: AT[1],
             quit: "Выйти",
         },
@@ -118,7 +122,8 @@ pub fn words(lang: &str) -> &'static Words {
             error: "Error",
             log: "Open the log",
             extension: "The browser extension's folder",
-            pair: "Pair a browser (10 minutes)",
+            pair: "Pair the browser extension (10 minutes)",
+            page: "Sites and devices…",
             at_sign_in: AT[2],
             quit: "Quit",
         },

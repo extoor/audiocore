@@ -41,6 +41,7 @@ const EXTENSION: usize = 2;
 const AT_SIGN_IN: usize = 3;
 const QUIT: usize = 4;
 const PAIR: usize = 5;
+const PAGE: usize = 6;
 /// The key of programs started at sign-in, and our value in it.
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("quasar-sink");
@@ -179,6 +180,8 @@ fn menu(hwnd: HWND) {
         let head = wide(&line(&status::get()));
         let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, PCWSTR(head.as_ptr()));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+        let page = wide(w.page);
+        let _ = AppendMenuW(m, MF_STRING, PAGE, PCWSTR(page.as_ptr()));
         let log = wide(w.log);
         let _ = AppendMenuW(m, MF_STRING, LOG, PCWSTR(log.as_ptr()));
         let ext = wide(w.extension);
@@ -238,6 +241,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         WM_COMMAND => {
             match wp.0 & 0xffff {
                 LOG => open(&log_file()),
+                PAGE => open(Path::new(&crate::page::url())),
                 EXTENSION => {
                     if let Some(d) = extension_dir() {
                         open(&d);

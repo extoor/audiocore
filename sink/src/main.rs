@@ -47,9 +47,11 @@ mod mdns;
 #[cfg(unix)]
 mod net;
 mod out;
+mod page;
 mod relay;
 mod ring;
 mod serve;
+mod sites;
 #[cfg(target_os = "linux")]
 mod sni;
 mod source;
@@ -479,6 +481,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         mdns: defaults::MDNS.then(serve::default_label),
         auto_token: true,
         devices: None,
+        sites: None,
     };
     let mut token_file = defaults::token_file();
     let mut it = args.iter();
@@ -510,6 +513,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     }
     // the devices in the network a page is carried to: beside the token
     o.devices = Some(std::path::Path::new(&token_file).with_file_name("devices.json"));
+    // the sites allowed without the extension (`page`, `sites`): beside it too
+    o.sites = Some(std::path::Path::new(&token_file).with_file_name("sites.json"));
     Ok((o, token_file))
 }
 

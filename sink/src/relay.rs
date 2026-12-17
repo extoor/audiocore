@@ -117,7 +117,7 @@ impl Store {
 }
 
 /// A file only the owner reads (it holds tokens).
-fn write_private(p: &std::path::Path, body: &[u8]) -> Result<()> {
+pub(crate) fn write_private(p: &std::path::Path, body: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);

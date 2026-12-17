@@ -178,32 +178,40 @@ computer, and a closed section's file by a link the site signs for the visitor.
   The owner's other browsers get the device from the extension's sync, not from the
   device. `--no-auto-token` turns it off (a shared or guest network; on the Pi —
   `QS_OPTIONS="--no-auto-token"` in the service's settings).
-- A page of a site on this very computer, without the extension (0.13.0; the site's player
-  0.49.0): a connection from the computer itself (loopback) with a page's `Origin` — a site
-  on HTTPS, or `http://localhost`, `127.0.0.1`, `[::1]` for one in development — passes the
-  handshake. Such a page asks `token` as the extension does, under the same pairing (once,
-  within the hour), keeps it in the site's `localStorage` and then says `hello` with it; what
-  the device downloads by itself comes only from that page's own origin (the `Origin`, not
-  what `hello` claims), `who` is not answered to it. `ws://127.0.0.1` is no mixed content
-  for an HTTPS page; Chrome asks the visitor once whether the site may reach apps on this
-  computer, and the player knocks only when the visitor connects it (Options › Output ›
-  quasar-sink here), never by itself. Pairing closed (another browser paired first, or the
-  hour passed): the tray icon's menu “Pair a browser” opens it again for 10 minutes, a
-  restart of the service for an hour.
-- On to a device in the network (0.14.0, `relay.rs`; player 0.50.0): such a page can't open
-  `ws://` into the network (mixed content), so quasar-sink here carries it there. From this
-  computer, with its token: `{ "t": "find" }` asks the common names `quasar-sink[-2..-4].local`
-  (the system's resolver, else one mDNS question of its own) and the devices kept, `who`
-  each, and takes the token of a new one while it pairs (`token` without an `Origin`: a
-  program — another quasar-sink — may ask too, under the same once-within-the-hour pairing);
-  the devices are kept in `devices.json` beside the token (0600; their addresses and tokens
-  never reach the page, it sees ids — the devices' own names) and the answer is `{ "t":
-  "devices", "list", "found", "denied" }` (`devices` — the list only, `forget` — one dropped).
-  `outputs` and `hello` with `to: <id>` go there with that device's token and the page's
-  site, and the connection is carried both ways as it is until either side goes; addresses
-  only of the local network.
-- Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams, 4
-  connections waiting for their `hello` (10 s each).
+- A page of a site on this very computer, without the extension (0.13.0; since 0.16.0 —
+  only of a site the visitor allowed): a connection from the computer itself (loopback) with
+  a page's `Origin` — a site on HTTPS, or `http://localhost`, `127.0.0.1`, `[::1]` for one in
+  development — passes the handshake. Such a page asks `token`; it gets one only if its site
+  is allowed, and then its site's own token (not the device's; `sites.json` beside the token,
+  0600), else `{ "t": "denied", "why": "site" }` — no pairing window for pages. It keeps the
+  token in the site's `localStorage` and says `hello` with it; a page's token works only for
+  pages of its site (the `Origin` the browser sends, which a page can't choose), what the
+  device downloads by itself comes only from that origin, `who` is not answered to it.
+  `ws://127.0.0.1` is no mixed content for an HTTPS page; Chrome asks the visitor once
+  whether the site may reach apps on this computer.
+- The service's page, `http://127.0.0.1:7700/` (0.16.0, `page.rs`; the icon's menu “Sites
+  and devices…”), for this computer only: the sites allowed (each can be removed — its token
+  stops working), the devices in the network (find, forget), pairing the extension for 10
+  minutes. A site's “connect” (the strip at the top of its pages) leads to
+  `/allow/<the page's address, percent-encoded>`: “allow” or “deny”, then back to that page.
+  Plain HTML forms, no script; only by its own name (`Host`: another name pointed at
+  127.0.0.1 — 421), every change a POST from the page itself (its `Origin`, `Sec-Fetch-Site`
+  same-origin) with this run's number from its forms; no framing, nothing cached.
+- On to a device in the network (0.14.0, `relay.rs`): such a page can't open
+  `ws://` into the network (mixed content), so quasar-sink here carries it there. Found on the
+  service's page (0.16.0; before — from the player): it asks the common names
+  `quasar-sink[-2..-4].local` (the system's resolver, else one mDNS question of its own) and
+  the devices kept, `who` each, and takes the token of a new one while it pairs (`token`
+  without an `Origin`: a program — another quasar-sink — may ask, under the same
+  once-within-the-hour pairing); the devices are kept in `devices.json` beside the token
+  (0600; their addresses and tokens never reach the page, it sees ids — the devices' own
+  names). A page with its site's token may ask `{ "t": "devices" }` (the list); `find` and
+  `forget` — the extension's or a program's token only. `outputs` and `hello` with `to: <id>`
+  go there with that device's token and the page's site, and the connection is carried both
+  ways as it is until either side goes; addresses only of the local network.
+- Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams,
+  connections waiting for their `hello` (10 s each) — 4 from one address, 32 in all (0.16.0;
+  before — 4 in all, which one host of the network could hold).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
   network gives what `play` does; with `--realtime` at a device's pace, half a second
   ahead (a check of what goes by the clock: the position, the analyzer's sound). `send` is a controller for checks: it plays a local file
@@ -299,7 +307,7 @@ start; another output — `service start --device <device>`. `service start` ins
 restarts it (the cask does it after an upgrade; an agent of `serve` from before 0.15.0
 becomes one of `tray` then, its keys kept; and since 0.15.1 `serve` started by this agent is
 the icon anyway). The icon's menu, as on Windows: the version,
-what the service does (the DAC free, playing on it and how, an error), "Pair a browser
+what the service does (the DAC free, playing on it and how, an error), "Pair the browser extension
 (10 minutes)", the log (in Console), "Start at macOS login" (off — the agent's file is kept
 aside as `….plist.off`) and "Quit" (until the next login). In the user's language
 (Ukrainian, Russian, else English); one per user; without a screen (an SSH session) the
@@ -320,7 +328,7 @@ it, no administrator: `QuasarSink-Setup-<version>.exe` or, for those who prefer 
 `QuasarSink-<version>.msi` — the same. It puts the program in
 `%LOCALAPPDATA%\Programs\Quasar Sink` and starts it: an icon by the clock (its tip and menu
 say what it does — the DAC free, playing on it and how, an error; the menu opens the log and
-the extension's folder, opens pairing again for 10 minutes (“Pair a browser”, 0.13.0), starts it at sign-in or not, quits), at each sign-in too; adds a
+the extension's folder, opens pairing again for 10 minutes (“Pair the browser extension”, 0.13.0), starts it at sign-in or not, quits), at each sign-in too; adds a
 Start menu shortcut, the browser's way to it (Chrome, Edge, Chromium, Brave), and an
 uninstaller in Settings → Apps. Not signed: Windows SmartScreen asks once ("More info" →
 "Run anyway"). The extension is not in the stores yet: it comes as a folder beside the

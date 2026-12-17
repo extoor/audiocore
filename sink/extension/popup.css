@@ -18,3 +18,4 @@ button.link { background: none; color: #54fcfc; padding: 0; }
 .row { display: flex; gap: 8px; align-items: baseline; margin: 6px 0 0; }
 #said.bad { color: #fc5454; } #said.good { color: #54fc54; }
 .hint { color: #5454fc; margin: 10px 0 0; }
+a { color: #54fcfc; }

@@ -118,5 +118,8 @@
  },
  "deniedPaired": {
   "message": "refused: the token is not the device's; it gives a new one only for an hour after quasar-sink starts — restart it there, or paste the token"
+ },
+ "page": {
+  "message": "quasar-sink on this computer: the sites allowed without the extension, the devices in the network"
  }
 }

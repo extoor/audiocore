@@ -48,63 +48,19 @@ const RUN_VALUE: PCWSTR = w!("quasar-sink");
 pub const LAUNCHER: &str = "quasar-sink-tray.exe";
 
 /// The words of the icon, by the language of Windows (Ukrainian, Russian, else English).
-struct Words {
-    idle: &'static str,
-    playing: &'static str,
-    error: &'static str,
-    log: &'static str,
-    extension: &'static str,
-    /// Opens pairing again: the next browser — extension or page — gets the token.
-    pair: &'static str,
-    at_sign_in: &'static str,
-    quit: &'static str,
-}
-
-fn words() -> &'static Words {
+fn words() -> &'static status::Words {
     // SAFETY: no arguments
     let lang = unsafe { GetUserDefaultUILanguage() } & 0x3ff;
-    match lang {
-        0x22 => &Words {
-            idle: "ЦАП вільний",
-            playing: "Грає",
-            error: "Помилка",
-            log: "Відкрити журнал",
-            extension: "Тека розширення браузера",
-            pair: "Підключити браузер (10 хвилин)",
-            at_sign_in: "Запускати під час входу в Windows",
-            quit: "Вийти",
-        },
-        0x19 => &Words {
-            idle: "ЦАП свободен",
-            playing: "Играет",
-            error: "Ошибка",
-            log: "Открыть журнал",
-            extension: "Папка расширения браузера",
-            pair: "Подключить браузер (10 минут)",
-            at_sign_in: "Запускать при входе в Windows",
-            quit: "Выйти",
-        },
-        _ => &Words {
-            idle: "The DAC is free",
-            playing: "Playing",
-            error: "Error",
-            log: "Open the log",
-            extension: "The browser extension's folder",
-            pair: "Pair a browser (10 minutes)",
-            at_sign_in: "Start at Windows sign-in",
-            quit: "Quit",
-        },
-    }
+    status::words(match lang {
+        0x22 => "uk",
+        0x19 => "ru",
+        _ => "en",
+    })
 }
 
 /// What the icon says now (the tip; the menu's first line).
 fn line(s: &Status) -> String {
-    let w = words();
-    match s {
-        Status::Idle => w.idle.to_string(),
-        Status::Playing { device, how } => format!("{}: {device}, {how}", w.playing),
-        Status::Error(e) => format!("{}: {e}", w.error),
-    }
+    status::line(s, words())
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -218,6 +174,8 @@ fn menu(hwnd: HWND) {
     // SAFETY: a menu made, shown and destroyed here; strings outlive the calls
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
+        let version = wide(&status::version());
+        let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, PCWSTR(version.as_ptr()));
         let head = wide(&line(&status::get()));
         let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, PCWSTR(head.as_ptr()));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());

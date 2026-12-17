@@ -33,6 +33,8 @@ pub(crate) use win as hw;
 
 #[cfg(target_os = "macos")]
 mod launchd;
+#[cfg(target_os = "macos")]
+mod menubar;
 
 mod browser;
 mod client;
@@ -133,11 +135,12 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink service start [ключи serve] | stop | restart | status
-      macOS: serve службой пользователя (launchd) — при входе в систему, перезапуск,
+      macOS: tray службой пользователя (launchd) — при входе в систему, перезапуск,
       журнал ~/Library/Logs/quasar-sink.log; токена нет — создаётся
   quasar-sink tray [ключи serve]
-      Windows: serve со значком у часов (его запускает quasar-sink-tray.exe без окна;
-      журнал %LOCALAPPDATA%\\quasar-sink\\quasar-sink.log); токена нет — создаётся
+      serve со значком: Windows — у часов (его запускает quasar-sink-tray.exe без окна;
+      журнал %LOCALAPPDATA%\\quasar-sink\\quasar-sink.log), macOS — в строке меню (без
+      экрана — без значка); токена нет — создаётся
   quasar-sink browser install | remove
       расширение браузера само берёт адрес и токен службы этого компьютера (Chrome, Chromium,
       Edge, Brave; native messaging — только нашему расширению): манифест для браузеров
@@ -531,9 +534,16 @@ fn tray(args: &[String]) -> Result<()> {
     tray::run(o, &token_file)
 }
 
-#[cfg(not(windows))]
+/// macOS: the service with an icon in the menu bar (see menubar.rs).
+#[cfg(target_os = "macos")]
+fn tray(args: &[String]) -> Result<()> {
+    let (o, token_file) = serve_options(args)?;
+    menubar::run(o, &token_file)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn tray(_args: &[String]) -> Result<()> {
-    bail!("значок у часов — только на Windows");
+    bail!("значок — на Windows и macOS");
 }
 
 fn send(args: &[String]) -> Result<()> {

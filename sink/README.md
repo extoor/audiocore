@@ -293,10 +293,16 @@ quasar-sink service start                    # the service: at login, restarted;
 ```
 
 The USB DAC is found by itself (`--device auto`), also when it is plugged in after the
-start; another output — `service start --device <device>`. `service start` installs `serve` (with the keys given) as the user's launchd agent
+start; another output — `service start --device <device>`. `service start` installs `tray` — `serve` with an icon in the menu bar (0.15.0; with the keys given) — as the user's launchd agent
 (`~/Library/LaunchAgents/io.github.extoor.quasar-sink.plist`, log
 `~/Library/Logs/quasar-sink.log`); `service stop` removes it, `status` tells, `restart`
-restarts it (the cask does it after an upgrade). Before `brew uninstall` — `service stop`.
+restarts it (the cask does it after an upgrade; an agent of `serve` from before 0.15.0
+becomes one of `tray` then, its keys kept). The icon's menu, as on Windows: the version,
+what the service does (the DAC free, playing on it and how, an error), "Pair a browser
+(10 minutes)", the log (in Console), "Start at macOS login" (off — the agent's file is kept
+aside as `….plist.off`) and "Quit" (until the next login). In the user's language
+(Ukrainian, Russian, else English); one per user; without a screen (an SSH session) the
+service runs without it. Before `brew uninstall` — `service stop`.
 The cask takes the quarantine off itself. Its repository: github.com/extoor/homebrew-tap,
 written by each release.
 

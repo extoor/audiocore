@@ -576,8 +576,17 @@
          `%LOCALAPPDATA%\quasar-sink\quasar-sink.log`, старше 4 МБ — `.log.1`). Проверено под Wine: тихая установка,
          реестр, значок, порт, второй запуск, обновление поверх работающего, `--quit`, удаление — у EXE и MSI
          (MSI — и обновление 0.12.0 → 0.12.1); на настоящей Windows — нет.
-         TODO (владелец, 17.12.2026: «сначала Windows»): значок quasar-sink и на macOS (строка меню, NSStatusItem
-         через objc без SDK — служба `service` им и станет) и на Linux (StatusNotifierItem по D-Bus: KDE, XFCE,
+         Значок на macOS (quasar-sink 0.15.0, 17.12.2026, просьба владельца: «как в Windows, так же и на Маке»):
+         `sink/src/menubar.rs` — `quasar-sink tray` на macOS: serve в потоке, NSStatusItem через рантайм Objective-C
+         (`dlopen` libobjc и AppKit, `objc_msgSend` — типом каждого сообщения, класс меню — свой), картинка — 48.png
+         расширения, 18 точек; меню — версия, состояние (раз в секунду, только если изменилось), «Подключить браузер»,
+         журнал (Console), «Запускать при входе в macOS» (`launchd::set_at_login`: файл агента — в `.plist.off` и
+         обратно), «Выйти» (`launchctl bootout` своего агента — до следующего входа); слова — общие с Windows
+         (`status::words`, язык — `NSLocale.preferredLanguages`); один на пользователя (`flock` на `tray.lock` рядом с
+         токеном); без сеанса с экраном (`CGSessionCopyCurrentDictionary`) — служба без значка; агент `service` —
+         теперь `tray`, `service restart` переводит агента `serve` прежних версий; проверено только сборкой и clippy
+         (macOS без SDK здесь) — на маке владельца ещё нет.
+         TODO: значок на Linux (StatusNotifierItem по D-Bus: KDE, XFCE,
          Cinnamon, GNOME с AppIndicator; не на Pi без экрана): пользователь видит, что программа запущена, в меню —
          что играет (формат, частота, DoP / native / PCM и фильтр), ЦАП, какая страница управляет, запас и скорость
          загрузки, версия, журнал; состояние — общее `sink/src/status.rs`, как у значка Windows.

@@ -314,7 +314,7 @@ version = "0.1.0"
 
 [[package]]
 name = "quasar-sink"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "audiocore",

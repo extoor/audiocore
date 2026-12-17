@@ -346,10 +346,16 @@ pub fn serve(o: Options) -> Result<()> {
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
                 // this computer's browser asking for the service's page, not a WebSocket
-                if ip.is_loopback() && crate::page::is_page(&conn) {
-                    crate::page::serve(conn, &page);
-                    drop(pending);
-                    return;
+                if ip.is_loopback() {
+                    match crate::page::kind(&conn) {
+                        crate::page::Kind::Page => {
+                            crate::page::serve(conn, &page);
+                            drop(pending);
+                            return;
+                        }
+                        crate::page::Kind::Nothing => return,
+                        crate::page::Kind::Socket => {}
+                    }
                 }
                 match connection(conn, n, &tx, &token, &me, auto, &store, &sites, pending) {
                     Ok(()) => qlog::info!("{peer}: отключился"),

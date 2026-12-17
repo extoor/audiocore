@@ -45,25 +45,37 @@ pub struct Ctx {
     pub nonce: String,
 }
 
-/// Whether a connection from this computer is a plain HTTP request (the page), not a
-/// WebSocket's: its head looked at without taking it (the WebSocket handshake reads it).
-pub fn is_page(conn: &TcpStream) -> bool {
+/// What a connection from this computer is: a plain HTTP request (the page), a
+/// WebSocket's, or nothing — closed or silent (a browser opens sockets ahead of need and
+/// may never use them): its head looked at without taking it (the handshake reads it).
+pub enum Kind {
+    Page,
+    Socket,
+    Nothing,
+}
+
+pub fn kind(conn: &TcpStream) -> Kind {
     let mut buf = [0u8; MAX_HEAD];
     let until = Instant::now() + READ_WITHIN;
+    if conn.set_read_timeout(Some(READ_WITHIN)).is_err() {
+        return Kind::Nothing;
+    }
     loop {
         let n = match conn.peek(&mut buf) {
-            Ok(0) | Err(_) => return false,
+            Ok(0) | Err(_) => return Kind::Nothing,
             Ok(n) => n,
         };
         let head = &buf[..n];
         if let Some(end) = find(head, b"\r\n\r\n") {
             let h = String::from_utf8_lossy(&head[..end]).to_ascii_lowercase();
-            return !h
+            let socket = h
                 .lines()
                 .any(|l| l.starts_with("upgrade:") && l.contains("websocket"));
+            return if socket { Kind::Socket } else { Kind::Page };
         }
+        // too long or too slow for a head: the handshake says what is wrong
         if n == buf.len() || Instant::now() > until {
-            return false;
+            return Kind::Socket;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -279,10 +291,13 @@ fn answer(code: u16, extra: &str, kind: &str, body: &[u8], back_to: Option<&str>
         _ => "Error",
     };
     let form_to = back_to.map_or(String::new(), |o| format!(" {o}"));
+    // Referrer-Policy same-origin, not no-referrer: with no-referrer Chrome sends a form's
+    // POST with `Origin: null`, and the page's own forms would be refused; the site it
+    // goes back to still learns nothing (another origin)
     let mut v = format!(
         "HTTP/1.1 {code} {reason}\r\n{extra}Content-Type: {kind}\r\nContent-Length: {}\r\n\
          Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n\
-         Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; \
+         Referrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; \
          style-src 'unsafe-inline'; form-action 'self'{form_to}; frame-ancestors 'none'; base-uri 'none'\r\n\
          Connection: close\r\n\r\n",
         body.len()

@@ -112,5 +112,11 @@
  },
  "renewed": {
   "message": "the token taken from the device again"
+ },
+ "pairedHint": {
+  "message": "it is paired already: it comes by itself to the browsers of the same account (Chrome sync); else restart quasar-sink on it (pairing opens for an hour) or paste its token — cat /etc/quasar-sink/token on it"
+ },
+ "deniedPaired": {
+  "message": "refused: the token is not the device's; it gives a new one only for an hour after quasar-sink starts — restart it there, or paste the token"
  }
 }

@@ -2,7 +2,7 @@
 //! narrower than its samples — never resampled; DSD native, as DoP, or (the device takes
 //! neither at the stream's rate, or the listener said so) made PCM by the engine's filters.
 
-use crate::format::Format;
+use crate::format::{Format, Listed};
 use crate::hw;
 use crate::stream::Kind;
 use anyhow::{Context, Result, bail};
@@ -12,16 +12,25 @@ pub use audiocore::dsd::Filter;
 /// plugged in later is taken), else the system's default.
 pub const AUTO: &str = "auto";
 
-/// `--device` → the device's path: `auto` — the first USB output, else the system's
+/// `--device` → the device's path: `auto` — a USB output (`auto_of`), else the system's
 /// default; anything else — as the output names it (`hw::device_path`).
 pub fn path(spec: &str) -> Result<String> {
     if spec != AUTO {
         return hw::device_path(spec);
     }
-    match hw::list().into_iter().find(|l| l.usb) {
+    match auto_of(&hw::list()) {
         Some(l) => hw::device_path(&l.spec),
         None => hw::device_path(hw::DEFAULT),
     }
+}
+
+/// What `auto` plays on: the system's default output if it is USB (a computer with a
+/// DAC and another USB audio device — a headset, a USB S/PDIF of the board — has the DAC
+/// as its default), else the first USB output; none — `None` (then the system's default).
+pub fn auto_of(list: &[Listed]) -> Option<&Listed> {
+    list.iter()
+        .find(|l| l.usb && l.default)
+        .or_else(|| list.iter().find(|l| l.usb))
 }
 
 /// The device's buffer and its periods.
@@ -371,4 +380,38 @@ fn pick(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out(spec: &str, usb: bool, default: bool) -> Listed {
+        Listed {
+            spec: spec.into(),
+            name: spec.into(),
+            usb,
+            default,
+        }
+    }
+
+    #[test]
+    fn auto_takes_the_default_usb_output_first() {
+        // a board's USB S/PDIF listed before the DAC that is the system's default
+        let list = [
+            out("hdmi", false, false),
+            out("spdif", true, false),
+            out("dac", true, true),
+        ];
+        assert_eq!(auto_of(&list).map(|l| l.spec.as_str()), Some("dac"));
+        // the default not USB: the first USB output
+        let list = [
+            out("speakers", false, true),
+            out("spdif", true, false),
+            out("dac", true, false),
+        ];
+        assert_eq!(auto_of(&list).map(|l| l.spec.as_str()), Some("spdif"));
+        // no USB: none (the system's default)
+        assert!(auto_of(&[out("speakers", false, true)]).is_none());
+    }
 }

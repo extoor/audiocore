@@ -401,26 +401,55 @@ fn on_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) 
         .map_err(|_| anyhow!("ASIO: драйвер упал"))?
 }
 
-/// The format a driver takes at `rate` (DSD: bits a second) in PCM or DSD.
+/// The PCM rates and DSD bit rates a driver is asked about at once (with the one asked).
+const PCM_RATES: [u32; 10] = [
+    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000, 705_600, 768_000,
+];
+const DSD_RATES: [u32; 4] = [2_822_400, 5_644_800, 11_289_600, 22_579_200];
+
+/// The format a driver takes at `rate` (DSD: bits a second) in PCM or DSD. A driver not
+/// asked yet is loaded once and asked about every rate of both lists: loading is what
+/// takes the time (a network driver — Diretta — about 2 s each time), and the player's
+/// Output page asks about several rates of each output.
 fn probe(path: &str, dsd: bool, rate: u32) -> Result<Option<Format>> {
     let key = (path.to_string(), dsd, rate);
     if let Some(&f) = PROBED.lock().unwrap().get_or_insert_default().get(&key) {
         return Ok(f);
     }
     let (name, clsid) = find(name_of(path).unwrap_or(path))?;
-    let f = on_thread(move || {
-        let d = Driver::load(&clsid, &name)?;
-        Ok(
-            (d.outputs() >= 2 && d.io_format(dsd) && d.can_rate(f64::from(rate)))
-                .then(|| d.out_type().and_then(feed).map(|(f, _)| f))
-                .flatten(),
+    let asked: Vec<(bool, u32)> = PCM_RATES
+        .iter()
+        .map(|&r| (false, r))
+        .chain(DSD_RATES.iter().map(|&r| (true, r)))
+        .chain(
+            (!(if dsd { &DSD_RATES[..] } else { &PCM_RATES[..] }).contains(&rate))
+                .then_some((dsd, rate)),
         )
+        .collect();
+    let answers = on_thread(move || {
+        let d = Driver::load(&clsid, &name)?;
+        let two = d.outputs() >= 2;
+        let mut v = Vec::with_capacity(asked.len());
+        for is_dsd in [false, true] {
+            // the sample type is the format's, not the rate's
+            let ty = (two && d.io_format(is_dsd))
+                .then(|| d.out_type().and_then(feed).map(|(f, _)| f))
+                .flatten();
+            for &(k, r) in asked.iter().filter(|a| a.0 == is_dsd) {
+                v.push(((k, r), ty.filter(|_| d.can_rate(f64::from(r)))));
+            }
+        }
+        Ok(v)
     })?;
-    PROBED
-        .lock()
-        .unwrap()
-        .get_or_insert_default()
-        .insert(key, f);
+    let mut probed = PROBED.lock().unwrap();
+    let probed = probed.get_or_insert_default();
+    let mut f = None;
+    for ((k, r), a) in answers {
+        if (k, r) == (dsd, rate) {
+            f = a;
+        }
+        probed.insert((path.to_string(), k, r), a);
+    }
     Ok(f)
 }
 
@@ -448,11 +477,7 @@ pub fn caps(path: &str) -> Result<Caps> {
         channels: (2, 2),
         rates: (u32::MAX, 0),
     };
-    let pcm = [
-        44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000, 705_600, 768_000,
-    ];
-    let dsd = [2_822_400, 5_644_800, 11_289_600, 22_579_200];
-    for (is_dsd, rates) in [(false, &pcm[..]), (true, &dsd[..])] {
+    for (is_dsd, rates) in [(false, &PCM_RATES[..]), (true, &DSD_RATES[..])] {
         for &r in rates {
             if let Some(f) = probe(path, is_dsd, r)? {
                 if !c.formats.contains(&f) {

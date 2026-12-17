@@ -357,7 +357,9 @@ macOS: the programs are not signed by a developer (only ad hoc, as every arm64 p
 be). Downloaded by a browser, the system puts them in quarantine — once:
 `xattr -d com.apple.quarantine quasar-sink`; by `curl` — nothing to do. The device is taken
 in hog mode while it plays (other programs hear nothing then) and given back with its
-previous format on a pause. The volume stays where it was: set it to the full on the DAC's
+previous format on a pause; the Mac's own outputs (built-in speakers and headphones,
+Bluetooth, AirPlay, virtual devices) are opened shared instead (0.15.2): held alone they
+silenced the Mac's other sounds and alerts, and gain nothing from it. The volume stays where it was: set it to the full on the DAC's
 own control or in Audio MIDI Setup — CoreAudio's volume scales the samples.
 
 Windows: WASAPI exclusive needs "Allow applications to take exclusive control of this device"

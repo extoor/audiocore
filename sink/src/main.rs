@@ -166,7 +166,7 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
 const DEVICE_HELP: &str = "hw:<карта>,<устройство> или hw:CARD=<имя>,DEV=<n> (ALSA, монопольно)";
 #[cfg(not(target_os = "linux"))]
 const DEVICE_HELP: &str =
-    "default (системное), id из devices или часть названия (монопольно; DSD — DoP)";
+    "default (системное), id из devices или часть названия (монопольно, свои выходы Mac — в общем доступе; DSD — DoP)";
 #[cfg(target_os = "linux")]
 const SYSTEM_OUTPUT: &str = "hw:0,0";
 #[cfg(not(target_os = "linux"))]

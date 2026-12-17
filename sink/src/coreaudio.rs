@@ -1,6 +1,9 @@
 //! A CoreAudio output device (macOS), bit for bit: hog mode (no other program, no mixer),
 //! the device's physical format set to the stream's rate and an integer depth at least
-//! the source's, no volume touched.
+//! the source's, no volume touched. The Mac's own outputs (built-in speakers and
+//! headphones, Bluetooth, AirPlay, virtual and aggregate devices) are opened shared, without
+//! hog mode (0.15.2): taken alone they silenced every other sound of the Mac, its alerts
+//! too (the screen flashed instead), and they gain nothing from it — float only, no DoP.
 //!
 //! The IOProc is given float32 (the HAL's virtual format; integer mode is gone since
 //! macOS 10.6): a sample of up to 24 bits left-aligned in an integer is exact in a float,
@@ -41,6 +44,20 @@ const UID: u32 = fourcc(b"uid ");
 const STREAMS: u32 = fourcc(b"stm#");
 const TRANSPORT: u32 = fourcc(b"tran");
 const TRANSPORT_USB: u32 = fourcc(b"usb ");
+/// Transports of the Mac's own outputs: opened shared ([`shared`]).
+const TRANSPORT_SHARED: [u32; 6] = [
+    fourcc(b"bltn"),
+    fourcc(b"blue"),
+    fourcc(b"blea"),
+    fourcc(b"airp"),
+    fourcc(b"virt"),
+    fourcc(b"grup"),
+];
+
+/// A device opened without hog mode: one of the Mac's own outputs, not a DAC.
+fn shared(dev: ObjId) -> bool {
+    get::<u32>(dev, addr(TRANSPORT, GLOBAL)).is_ok_and(|t| TRANSPORT_SHARED.contains(&t))
+}
 const HOG: u32 = fourcc(b"oink");
 const NOMINAL_RATE: u32 = fourcc(b"nsrt");
 /// kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioDevicePropertyDeviceIsAlive
@@ -633,7 +650,8 @@ fn unhog(dev: ObjId) {
 }
 
 impl Pcm {
-    /// Opens the device (`path`: its UID) for `format` at `rate` exactly, hogged; the
+    /// Opens the device (`path`: its UID) for `format` at `rate` exactly, hogged (shared:
+    /// the Mac's own outputs, see [`shared`]); the
     /// buffer about `buffer_us` long, the IOProc called every `period_us` or so.
     pub fn open(
         path: &str,
@@ -652,7 +670,10 @@ impl Pcm {
         let want = physical(&formats, format, rate)
             .with_context(|| format!("{name}: не принимает {} на {rate} Гц", format.name()))?;
         let t0 = Instant::now();
-        hog(dev)?;
+        let alone = !shared(dev);
+        if alone {
+            hog(dev)?;
+        }
         let before: Asbd = get(stream, addr(PHYSICAL_FORMAT, GLOBAL)).unwrap_or_default();
         let opened = (|| -> Result<Self> {
             let t_hog = t0.elapsed();
@@ -746,14 +767,19 @@ impl Pcm {
                 after,
                 rate,
                 what: format!(
-                    "{name}: {} бит{} {} Гц, монопольно",
+                    "{name}: {} бит{} {} Гц, {}",
                     want.bits,
                     if want.flags & FLAG_FLOAT != 0 {
                         " float"
                     } else {
                         ""
                     },
-                    want.rate as u32
+                    want.rate as u32,
+                    if alone {
+                        "монопольно"
+                    } else {
+                        "общий доступ"
+                    }
                 ),
             })
         })();

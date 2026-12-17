@@ -389,7 +389,10 @@ mod tests {
 
     #[test]
     fn hosts_of_addresses() {
-        assert_eq!(host_of("ws://quasar-pi.local:7700"), Some("quasar-pi.local"));
+        assert_eq!(
+            host_of("ws://quasar-pi.local:7700"),
+            Some("quasar-pi.local")
+        );
         assert_eq!(host_of("ws://quasar-pi.local"), Some("quasar-pi.local"));
         assert_eq!(host_of("http://x"), None);
     }

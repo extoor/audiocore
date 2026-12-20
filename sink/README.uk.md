@@ -22,7 +22,7 @@ DSD — як є: native DSD або DoP. Завжди монопольно, од�
 ```
 quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dsd native|dop|pcm|auto] [--token-file /etc/quasar-sink/token]
-                  [--mdns <ім'я>|auto|off] [--resample best|high|fast|never]
+                  [--mdns <ім'я>|auto|off] [--alias <ім'я>] [--resample best|high|fast|never]
                   [--dump <файл> [--realtime] [--dump-rate <Гц>]]
 quasar-sink token --new [<файл>]
 quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
@@ -218,6 +218,12 @@ quasar-sink play <файл> [--device auto] [--dsd native|dop|pcm|auto]
   HTML, без скриптів; лише за власним ім'ям (`Host`: інше ім'я, спрямоване на 127.0.0.1, —
   421), кожна зміна — POST із самої сторінки (її `Origin`, `Sec-Fetch-Site` same-origin) з
   числом цього запуску з її форм; без вбудовування, без кешу.
+- Коротке ім'я для плеєра (0.18.3, `alias.rs`): `--alias Pi` (на Pi — `install.sh
+  --alias`, `QS_ALIAS` у налаштуваннях служби) або на сторінці служби («Ім'я в плеєрі»;
+  зберігається в `alias` поруч із токеном, важливіше за ключ; порожнє — знову з ключа). До
+  24 знаків, без `<>"&\` і керівних. Іде в `who`, `token` і `hello` (`"alias"`); плеєр
+  показує його замість імені mDNS («Out: Pi 96 kHz bit-perfect»), пристрої в мережі
+  передають свої теж. Ім'я mDNS лишається адресою й id пристрою.
 - Далі, на пристрій у мережі (0.14.0, `relay.rs`): така сторінка не може відкрити `ws://` у
   мережу (змішаний вміст), тому її туди переносить quasar-sink цього комп'ютера. Шукає
   сторінка служби (0.16.0; раніше — плеєр): питає спільні імена `quasar-sink[-2..-4].local`
@@ -440,7 +446,7 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
   але не запущено;
 - `--device <пристрій ALSA>` (типово `auto`: USB-ЦАП, інакше `hw:0,0`; ЦАП на I2S — назвіть
   його), `--dsd native|dop|pcm|auto`, `--port <порт>` (7700),
-  `--name <ім'я mDNS>` (`auto`: `quasar-<хост>`; `off`);
+  `--name <ім'я mDNS>` (`auto`: `quasar-<хост>`; `off`), `--alias <коротке ім'я в плеєрі>`;
 - `--version <x.y.z>` — інший випуск; `--uninstall` — прибрати все встановлене;
   `--dry-run` — лише надрукувати план.
 

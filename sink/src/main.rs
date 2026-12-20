@@ -13,6 +13,7 @@
 #[global_allocator]
 static ALLOC: alloc::Alloc = alloc::Alloc;
 
+mod alias;
 mod alloc;
 
 #[cfg(target_os = "linux")]
@@ -135,10 +136,11 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       берёт только её)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
                     [--dsd-rate <кГц>|max] [--dsd-filter <фильтр>] [--token-file <файл>]
-                    [--mdns <имя>|auto|off] [--no-auto-token] [--resample best|high|fast|never]
+                    [--mdns <имя>|auto|off] [--alias <имя>] [--no-auto-token] [--resample best|high|fast|never]
                     [--dump <файл> [--realtime] [--dump-rate <Гц>]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
-      играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
+      играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --alias — короткое имя
+      в плеере («Pi»; или переменная QS_ALIAS; страница службы его меняет); --dump — звук в файл
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token};
       токен сам получает расширение браузера или quasar-sink другого компьютера с адреса
       локальной сети (не адреса интернета) или страница сайта с этого же компьютера — один раз, час после запуска (сопряжение;
@@ -522,6 +524,7 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         sites: None,
         resample: device::Resample::default(),
         dump_rate: None,
+        alias: None,
     };
     let mut token_file = defaults::token_file();
     let mut it = args.iter();
@@ -539,6 +542,15 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
             "--realtime" => o.realtime = true,
             "--resample" => o.resample = device::Resample::parse(value()?)?,
             "--dump-rate" => o.dump_rate = Some(parse_rate(value()?)?),
+            "--alias" => {
+                let v = value()?;
+                o.alias = Some(alias::clean(v).with_context(|| {
+                    format!(
+                        "--alias: от 1 до {} знаков, без <>\"&\\, не «{v}»",
+                        alias::MAX
+                    )
+                })?);
+            }
             "--mdns" => {
                 o.mdns = match value()?.as_str() {
                     "off" => None,
@@ -548,6 +560,21 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
                 }
             }
             f => bail!("лишний аргумент: {f}"),
+        }
+    }
+    // the service's settings on Linux (install.sh): the alias in QS_ALIAS, if the key is not given
+    // (a bad one is said and left out: the service still starts)
+    if o.alias.is_none()
+        && let Some(v) = std::env::var("QS_ALIAS")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    {
+        o.alias = alias::clean(&v);
+        if o.alias.is_none() {
+            qlog::warn!(
+                "QS_ALIAS: от 1 до {} знаков, без <>\"&\\, не «{v}» — без псевдонима",
+                alias::MAX
+            );
         }
     }
     if o.realtime && o.dump.is_none() {

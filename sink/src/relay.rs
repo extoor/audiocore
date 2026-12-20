@@ -38,6 +38,9 @@ pub struct Dev {
     pub id: String,
     pub url: String,
     pub token: String,
+    /// Its short name (`who`'s `alias`), if it has one: shown instead of the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 
 pub struct Store {
@@ -69,12 +72,12 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// What the page sees: ids only.
+    /// What the page sees: ids and aliases (no addresses, no tokens).
     pub fn names(&self) -> Value {
         json!(
             self.lock()
                 .iter()
-                .map(|d| json!({ "id": d.id }))
+                .map(|d| json!({ "id": d.id, "alias": d.alias }))
                 .collect::<Vec<_>>()
         )
     }
@@ -212,7 +215,8 @@ pub fn find(store: &Store, me: &str) -> Value {
             hosts.push(h.to_string());
         }
     }
-    let who: Vec<(String, Option<(String, String)>)> = std::thread::scope(|s| {
+    type Who = Option<(String, String, Option<String>)>;
+    let who: Vec<(String, Who)> = std::thread::scope(|s| {
         let jobs: Vec<_> = hosts
             .iter()
             .map(|h| {
@@ -220,7 +224,8 @@ pub fn find(store: &Store, me: &str) -> Value {
                     let r = ask(h, &json!({ "t": "who" })).ok().and_then(|v| {
                         let name = v["name"].as_str()?.to_string();
                         let version = v["version"].as_str().unwrap_or("").to_string();
-                        valid_id(&name).then_some((name, version))
+                        let alias = v["alias"].as_str().and_then(crate::alias::clean);
+                        valid_id(&name).then_some((name, version, alias))
                     });
                     (h.clone(), r)
                 })
@@ -231,7 +236,7 @@ pub fn find(store: &Store, me: &str) -> Value {
     let mut found = Vec::new();
     let mut denied = Vec::new();
     for (_, w) in who {
-        let Some((name, _)) = w else { continue };
+        let Some((name, _, alias)) = w else { continue };
         if name == me || found.contains(&name) {
             continue;
         }
@@ -242,6 +247,10 @@ pub fn find(store: &Store, me: &str) -> Value {
             && ask(&host, &json!({ "t": "outputs", "token": d.token }))
                 .is_ok_and(|v| v["t"] == "outputs")
         {
+            // its alias as it says now
+            if d.alias != alias {
+                store.put(Dev { alias, ..d });
+            }
             continue;
         }
         match ask(&host, &json!({ "t": "token" })) {
@@ -251,6 +260,7 @@ pub fn find(store: &Store, me: &str) -> Value {
                     id: name,
                     url: format!("ws://{host}:{PORT}"),
                     token: v["token"].as_str().unwrap_or_default().to_string(),
+                    alias,
                 });
             }
             Ok(v) => {
@@ -366,15 +376,20 @@ mod tests {
             id: "quasar-pi".into(),
             url: "ws://quasar-pi.local:7700".into(),
             token: "t".into(),
+            alias: None,
         });
         s.put(Dev {
             id: "bad name".into(),
             url: "ws://x.local:7700".into(),
             token: "t".into(),
+            alias: None,
         });
-        // read again: the bad one dropped, the page sees ids only
+        // read again: the bad one dropped, the page sees ids and aliases only
         let again = Store::open(Some(p.clone()));
-        assert_eq!(again.names().to_string(), r#"[{"id":"quasar-pi"}]"#);
+        assert_eq!(
+            again.names().to_string(),
+            r#"[{"alias":null,"id":"quasar-pi"}]"#
+        );
         assert_eq!(again.get("quasar-pi").unwrap().token, "t");
         #[cfg(unix)]
         {

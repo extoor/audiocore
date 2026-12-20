@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 /// A writer waiting on a full buffer that the reader leaves untouched this long: the
 /// device is gone (unplugged, taken away).
 const STALLED: Duration = Duration::from_secs(3);
-/// The same before the device has taken its first buffer: one that slept wakes slowly (a
-/// Bluetooth speaker after a while unused: its first call, then three seconds and more
-/// before the next; a Mac, 20.12.2026).
+/// The same in the first seconds after the device was opened ([`WAKING_FOR`]): one that
+/// slept wakes slowly (a Bluetooth speaker in standby took its first half a second at
+/// once, then nothing for more than three; a Mac, 20.12.2026).
 const WAKING: Duration = Duration::from_secs(10);
+const WAKING_FOR: Duration = Duration::from_secs(15);
 
 pub struct Ring {
     buf: Box<[UnsafeCell<u8>]>,
@@ -36,6 +37,8 @@ pub struct Ring {
     playing: AtomicBool,
     draining: AtomicBool,
     underruns: AtomicU32,
+    /// When it was made: the device opened ([`WAKING`]).
+    born: Instant,
 }
 
 // SAFETY: the writer only touches bytes between `written` and `read + len` (not the
@@ -58,6 +61,7 @@ impl Ring {
             playing: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             underruns: AtomicU32::new(0),
+            born: Instant::now(),
         }
     }
 
@@ -66,9 +70,13 @@ impl Ring {
     }
 
     /// How long the reader may leave the buffer untouched before the device counts as gone:
-    /// longer while it has not taken a whole buffer yet (waking up).
-    fn patience(&self, read: u64) -> Duration {
-        if read < self.len() { WAKING } else { STALLED }
+    /// longer in its first seconds (waking up).
+    fn patience(&self) -> Duration {
+        Self::patience_at(self.born.elapsed())
+    }
+
+    fn patience_at(age: Duration) -> Duration {
+        if age < WAKING_FOR { WAKING } else { STALLED }
     }
 
     fn stalled(&self, waited: Duration) -> anyhow::Error {
@@ -108,7 +116,7 @@ impl Ring {
                 // full (started when it filled up): we wait for the reader
                 match stalled {
                     Some((at, since)) if at == r => {
-                        let wait = self.patience(r);
+                        let wait = self.patience();
                         if since.elapsed() > wait {
                             return Err(self.stalled(wait));
                         }
@@ -226,9 +234,9 @@ impl Ring {
             let r = self.read.load(Ordering::Acquire);
             if r != last.0 {
                 last = (r, Instant::now());
-            } else if last.1.elapsed() > self.patience(r) {
+            } else if last.1.elapsed() > self.patience() {
                 self.draining.store(false, Ordering::Release);
-                return Err(self.stalled(self.patience(r)));
+                return Err(self.stalled(self.patience()));
             }
             std::thread::sleep(nap);
         }
@@ -247,10 +255,10 @@ mod tests {
     /// sound starting only once the buffer was full.
     #[test]
     fn a_waking_device_gets_longer() {
-        let ring = Ring::new(4, 1);
-        assert_eq!(ring.patience(0), WAKING);
-        assert_eq!(ring.patience(3), WAKING);
-        assert_eq!(ring.patience(4), STALLED);
+        assert_eq!(Ring::patience_at(Duration::ZERO), WAKING);
+        assert_eq!(Ring::patience_at(Duration::from_secs(14)), WAKING);
+        assert_eq!(Ring::patience_at(WAKING_FOR), STALLED);
+        assert_eq!(Ring::new(4, 1).patience(), WAKING);
     }
 
     #[test]

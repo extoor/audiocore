@@ -512,7 +512,8 @@ GoReleaser without Pro takes only plain semver tags, so the workflow runs it wit
 
 The macOS programs are signed in the build (`sink/deploy/macos-sign.sh`, rcodesign —
 `.github/rcodesign.sh`) with the project's own certificate, the secret `MACOS_SIGN_PEM` (its
-key and certificate, PEM): the designated requirement — `identifier
+key and certificate, PEM) of the environment `macos-sign`, which gives it only to `sink-v*`
+tags: the designated requirement — `identifier
 "io.github.extoor.quasar-sink" and certificate root = H"<its hash>"` — is the same in every
 version, a release without the secret fails. Made once, on the Mac (the key stays there, kept
 by its backup; a new certificate is a new program to macOS — one more prompt):
@@ -522,7 +523,8 @@ umask 077; d=~/.config/quasar-sink-sign; mkdir -p "$d"
 openssl req -x509 -newkey rsa:3072 -nodes -days 7300 -keyout "$d/key.pem" -out "$d/cert.pem" \
   -subj "/CN=Quasar Sink/O=extoor" -addext "basicConstraints=critical,CA:false" \
   -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
-cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM -R extoor/audiocore
+# the environment macos-sign first (Settings → Environments), deployment rule: tag sink-v*
+cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM --env macos-sign -R extoor/audiocore
 ```
 
 ## The log

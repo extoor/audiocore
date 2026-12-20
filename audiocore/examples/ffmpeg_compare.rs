@@ -14,7 +14,7 @@
 //! file's average bitrate, the end cut by the tag's padding; FLAC — its head, then the
 //! bytes from the last seek point before the time, the samples up to it dropped; WAV —
 //! its head, then the bytes from the very frame; AAC in MP4 — the stream asks for the
-//! bytes of the sample before the time (`want`), ADTS — the byte for the time. For MP3
+//! bytes of the sample before the time (`want`), ADTS and LOAS — the byte for the time. For MP3
 //! and ADTS the place a seek lands is only as exact as the bitrate is constant: the line
 //! gives how far it is from the time asked.
 //!
@@ -159,7 +159,7 @@ fn run_aac(mut s: AacPush, data: &[u8], from: usize) -> (Vec<f32>, AacPush) {
 fn kind(path: &str) -> Option<&'static str> {
     let l = path.to_ascii_lowercase();
     [
-        "mp3", "flac", "wav", "ogg", "oga", "opus", "aac", "m4a", "mp4", "m4b",
+        "mp3", "flac", "wav", "ogg", "oga", "opus", "aac", "loas", "m4a", "mp4", "m4b",
     ]
     .into_iter()
     .find(|k| l.ends_with(&format!(".{k}")))
@@ -408,7 +408,7 @@ fn seek(kind: &str, data: &[u8], full: &[f32], whole: &Dec, rate: u32, at: f64) 
                 }
             )
         }
-        ("aac", Dec::Aac(w)) => {
+        ("aac" | "loas", Dec::Aac(w)) => {
             // the byte for the time at the average bitrate; the first frame dropped
             let start = w.audio_start().unwrap_or(0) as f64;
             let frames = (full.len() / 2) as f64;
@@ -563,7 +563,7 @@ fn reference(path: &str) -> Option<Vec<f32>> {
 fn main() -> ExitCode {
     let files: Vec<String> = std::env::args().skip(1).collect();
     if files.is_empty() {
-        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav|.ogg|.aac|.m4a>...");
+        eprintln!("usage: ffmpeg_compare <file.mp3|.flac|.wav|.ogg|.aac|.loas|.m4a>...");
         return ExitCode::FAILURE;
     }
     let mut bad = 0;
@@ -581,7 +581,7 @@ fn main() -> ExitCode {
             }
         };
         let started = std::time::Instant::now();
-        let (ours, dec) = if matches!(kind, "aac" | "m4a" | "mp4" | "m4b") {
+        let (ours, dec) = if matches!(kind, "aac" | "loas" | "m4a" | "mp4" | "m4b") {
             let (o, s) = run_aac(AacPush::new(), &data, 0);
             if s.errors > 0 {
                 println!("     {name}: {} frames not decoded", s.errors);

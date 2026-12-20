@@ -14,10 +14,10 @@
 //! block (implicit); parametric stereo (HE-AAC v2, `ps.rs`: 20 and 34 bands, phases) makes
 //! a mono channel stereo.
 //!
-//! Not decoded: coupling channel elements (a frame with one is silent), the Main, SSR
-//! and LTP profiles, the 960-sample frames of DAB.
+//! Not decoded: the SSR profile.
 
 use crate::aac_tables::{BOOKS, RATES, SCALEFACTORS, TNS_MAX_BANDS, bands};
+use crate::latm::{self, Latm};
 use crate::mp4;
 use crate::resample::bessel_i0;
 use crate::sbr::{Qmf, Sbr};
@@ -81,7 +81,13 @@ impl Config {
     /// An AudioSpecificConfig (an MP4's `esds`): Main, LC, LTP and HE-AAC (whose core is
     /// LC).
     pub fn parse(b: &[u8]) -> Option<Self> {
-        let mut r = Bits::new(b);
+        Self::read(&mut Bits::new(b), true)
+    }
+
+    /// An AudioSpecificConfig read from `r`, which is left just after it. `tail`: the bits
+    /// after it are the config's own and may signal SBR (backward compatible); in LATM's
+    /// first version they are the mux config's, and SBR is signalled explicitly.
+    pub(crate) fn read(r: &mut Bits, tail: bool) -> Option<Self> {
         let object = |r: &mut Bits| match r.read(5) {
             31 => 32 + r.read(6),
             o => o,
@@ -94,14 +100,14 @@ impl Config {
             i if (i as usize) < RATES.len() => (i as usize, RATES[i as usize]),
             _ => (usize::MAX, 0),
         };
-        let mut o = object(&mut r);
-        let (rate_index, rate) = rate_of(&mut r);
+        let mut o = object(r);
+        let (rate_index, rate) = rate_of(r);
         let channels = r.read(4) as u8;
         let mut sbr = false;
         if o == 5 || o == 29 {
             sbr = true;
-            rate_of(&mut r);
-            o = object(&mut r);
+            rate_of(r);
+            o = object(r);
         }
         if !matches!(o, 1 | 2 | 4) || rate_index >= RATES.len() || rate == 0 {
             return None;
@@ -111,16 +117,20 @@ impl Config {
         if r.bit() {
             r.skip(14);
         }
-        r.skip(1);
+        let extension = r.bit();
         let front = match channels {
-            0 => program_config(&mut r),
+            0 => program_config(r),
             7 => Front::Pair(1),
             _ => Front::First,
         };
+        if extension {
+            // extensionFlag3 (of Main, LC and LTP nothing else follows)
+            r.skip(1);
+        }
         let whole = !r.over;
         // SBR signalled after the core's config (backward compatible)
-        if !sbr && r.left() >= 16 && r.read(11) == 0x2B7 && object(&mut r) == 5 && r.bit() {
-            sbr = rate_of(&mut r).1 > 0 && !r.over;
+        if tail && !sbr && r.left() >= 16 && r.read(11) == 0x2B7 && object(r) == 5 && r.bit() {
+            sbr = rate_of(r).1 > 0 && !r.over;
         }
         whole.then_some(Self {
             object: o as u8,
@@ -1980,10 +1990,20 @@ enum Container {
     Unknown,
     Adts,
     Mp4,
+    Loas,
 }
 
-/// An AAC file as it downloads: ADTS (`.aac`) or MP4 (`.m4a`), bytes pushed as they come,
-/// PCM read out. An MP4 file says where it needs bytes from (`want`): its `moov` box
+/// What became of a decoded block (`AacPush::placed`).
+enum Placed {
+    Keep,
+    /// Before the frame a seek landed on: decoded for what follows, not heard.
+    Drop,
+    /// The frames before were asked for (`want`): the stream starts over there.
+    Asked,
+}
+
+/// An AAC file as it downloads: ADTS (`.aac`), LOAS (`.loas`, a radio stream) or MP4
+/// (`.m4a`), bytes pushed as they come, PCM read out. An MP4 file says where it needs bytes from (`want`): its `moov` box
 /// after the samples, then the first sample (or a seek's), and the page answers with
 /// those bytes (`jump`). An ADTS file has no index: a seek is the bytes from about there.
 #[derive(Default)]
@@ -2034,6 +2054,10 @@ pub struct AacPush {
     /// ADTS: bytes and frames of the first frames' headers at the start (the bitrate
     /// before much is decoded: a page estimates the length by it).
     ahead: (u64, u64),
+    /// LOAS: the mux config, and the payloads of the frame read (reused).
+    latm: Latm,
+    units: Vec<u8>,
+    lens: Vec<usize>,
     pub errors: u64,
     done: bool,
     ended: bool,
@@ -2116,7 +2140,12 @@ impl AacPush {
         if frames == 0 || rate == 0 {
             return 0;
         }
-        u32::try_from(bytes * 8 * rate / (frames * 1024) / 1000).unwrap_or(0)
+        let n = if self.config().is_some_and(|c| c.short_frame) {
+            960
+        } else {
+            1024
+        };
+        u32::try_from(bytes * 8 * rate / (frames * n) / 1000).unwrap_or(0)
     }
 
     pub fn pending_bytes(&self) -> usize {
@@ -2154,12 +2183,15 @@ impl AacPush {
             };
             self.container = if &head[4..8] == b"ftyp" && self.base == 0 {
                 Container::Mp4
+            } else if latm::sync(head) {
+                Container::Loas
             } else {
                 Container::Adts
             };
         }
         match self.container {
             Container::Mp4 => self.mp4(),
+            Container::Loas => self.loas(),
             _ => self.adts(),
         }
     }
@@ -2259,50 +2291,156 @@ impl AacPush {
                                 at = frame.len();
                             }
                         }
-                        let (sbr, n) = (dec.sbr(), dec.frames() as u64);
-                        if self.place {
-                            if let Some(until) = self.preroll {
-                                // the frames before the one landed on: decoded, dropped
-                                if frame_at < until {
-                                    self.frames += 1;
-                                    continue;
-                                }
-                                self.preroll = None;
-                            } else if (sbr || cfg.remembers())
-                                && self.target > 0
-                                && self.located
-                                && !self.prerolled
-                            {
-                                // SBR, Main's prediction, LTP: they need the frames before;
-                                // the bytes of about PREROLL frames before are asked for
-                                self.prerolled = true;
-                                let per = self.ahead.0 / self.ahead.1.max(1);
-                                let from = frame_at.saturating_sub(cfg.preroll() as u64 * per);
-                                if from < frame_at {
-                                    self.preroll = Some(frame_at);
-                                    self.want = Some(from);
-                                    self.dec = None;
-                                    self.audio_start = None;
-                                    (self.frames, self.errors, self.bytes) = (0, 0, 0);
-                                    return false;
-                                }
+                        match self.placed(frame_at, cfg) {
+                            Placed::Keep => {
+                                self.frames += 1;
+                                self.keep(0);
                             }
-                            // after a seek, the first frame lacks its overlap: dropped
-                            self.place = false;
-                            (self.at, self.skip) = if self.target >= n {
-                                (self.target as i64 - n as i64, n)
-                            } else {
-                                (0, 0)
-                            };
+                            Placed::Drop => self.frames += 1,
+                            Placed::Asked => return false,
                         }
-                        self.frames += 1;
-                        self.keep(0);
                     }
                     self.bytes += len as u64;
                     return true;
                 }
                 None => self.pos += 1,
             }
+        }
+    }
+
+    /// A block of the frame at file offset `frame_at` was decoded: the first after the start
+    /// or a seek is placed (ADTS and LOAS have no index: the target is in frames of the
+    /// output, known only now).
+    fn placed(&mut self, frame_at: u64, cfg: Config) -> Placed {
+        let Some(dec) = self.dec.as_ref() else {
+            return Placed::Drop;
+        };
+        let (sbr, n) = (dec.sbr(), dec.frames() as u64);
+        if self.place {
+            if let Some(until) = self.preroll {
+                // the frames before the one landed on: decoded, dropped
+                if frame_at < until {
+                    return Placed::Drop;
+                }
+                self.preroll = None;
+            } else if (sbr || cfg.remembers()) && self.target > 0 && self.located && !self.prerolled
+            {
+                // SBR, Main's prediction, LTP: they need the frames before; the bytes of
+                // about PREROLL frames before are asked for
+                self.prerolled = true;
+                let per = self.ahead.0 / self.ahead.1.max(1);
+                let from = frame_at.saturating_sub(cfg.preroll() as u64 * per);
+                if from < frame_at {
+                    self.preroll = Some(frame_at);
+                    self.want = Some(from);
+                    self.dec = None;
+                    self.audio_start = None;
+                    self.latm = Latm::default();
+                    (self.frames, self.errors, self.bytes) = (0, 0, 0);
+                    return Placed::Asked;
+                }
+            }
+            // after a seek, the first frame lacks its overlap: dropped
+            self.place = false;
+            (self.at, self.skip) = if self.target >= n {
+                (self.target as i64 - n as i64, n)
+            } else {
+                (0, 0)
+            };
+        }
+        Placed::Keep
+    }
+
+    /// LOAS: one frame (its payloads) decoded. A stream joined in the middle (a radio's)
+    /// starts at the first frame that carries the config.
+    fn loas(&mut self) -> bool {
+        loop {
+            let rest = &self.buf[self.pos..];
+            if rest.len() < 3 {
+                return self.wait();
+            }
+            let Some(len) = latm::frame_len(rest) else {
+                self.pos += 1;
+                continue;
+            };
+            if rest.len() < len {
+                return self.wait();
+            }
+            if self.audio_start.is_none() {
+                // a sync word found by searching: the next frame must follow it
+                match rest.get(len..len + 2) {
+                    Some(n) if latm::sync(n) => {}
+                    Some(_) => {
+                        self.pos += 1;
+                        continue;
+                    }
+                    None if !self.finished => return self.wait(),
+                    None => {}
+                }
+            }
+            let frame_at = self.base + self.pos as u64;
+            let (mut units, mut lens) = (
+                std::mem::take(&mut self.units),
+                std::mem::take(&mut self.lens),
+            );
+            units.clear();
+            lens.clear();
+            let cfg = self.latm.frame(&rest[..len], &mut units, &mut lens);
+            self.pos += len;
+            let Some(cfg) = cfg else {
+                // no config yet, or a frame not read: on to the next
+                (self.units, self.lens) = (units, lens);
+                if self.audio_start.is_some() {
+                    self.errors += 1;
+                }
+                continue;
+            };
+            if self.audio_start.is_none() {
+                self.audio_start = Some(frame_at);
+                let mut p = 0;
+                let rest = &self.buf[self.pos - len..];
+                while self.ahead.1 < 64 {
+                    match rest.get(p..).and_then(latm::frame_len) {
+                        Some(n) if p + n <= rest.len() => {
+                            self.ahead.0 += n as u64;
+                            self.ahead.1 += 1;
+                            p += n;
+                        }
+                        _ => break,
+                    }
+                }
+                self.place = true;
+            }
+            if self.dec.as_ref().is_none_or(|d| d.config() != cfg) {
+                self.dec = Some(Box::new(Decoder::new(cfg)));
+            }
+            let mut at = 0;
+            let mut asked = false;
+            for &n in &lens {
+                let unit = &units[at..at + n];
+                at += n;
+                let Some(dec) = self.dec.as_mut() else { break };
+                if dec.decode(unit, &mut self.frame).is_none() {
+                    self.errors += 1;
+                }
+                match self.placed(frame_at, cfg) {
+                    Placed::Keep => {
+                        self.frames += 1;
+                        self.keep(0);
+                    }
+                    Placed::Drop => self.frames += 1,
+                    Placed::Asked => {
+                        asked = true;
+                        break;
+                    }
+                }
+            }
+            (self.units, self.lens) = (units, lens);
+            if asked {
+                return false;
+            }
+            self.bytes += len as u64;
+            return true;
         }
     }
 

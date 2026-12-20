@@ -6,8 +6,9 @@
 //! 2026-12-07 21:15:19  ✗  Audius: тренды: таймаут
 //! ```
 //!
-//! Time in UTC, `·` — news, `!` — a warning, `✗` — an error. To stderr, one write per
-//! line (lines of different threads don't mix). Coloured with ANSI codes (the time dim,
+//! Time in UTC, `·` — news, `!` — a warning, `✗` — an error, `-` — detail (`debug!`, only
+//! when the level is `debug`: `set_level`). To stderr, one write per line (lines of
+//! different threads don't mix). Coloured with ANSI codes (the time dim,
 //! the sign and a warning's or an error's text in their colour); `NO_COLOR` set to
 //! anything not empty turns the colours off (<https://no-color.org>).
 
@@ -16,19 +17,52 @@
 use std::fmt;
 use std::io::Write;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What a line is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a line is, the least important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    Debug,
     Info,
     Warn,
     Error,
 }
 
+impl std::str::FromStr for Level {
+    type Err = String;
+
+    /// `debug`, `info`, `warn` or `error`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "debug" => Ok(Level::Debug),
+            "info" => Ok(Level::Info),
+            "warn" | "warning" => Ok(Level::Warn),
+            "error" => Ok(Level::Error),
+            _ => Err(format!(
+                "уровень журнала {s:?}: debug, info, warn или error"
+            )),
+        }
+    }
+}
+
+/// The least important level written (`Info` unless set).
+static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+
+/// Lines below `level` are not written.
+pub fn set_level(level: Level) {
+    LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+/// Whether a line of `level` is written.
+pub fn enabled(level: Level) -> bool {
+    level as u8 >= LEVEL.load(Ordering::Relaxed)
+}
+
 impl Level {
     fn sign(self) -> char {
         match self {
+            Level::Debug => '-',
             Level::Info => '·',
             Level::Warn => '!',
             Level::Error => '✗',
@@ -38,6 +72,7 @@ impl Level {
     /// The sign's colour, and the text's (none: the terminal's own).
     fn colours(self) -> (&'static str, Option<&'static str>) {
         match self {
+            Level::Debug => (DIM, Some(DIM)),
             Level::Info => ("\x1b[36m", None),
             Level::Warn => ("\x1b[1;33m", Some("\x1b[33m")),
             Level::Error => ("\x1b[1;31m", Some("\x1b[31m")),
@@ -94,6 +129,9 @@ fn colour() -> bool {
 
 /// Writes a line to stderr (the macros call it).
 pub fn write(level: Level, args: fmt::Arguments<'_>) {
+    if !enabled(level) {
+        return;
+    }
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -101,6 +139,16 @@ pub fn write(level: Level, args: fmt::Arguments<'_>) {
     text.push('\n');
     // nowhere to report a failed log write
     let _ = std::io::stderr().lock().write_all(text.as_bytes());
+}
+
+/// Detail: `- …`, only at the `debug` level (the message is not even formatted otherwise).
+#[macro_export]
+macro_rules! debug {
+    ($($arg:tt)*) => {
+        if $crate::enabled($crate::Level::Debug) {
+            $crate::write($crate::Level::Debug, format_args!($($arg)*))
+        }
+    };
 }
 
 /// News: `· …`.
@@ -132,6 +180,15 @@ mod tests {
         assert_eq!(stamp(1_796_678_103), "2026-12-07 21:15:03");
         // a leap day
         assert_eq!(stamp(951_782_400), "2000-02-29 00:00:00");
+    }
+
+    #[test]
+    fn levels() {
+        assert_eq!("Debug".parse(), Ok(Level::Debug));
+        assert_eq!(" warn ".parse(), Ok(Level::Warn));
+        assert!("loud".parse::<Level>().is_err());
+        assert!(enabled(Level::Info) && !enabled(Level::Debug));
+        assert!(Level::Debug < Level::Info && Level::Warn < Level::Error);
     }
 
     #[test]

@@ -18,7 +18,7 @@ track to the next on the very next sample.
 | DST (compressed DSDIFF) | `.dff` | as it downloads | from a frame (by the file's index), to the sample | the ISO reference outputs bit for bit (FFmpeg: 12 of 21 streams) |
 | Ogg Vorbis | `.ogg`, `.oga` | as it downloads | ~4 s before the time, placed by the granules, to the sample | FFmpeg and libvorbis 131 dB |
 | Ogg Opus (SILK, CELT, hybrid; up to 5.1) | `.opus` | as it downloads | as Vorbis | libopus 71–84 dB, SILK bit for bit |
-| AAC: LC, HE-AAC, HE-AAC v2 (ADTS, MP4) | `.aac`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
+| AAC: LC, HE-AAC, HE-AAC v2 (ADTS, LOAS, MP4) | `.aac`, `.loas`, `.m4a`, `.m4b`, `.mp4` | as it downloads | MP4: the sample before the time, to the sample; ADTS, LOAS: by the bitrate | FFmpeg 137 dB (LC), 128–130 dB (HE-AAC) |
 | VGM of the OPL chips | `.vgm`, `.vgz` | as it downloads | the file again, silent up to the time | C++ ymfm bit for bit |
 | MIDI (SMF 0, 1) | `.mid`, `.midi`, `.kar` | the file whole, the SoundFont in parts | the controllers, without notes | FluidSynth: loudness 0.98–0.99 |
 | Tracker modules | `.mod`, `.xm`, `.s3m`, `.it` | whole | to a row | lengths, the rows against the patterns |
@@ -145,13 +145,16 @@ Besides the formats:
   `aac::AacPush`, `mp4`, `sbr`, `ps`): our own decoder, no library: sections, scale factors, pulses, TNS, M/S and
   intensity stereo, PNS, sine and KBD windows, long and eight short blocks, the IMDCT
   through a quarter-size complex FFT; channels by the configuration or a PCE (the front
-  pair, mono doubled). ADTS (`.aac`, an ID3v2 tag before it skipped) or MP4 (`.m4a`,
+  pair, mono doubled). ADTS (`.aac`, an ID3v2 tag before it skipped), LOAS (`.loas`: LATM
+  in a sync stream, as DAB+ radio sends it; the config in the stream, so 960-sample frames,
+  SBR and PS are told; a stream joined in the middle starts at the first frame with the
+  config; mux versions 0 and 1, one program of one layer, any subframes) or MP4 (`.m4a`,
   `.m4b`, `.mp4`): the first AAC track, its sample table and edit list (gapless: the
   encoder's delay and the tail cut, the length is the edit's). MP4 asks for bytes
   elsewhere in the file: its `moov` after the samples, the sample a seek starts from
   (`aac_want`, answered by `aac_jump`); a seek decodes the sample before the time and
   drops up to it, the samples of the decode from the start, bit for bit (but for PNS
-  noise). ADTS has no index: the bytes at the average bitrate. HE-AAC: SBR puts the band
+  noise). ADTS and LOAS have no index: the bytes at the average bitrate. HE-AAC: SBR puts the band
   above the core back (a 32-band QMF analysis, the high bands patched from the low ones
   through a linear predictor, shaped to the envelopes and noise floors sent, sinusoids
   added, a 64-band synthesis), the output at twice the core's rate; signalled in the
@@ -161,7 +164,7 @@ Besides the formats:
   mapped), all-pass decorrelation, the mixing matrix, complex where the phase
   differences (IPD/OPD, smoothed over three frames) come. SBR needs earlier
   frames (its header comes about once a second, envelopes are coded against the last
-  frame's): a seek starts 48 frames before the time, an ADTS one asks for those bytes
+  frame's): a seek starts 48 frames before the time, an ADTS or LOAS one asks for those bytes
   too (`aac_want`). AAC Main (prediction; a seek decodes 256 frames first, then it is
   bit for bit), LTP, 960-sample frames (DAB+; with SBR and PS too) and coupling channels
   (CCE: before and after TNS, and on the output) are played. Not played: SSR.
@@ -302,9 +305,9 @@ AAC (`aac::AacPush`) too; an MP4 stream may need bytes from elsewhere in the fil
 
 | Function | |
 |----------|-|
-| `aac_new(target) -> h` | an AAC stream, ADTS or MP4 by its first bytes; after a seek, `target` is the frame it plays from (MP4 asks for its sample itself; ADTS takes the bytes it is given) |
+| `aac_new(target) -> h` | an AAC stream, ADTS, LOAS or MP4 by its first bytes; after a seek, `target` is the frame it plays from (MP4 asks for its sample itself; ADTS and LOAS take the bytes they are given) |
 | `aac_want(h) -> f64` | the file offset the stream needs bytes from next, -1 if it reads on (MP4: its `moov` after the samples, the first sample, a seek's sample; with SBR the frames before a seek's) |
-| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`; ADTS after a seek: where the bytes it is given start) |
+| `aac_jump(h, offset)` | the bytes pushed from now on start at `offset` (the answer to `aac_want`; ADTS and LOAS after a seek: where the bytes it is given start) |
 | `aac_tools(h) -> u32` | the tools of HE-AAC found so far: 1 SBR (the rate is twice the core's), 2 parametric stereo; 0 for AAC-LC |
 
 VGM (`vgm::VgmPush`) too, at the chip's rate (`flac_sample_rate`), always from the file's

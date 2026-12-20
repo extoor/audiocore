@@ -49,6 +49,8 @@ pub mod flac;
 pub mod fm;
 #[cfg(feature = "ay")]
 pub mod framedump;
+#[cfg(feature = "aac")]
+pub mod latm;
 #[cfg(feature = "ay")]
 pub mod lh5;
 #[cfg(feature = "midi")]

@@ -565,11 +565,16 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     // the service's settings on Linux (install.sh): the alias in QS_ALIAS, if the key is not given
     // (a bad one is said and left out: the service still starts)
     if o.alias.is_none()
-        && let Some(v) = std::env::var("QS_ALIAS").ok().filter(|v| !v.trim().is_empty())
+        && let Some(v) = std::env::var("QS_ALIAS")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
     {
         o.alias = alias::clean(&v);
         if o.alias.is_none() {
-            qlog::warn!("QS_ALIAS: от 1 до {} знаков, без <>\"&\\, не «{v}» — без псевдонима", alias::MAX);
+            qlog::warn!(
+                "QS_ALIAS: от 1 до {} знаков, без <>\"&\\, не «{v}» — без псевдонима",
+                alias::MAX
+            );
         }
     }
     if o.realtime && o.dump.is_none() {

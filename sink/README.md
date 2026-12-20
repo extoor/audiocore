@@ -22,14 +22,16 @@ to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), lists the device
 ```
 quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dsd native|dop|pcm|auto] [--token-file /etc/quasar-sink/token]
-                  [--mdns <name>|auto|off] [--dump <file> [--realtime]]
+                  [--mdns <name>|auto|off] [--resample best|high|fast|never]
+                  [--dump <file> [--realtime] [--dump-rate <Hz>]]
 quasar-sink token --new [<file>]
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
 quasar-sink caps [[--device] hw:CARD=DAC,DEV=0]
 quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
-                        [--dump <file>] [--format <format>]
+                        [--resample best|high|fast|never]
+                        [--dump <file>] [--dump-rate <Hz>] [--format <format>]
 ```
 
 - `--device auto` (the default): a USB output — the system's default one if it is USB, else the first —, else
@@ -43,8 +45,20 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   of the common rates it takes for each format. A busy device is told, not taken.
 - `play`: FLAC, WAV, MP3, Ogg Vorbis and Opus, AAC (ADTS, LOAS, MP4), DSF, DSDIFF and DST.
   PCM — the widest of `S32_LE`, `S24_LE`, `S24_3LE`, `S16_LE` the device takes at the
-  file's rate (never narrower than the source); a rate it does not take is an error, not
-  a resampling. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`
+  file's rate (never narrower than the source). A rate it does not take (0.18.0; a
+  Bluetooth speaker takes 44.1 kHz alone, and DAB+ radio is 48) is resampled to the
+  nearest it takes — the next higher of 44.1, 48, 88.2, 96, 176.4, 192 kHz first, else the
+  next lower —, in the widest integers it takes: not bit for bit, and the log, `out`
+  (`from`, `resample`), the icon's menu and the player say so. The resampler is the
+  engine's (`audiocore::resample`: windowed sinc at the exact phases of the ratio, taps
+  and sums in f64, linear phase, the same length and place in time as the stream; to 16
+  and 24 bits with TPDF dither of one LSB, none at 32). `--resample` picks its quality:
+  `best` (the default: 170 dB, flat to 95% of the lower Nyquist frequency — 20.9 kHz at
+  44.1; against soxr's very high quality with the same band, a DAB+ station from 48 to
+  44.1 kHz differs by 134 dB), `high` (120 dB, 90%), `fast` (90 dB, 80%), or `never`: a
+  rate the device does not take is an error, bit for bit only. Cost, one x86 core: best
+  0.11–0.20%, high 0.06–0.10%, fast 0.04–0.06% (`examples/resample_speed.rs`); a Pi 4
+  takes several times more, still a few percent. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`
   at the DSD rate / 8 / bytes), then DoP (DSD rate / 16 in `S32_LE`, `S24_LE`,
   `S24_3LE`), then PCM: the engine's own filters (the player's in the browser: 120 dB, flat
   to 40 kHz) to 88.2 kHz (96 for the 48 kHz family; 44.1 or 48 if the device takes no
@@ -71,7 +85,8 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   noise: nothing tells, so choose DoP only for a DAC known to take it.
 - `--version` prints the version.
 - `--dump` writes what would go to the device into a file (the device is not opened):
-  the check that the output is bit for bit.
+  the check that the output is bit for bit. `--dump-rate <Hz>`: as if the device took that
+  rate alone (a check of resampling).
 
 ## Over the network
 
@@ -111,6 +126,11 @@ computer, and a closed section's file by a link the site signs for the visitor.
   "filter", "ok" }`; a DSD track playing goes on that way
   (the device let go and opened again). A new controller starts on `--dsd` again. DSD made
   PCM says its rate in `out` (`dsd`: bits a second a channel) and its filter (`filter`).
+- Resampling (0.18.0): `{ "t": "resample", "mode" }` — `best`, `high`, `fast` or `never`
+  from now on (`null`: as `--resample`), answered `{ "t": "resample", "mode", "ok" }`;
+  what plays resampled goes on the new way (the device let go and opened again). PCM
+  resampled says the stream's rate in `out` (`from`) and the quality (`resample`); not
+  resampled — both `null`.
 - Downloads: `hello` may say `site` (the page's origin; the extension's frame says it, not
   the page) — then the answer says `"fetch": true`, and `{ "t": "fetch", "id", "url",
   "from", "to", "pace" }` has this program fetch those bytes of the stream's file itself (one
@@ -214,7 +234,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   before — 4 in all, which one host of the network could hold).
 - `--dump` writes the sound to a file instead (as fast as it decodes): the check that the
   network gives what `play` does; with `--realtime` at a device's pace, half a second
-  ahead (a check of what goes by the clock: the position, the analyzer's sound). `send` is a controller for checks: it plays a local file
+  ahead (a check of what goes by the clock: the position, the analyzer's sound); with
+  `--dump-rate` as a device that takes that rate alone. `send` is a controller for checks: it plays a local file
   through a `serve` the way the page does (no more than 8 MB ahead, `want` for MP4, a
   pause with `--pause`).
 
@@ -222,7 +243,11 @@ Checked (13.12.2026): FLAC 16/44.1 and 24/96, AAC in MP4 (`moov` at the end too)
 DSF, DSDIFF and DST through `serve --dump` give the same bytes as `play --dump`, with a
 pause too; a wrong token and a web page's `Origin` are refused. A page on this computer
 (17.12.2026, headless Chromium, `serve --dump`): FLAC 24/96 the same bytes as `play --dump`, the
-device downloading by itself; a second browser after pairing — `paired`.
+device downloading by itself; a second browser after pairing — `paired`. Resampling
+(20.12.2026, 0.18.0): a DAB+ station (48 kHz) through `serve --dump --dump-rate 44100`
+gives the same bytes as `play --dump --dump-rate 44100`, the end of the track included; a
+page → the service: the player says `48→44.1 kHz, not bit-perfect`; `never` refuses
+with a message.
 
 ## Browser extension
 

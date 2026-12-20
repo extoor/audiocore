@@ -114,7 +114,8 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
   quasar-sink caps [[--device] <устройство>]
       что принимает устройство: форматы, каналы, частоты (по умолчанию {dev})
   quasar-sink play <файл> [--device {dev}] [--dsd native|dop|pcm|auto] [--dsd-rate <кГц>|max]
-                   [--dsd-filter <фильтр>] [--dump <файл>] [--format <формат>]
+                   [--dsd-filter <фильтр>] [--resample best|high|fast|never]
+                   [--dump <файл>] [--dump-rate <Гц>] [--format <формат>]
       играет файл: PCM — на его частоте и разрядности, DSD — как есть (или DoP, или PCM:
       --dsd-rate 88.2 (по умолчанию), 176.4, 352.8, 705.6, 1411.2 или max — самая высокая,
       какую берёт ЦАП; у DSD семейства 48 кГц — 96 … 1536; --dsd-filter — фильтр, слова
@@ -122,11 +123,17 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       22 кГц, звон втрое короче), linear (по умолчанию) или minimum (без звона до звука),
       normal (по умолчанию) или wide (от 176,4 кГц и DSD128: полоса до 80 кГц, у DSD128 —
       до 50), например wide-soft-minimum);
+      частоту PCM, которую ЦАП не берёт (Bluetooth — только 44,1 кГц), пересчитывает в
+      ближайшую, какую берёт, — уже не бит в бит; --resample — качество: best (по умолчанию:
+      170 дБ, полоса 95%), high (120 дБ, 90%: втрое дешевле), fast (90 дБ, 80%) или never
+      (не играть, только бит в бит);
       --dump пишет то, что ушло бы в устройство, в файл (ЦАП не открывается; формат —
-      --format, по умолчанию S32_LE или DSD_U32_BE)
+      --format, по умолчанию S32_LE или DSD_U32_BE; --dump-rate — частота, будто ЦАП
+      берёт только её)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
                     [--dsd-rate <кГц>|max] [--dsd-filter <фильтр>] [--token-file <файл>]
-                    [--mdns <имя>|auto|off] [--no-auto-token] [--dump <файл> [--realtime]]
+                    [--mdns <имя>|auto|off] [--no-auto-token] [--resample best|high|fast|never]
+                    [--dump <файл> [--realtime] [--dump-rate <Гц>]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --dump — звук в файл
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token};
@@ -307,6 +314,14 @@ impl Sink {
     }
 }
 
+/// `--dump-rate`: frames a second, 8000 … 768000.
+fn parse_rate(s: &str) -> Result<u32> {
+    s.parse::<u32>()
+        .ok()
+        .filter(|r| (8_000..=768_000).contains(r))
+        .with_context(|| format!("частота: от 8000 до 768000 Гц, не «{s}»"))
+}
+
 fn play(args: &[String]) -> Result<()> {
     let mut file = None;
     let mut device = device::AUTO.to_string();
@@ -316,6 +331,8 @@ fn play(args: &[String]) -> Result<()> {
         filter: device::Filter::default(),
     };
     let mut dump = None;
+    let mut dump_rate = None;
+    let mut resample = device::Resample::default();
     let mut format = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -325,7 +342,9 @@ fn play(args: &[String]) -> Result<()> {
             "--dsd" => way.mode = DsdMode::parse(value()?)?,
             "--dsd-rate" => way.up = DsdWay::parse_up(value()?)?,
             "--dsd-filter" => way.filter = DsdWay::parse_filter(value()?)?,
+            "--resample" => resample = device::Resample::parse(value()?)?,
             "--dump" => dump = Some(value()?.clone()),
+            "--dump-rate" => dump_rate = Some(parse_rate(value()?)?),
             "--format" => {
                 let v = value()?;
                 format = Some(
@@ -355,11 +374,14 @@ fn play(args: &[String]) -> Result<()> {
         _ => bail!("{file}: звука нет"),
     };
 
+    if dump_rate.is_some() && dump.is_none() {
+        bail!("--dump-rate — только вместе с --dump");
+    }
     // the device's format and rate
     let out = match (&dump, format) {
         (_, Some(f)) => device::forced(kind, f),
-        (Some(_), None) => device::assume(kind, way),
-        (None, None) => device::choose(&device::path(&device)?, kind, way)?,
+        (Some(_), None) => device::assume(kind, way, dump_rate, resample)?,
+        (None, None) => device::choose(&device::path(&device)?, kind, way, resample)?,
     };
     let mut sink = match &dump {
         Some(d) => Sink::Dump(std::io::BufWriter::new(
@@ -397,16 +419,27 @@ fn play(args: &[String]) -> Result<()> {
     let mut frames_in = 0u64;
     match kind {
         Kind::Pcm { bits, .. } => {
+            let mut rs = out
+                .from
+                .map(|(from, q)| out::Resampled::new(from, out.rate, q));
             let mut n = first;
             loop {
                 if n == 0 {
                     break;
                 }
                 bytes.clear();
-                out::pcm(&pcm_buf[..n], bits, fmt, &mut bytes);
+                match &mut rs {
+                    Some(r) => r.put(&pcm_buf[..n], fmt, &mut bytes),
+                    None => out::pcm(&pcm_buf[..n], bits, fmt, &mut bytes),
+                }
                 sink.write(&bytes)?;
                 frames_in += n as u64 / 2;
                 n = src.read_pcm(&mut pcm_buf)?;
+            }
+            if let Some(r) = &mut rs {
+                bytes.clear();
+                r.finish(fmt, &mut bytes);
+                sink.write(&bytes)?;
             }
         }
         Kind::Dsd { .. } => {
@@ -482,6 +515,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         auto_token: true,
         devices: None,
         sites: None,
+        resample: device::Resample::default(),
+        dump_rate: None,
     };
     let mut token_file = defaults::token_file();
     let mut it = args.iter();
@@ -497,6 +532,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
             "--no-auto-token" => o.auto_token = false,
             "--dump" => o.dump = Some(value()?.clone()),
             "--realtime" => o.realtime = true,
+            "--resample" => o.resample = device::Resample::parse(value()?)?,
+            "--dump-rate" => o.dump_rate = Some(parse_rate(value()?)?),
             "--mdns" => {
                 o.mdns = match value()?.as_str() {
                     "off" => None,
@@ -510,6 +547,9 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     }
     if o.realtime && o.dump.is_none() {
         bail!("--realtime — только вместе с --dump");
+    }
+    if o.dump_rate.is_some() && o.dump.is_none() {
+        bail!("--dump-rate — только вместе с --dump");
     }
     // the devices in the network a page is carried to: beside the token
     o.devices = Some(std::path::Path::new(&token_file).with_file_name("devices.json"));

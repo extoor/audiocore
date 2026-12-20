@@ -93,6 +93,12 @@ pub struct Options {
     /// The sites whose pages may use the service without the extension (`sites`), each
     /// allowed on the service's page (`page`); `None`: in memory only.
     pub sites: Option<std::path::PathBuf>,
+    /// A PCM rate the device does not take: resampled at this quality, or refused
+    /// (`--resample`).
+    pub resample: device::Resample,
+    /// With `dump`: the rate the file is written at, as if the device took it alone
+    /// (`--dump-rate`; a check of resampling).
+    pub dump_rate: Option<u32>,
 }
 
 /// A message from a connection to the audio thread.
@@ -230,6 +236,12 @@ enum Cmd {
         #[serde(default)]
         filter: Option<String>,
     },
+    /// A PCM rate the device does not take: resampled at this quality (`best`, `high`,
+    /// `fast`) or refused (`never`) from now on; `null` — as started (`--resample`).
+    Resample {
+        #[serde(default)]
+        mode: Option<String>,
+    },
     /// Play on this output (one of `outputs`' ids), or as started (`--device`): `null`.
     Output {
         #[serde(default)]
@@ -284,6 +296,8 @@ pub fn serve(o: Options) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(256);
     let mut player = Player::new(o.device.clone(), o.dsd, o.dump.clone(), tx.clone())?;
     player.realtime = o.realtime;
+    player.resample = o.resample;
+    player.dump_rate = o.dump_rate;
     let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -1174,6 +1188,11 @@ struct Player {
     /// DSD as started (`--dsd`), and as the controller said instead.
     mode: DsdWay,
     said: Option<DsdWay>,
+    /// Resampling as started (`--resample`), and as the controller said instead.
+    resample: device::Resample,
+    said_resample: Option<device::Resample>,
+    /// `Options::dump_rate`.
+    dump_rate: Option<u32>,
     /// The controller's connection found gone while sending to it (see `send`).
     lost: bool,
     dump: Option<String>,
@@ -1201,6 +1220,9 @@ struct Player {
     refeed_out: Option<Out>,
     /// DoP markers and part-groups go on across writes; anew after a cut.
     conv: out::Dsd,
+    /// PCM at a rate the device does not take: resampled (the filter's state goes on
+    /// across writes and gapless tracks of one rate; anew after a cut).
+    rs: Option<out::Resampled>,
     /// The stream it said "waiting" for (once a stall).
     waiting: Option<u32>,
     reported: Instant,
@@ -1222,6 +1244,9 @@ impl Player {
             path: String::new(),
             mode,
             said: None,
+            resample: device::Resample::default(),
+            said_resample: None,
+            dump_rate: None,
             lost: false,
             dump,
             realtime: false,
@@ -1247,6 +1272,7 @@ impl Player {
             refeed: Vec::new(),
             refeed_out: None,
             conv: out::Dsd::new(),
+            rs: None,
             waiting: None,
             reported: Instant::now(),
             pcm: Vec::new(),
@@ -1322,6 +1348,7 @@ impl Player {
                 // a new controller says its own output, if any
                 self.chosen = None;
                 self.said = None;
+                self.said_resample = None;
                 self.send(&json!({
                     "t": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -1420,6 +1447,7 @@ impl Player {
         self.next = None;
         self.paused = false;
         self.refeed.clear();
+        self.rs = None;
         self.waiting = None;
         if let Some(mut d) = self.dev.take() {
             d.cut();
@@ -1548,6 +1576,7 @@ impl Player {
                 // a switch or a seek: what the device still holds is the old sound
                 self.refeed.clear();
                 self.conv = out::Dsd::new();
+                self.rs = None;
                 if let Some(d) = &mut self.dev {
                     d.cut();
                 }
@@ -1588,6 +1617,7 @@ impl Player {
             }
             Cmd::Output { id } => self.output(id),
             Cmd::Dsd { mode, rate, filter } => self.dsd(mode, rate, filter),
+            Cmd::Resample { mode } => self.resample(mode),
             Cmd::Hello { .. }
             | Cmd::Who
             | Cmd::Token
@@ -1866,7 +1896,19 @@ impl Player {
         };
         self.bytes.clear();
         match kind {
-            Kind::Pcm { bits, .. } => out::pcm(&self.pcm[..n], bits, out.format, &mut self.bytes),
+            Kind::Pcm { bits, .. } => match out.from {
+                Some((from, q)) => {
+                    let same =
+                        |r: &out::Resampled| r.from == from && r.to == out.rate && r.quality() == q;
+                    if !self.rs.as_ref().is_some_and(same) {
+                        self.rs = Some(out::Resampled::new(from, out.rate, q));
+                    }
+                    if let Some(r) = &mut self.rs {
+                        r.put(&self.pcm[..n], out.format, &mut self.bytes);
+                    }
+                }
+                None => out::pcm(&self.pcm[..n], bits, out.format, &mut self.bytes),
+            },
             Kind::Dsd { .. } => self.conv.put(&self.dsd[..n], out, &mut self.bytes),
         }
         let Some(d) = &mut self.dev else { return };
@@ -1915,7 +1957,10 @@ impl Player {
         match next.and_then(|n| self.tracks.get_mut(&n)) {
             Some(t) => t.hold = false,
             // nothing follows: what the device holds plays out, and it is let go
-            None => self.let_go(),
+            None => {
+                self.flush_rs();
+                self.let_go();
+            }
         }
     }
 
@@ -1934,14 +1979,19 @@ impl Player {
         let out = match self.memo.get(&kind) {
             Some(&o) => o,
             None => {
+                let (way, resample) = (
+                    self.said.unwrap_or(self.mode),
+                    self.said_resample.unwrap_or(self.resample),
+                );
                 let o = if self.dump.is_some() {
-                    device::assume(kind, self.said.unwrap_or(self.mode))
+                    device::assume(kind, way, self.dump_rate, resample)?
                 } else {
                     // asking the device needs it free
+                    self.flush_rs();
                     if let Some(d) = self.dev.take() {
                         d.close(true);
                     }
-                    device::choose(&self.path, kind, self.said.unwrap_or(self.mode))?
+                    device::choose(&self.path, kind, way, resample)?
                 };
                 self.memo.insert(kind, o);
                 o
@@ -1950,6 +2000,7 @@ impl Player {
         if self.dev.as_ref().is_some_and(|d| d.out == out) {
             return Ok(out);
         }
+        self.flush_rs();
         if let Some(d) = self.dev.take() {
             d.close(true);
             self.conv = out::Dsd::new();
@@ -1998,6 +2049,9 @@ impl Player {
             // DSD made PCM: its rate, and the filter
             "dsd": out.dsd,
             "filter": (out.dsd > 0).then(|| out.filter.name()),
+            // PCM resampled (not bit for bit): the stream's rate and the resampler's quality
+            "from": out.from.map(|(r, _)| r),
+            "resample": out.from.map(|(_, q)| q.name()),
         }));
         self.dev = Some(Dev {
             target,
@@ -2107,6 +2161,39 @@ impl Player {
         let rate = self.said.map(|w| w.up);
         let filter = self.said.map(|w| w.filter.name());
         self.send(&json!({ "t": "dsd", "mode": mode, "rate": rate, "filter": filter, "ok": ok }));
+    }
+
+    /// The resampler's last frames into the device: its input ended (the last track, or
+    /// the device opens another way).
+    fn flush_rs(&mut self) {
+        let (Some(mut r), Some(d)) = (self.rs.take(), &mut self.dev) else {
+            return;
+        };
+        let mut b = Vec::new();
+        r.finish(d.out.format, &mut b);
+        if let Err(e) = d.write(&b) {
+            qlog::warn!("ЦАП: {e:#}");
+        }
+    }
+
+    /// `{t:"resample", mode}`: resampling from now on (see `Cmd::Resample`); answered with
+    /// what holds. What plays resampled reopens the device the new way.
+    fn resample(&mut self, mode: Option<String>) {
+        let parsed = mode.as_deref().map(device::Resample::parse);
+        let ok = parsed.as_ref().is_none_or(Result::is_ok);
+        let said = parsed.and_then(Result::ok);
+        if ok && said != self.said_resample {
+            self.said_resample = said;
+            self.memo.clear();
+            if self.dev.as_ref().is_some_and(|d| d.out.from.is_some()) {
+                self.pause();
+                self.rs = None;
+            }
+            let r = self.said_resample.unwrap_or(self.resample);
+            qlog::info!("пересчёт частоты: {}", r.name());
+        }
+        let mode = self.said_resample.map(device::Resample::name);
+        self.send(&json!({ "t": "resample", "mode": mode, "ok": ok }));
     }
 
     fn let_go(&mut self) {

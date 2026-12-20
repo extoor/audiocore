@@ -1,12 +1,15 @@
 //! What a device is opened with for a stream: PCM at the source's own rate and never
-//! narrower than its samples — never resampled; DSD native, as DoP, or (the device takes
-//! neither at the stream's rate, or the listener said so) made PCM by the engine's filters.
+//! narrower than its samples — bit for bit; a rate the device does not take at all is
+//! resampled (`Resample::Auto`: not bit for bit, and said so) or refused (`Never`); DSD
+//! native, as DoP, or (the device takes neither at the stream's rate, or the listener said
+//! so) made PCM by the engine's filters.
 
 use crate::format::{Format, Listed};
 use crate::hw;
 use crate::stream::Kind;
 use anyhow::{Context, Result, bail};
 pub use audiocore::dsd::Filter;
+pub use audiocore::resample::Quality;
 
 /// `--device` when none is named: found anew at each opening — a USB output (a DAC
 /// plugged in later is taken), else the system's default.
@@ -143,6 +146,65 @@ pub struct Out {
     pub dsd: u32,
     /// The filter making it PCM (sharp when it is not made PCM).
     pub filter: Filter,
+    /// PCM resampled: the stream's own rate (`rate` is the device's) and how well; `None`
+    /// — not.
+    pub from: Option<(u32, Quality)>,
+}
+
+/// A PCM rate the device does not take: resampled to one it takes (a Bluetooth speaker
+/// takes 44.1 kHz alone) with the engine's resampler at this quality (the best by
+/// default), or not played (`Never`: bit for bit only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resample {
+    With(Quality),
+    Never,
+}
+
+impl Default for Resample {
+    fn default() -> Self {
+        Self::With(Quality::Best)
+    }
+}
+
+impl Resample {
+    /// `best`, `high`, `fast` or `never`.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "never" | "off" => Ok(Self::Never),
+            q => Quality::parse(q)
+                .map(Self::With)
+                .with_context(|| format!("--resample: best, high, fast или never, не «{q}»")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::With(q) => q.name(),
+            Self::Never => "never",
+        }
+    }
+}
+
+/// What a quality is, for the log and the tray's menu: "170 дБ, полоса 95%".
+pub fn quality_words(q: Quality) -> String {
+    let (db, pass) = q.figures();
+    format!("{db:.0} дБ, полоса {:.0}%", pass * 100.0)
+}
+
+/// The rates a resampled stream may go out at.
+const RESAMPLE_RATES: [u32; 10] = [
+    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 32_000, 24_000, 22_050, 16_000,
+];
+
+/// The rates to resample `rate` to, best first: the nearest above it (nothing of the band
+/// lost), then the nearest below.
+fn resample_rates(rate: u32) -> Vec<u32> {
+    let mut up: Vec<u32> = RESAMPLE_RATES.into_iter().filter(|&r| r > rate).collect();
+    up.sort_unstable();
+    let mut down: Vec<u32> = RESAMPLE_RATES.into_iter().filter(|&r| r < rate).collect();
+    down.sort_unstable_by(|a, b| b.cmp(a));
+    up.extend(down);
+    up
 }
 
 impl Out {
@@ -158,6 +220,14 @@ impl Out {
             )
         } else {
             String::new()
+        };
+        let how = match self.from {
+            Some((from, q)) => format!(
+                "{how}, пересчёт из {from} Гц ({}, {}) — не бит в бит",
+                q.name(),
+                quality_words(q)
+            ),
+            None => how,
         };
         format!("{} {} Гц{how}", self.format.name(), self.rate)
     }
@@ -195,15 +265,36 @@ pub fn pcm_formats(bits: u32) -> Vec<Format> {
 }
 
 /// What the device at `path` is opened with for `kind` (it is asked: it must be free).
-pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
+pub fn choose(path: &str, kind: Kind, way: DsdWay, resample: Resample) -> Result<Out> {
     let mode = way.mode;
     match kind {
         Kind::Pcm { rate, bits } => {
             let formats = pcm_formats(bits);
             let Some((format, rate)) = pick(path, &formats, |_| rate)? else {
                 let names: Vec<&str> = formats.iter().map(|f| f.name()).collect();
+                let Resample::With(quality) = resample else {
+                    bail!(
+                        "{path}: не принимает ни один из {} на {rate} Гц (пересчёт частоты выключен)",
+                        names.join(", ")
+                    );
+                };
+                // resampled: any width the device takes (the engine's float is no source's
+                // integers any more)
+                let all = pcm_formats(0);
+                for to in resample_rates(rate) {
+                    if let Some((format, to)) = pick(path, &all, |_| to)? {
+                        return Ok(Out {
+                            format,
+                            rate: to,
+                            dop: false,
+                            dsd: 0,
+                            from: Some((rate, quality)),
+                            filter: Filter::default(),
+                        });
+                    }
+                }
                 bail!(
-                    "{path}: не принимает ни один из {} на {rate} Гц (без пересчёта не играем)",
+                    "{path}: не принимает ни один из {} на {rate} Гц, и ни одну частоту для пересчёта",
                     names.join(", ")
                 );
             };
@@ -212,6 +303,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                 rate,
                 dop: false,
                 dsd: 0,
+                from: None,
                 filter: Filter::default(),
             })
         }
@@ -224,6 +316,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                     rate: r,
                     dop: false,
                     dsd: 0,
+                    from: None,
                     filter: Filter::default(),
                 });
             }
@@ -235,6 +328,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                     rate: r,
                     dop: true,
                     dsd: 0,
+                    from: None,
                     filter: Filter::default(),
                 });
             }
@@ -245,6 +339,7 @@ pub fn choose(path: &str, kind: Kind, way: DsdWay) -> Result<Out> {
                         rate: r,
                         dop: false,
                         dsd: rate,
+                        from: None,
                         filter: way.filter.at(rate, r),
                     });
                 }
@@ -313,15 +408,25 @@ pub fn modes(path: &str) -> Result<Vec<DsdMode>> {
     Ok(v)
 }
 
-/// Without a device (a dump): the widest PCM format, DSD_U32_BE or S32_LE DoP.
-pub fn assume(kind: Kind, way: DsdWay) -> Out {
+/// Without a device (a dump): the widest PCM format, DSD_U32_BE or S32_LE DoP; PCM at
+/// `dump_rate` if one is named and it is not the stream's (resampled, as for a device that
+/// takes that rate alone — `--dump-rate`, a check).
+pub fn assume(kind: Kind, way: DsdWay, dump_rate: Option<u32>, resample: Resample) -> Result<Out> {
     let mode = way.mode;
-    match kind {
+    Ok(match kind {
         Kind::Pcm { rate, .. } => Out {
             format: Format::S32Le,
-            rate,
+            rate: dump_rate.unwrap_or(rate),
             dop: false,
             dsd: 0,
+            from: match (resample, dump_rate) {
+                (_, None) => None,
+                (_, Some(r)) if r == rate => None,
+                (Resample::With(q), Some(_)) => Some((rate, q)),
+                (Resample::Never, Some(r)) => {
+                    bail!("файл — {r} Гц, звук — {rate} Гц (пересчёт частоты выключен)")
+                }
+            },
             filter: Filter::default(),
         },
         Kind::Dsd { rate, .. } if mode == DsdMode::Pcm => Out {
@@ -329,6 +434,7 @@ pub fn assume(kind: Kind, way: DsdWay) -> Out {
             rate: pcm_rates(rate, way.up.max(1))[0],
             dop: false,
             dsd: rate,
+            from: None,
             filter: way.filter.at(rate, pcm_rates(rate, way.up.max(1))[0]),
         },
         Kind::Dsd { rate, .. } => {
@@ -339,10 +445,11 @@ pub fn assume(kind: Kind, way: DsdWay) -> Out {
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
                 dsd: 0,
+                from: None,
                 filter: Filter::default(),
             }
         }
-    }
+    })
 }
 
 /// `format` named by the user, for `kind`.
@@ -353,6 +460,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
             rate,
             dop: false,
             dsd: 0,
+            from: None,
             filter: Filter::default(),
         },
         Kind::Dsd { rate, .. } => {
@@ -362,6 +470,7 @@ pub fn forced(kind: Kind, format: Format) -> Out {
                 rate: dsd_device_rate(rate, format, dop),
                 dop,
                 dsd: 0,
+                from: None,
                 filter: Filter::default(),
             }
         }
@@ -398,6 +507,19 @@ fn pick(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod resample_tests {
+    use super::resample_rates;
+
+    #[test]
+    fn nearest_above_first() {
+        assert_eq!(&resample_rates(48_000)[..3], &[88_200, 96_000, 176_400]);
+        assert_eq!(resample_rates(48_000)[4..6], [44_100, 32_000]);
+        assert_eq!(resample_rates(44_100)[0], 48_000);
+        assert_eq!(resample_rates(384_000)[0], 192_000);
+    }
 }
 
 #[cfg(test)]

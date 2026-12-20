@@ -10,8 +10,14 @@ pub enum Status {
     #[default]
     Idle,
     /// The DAC taken: its name and how it plays, in words of no language ("96 kHz",
-    /// "DSD128 DoP", "DSD512 → PCM 352.8 kHz", "DSD256 native").
-    Playing { device: String, how: String },
+    /// "DSD128 DoP", "DSD512 → PCM 352.8 kHz", "DSD256 native", "48 → 44.1 kHz best"), and
+    /// whether that is PCM resampled (not bit for bit: said before the rest, which a short
+    /// line may cut).
+    Playing {
+        device: String,
+        how: String,
+        resampled: bool,
+    },
     /// The DAC would not open or write, or the service would not start.
     Error(String),
 }
@@ -48,10 +54,16 @@ pub fn playing(opened: &str, out: &crate::device::Out) -> Status {
     } else if out.format.name().starts_with("DSD") {
         let bits = out.format.bytes() as u64 * 8;
         format!("DSD{} native", u64::from(out.rate) * bits / 44_100)
+    } else if let Some((from, q)) = out.from {
+        format!("{} → {} kHz {}", khz(from), khz(out.rate), q.name())
     } else {
         format!("{} kHz", khz(out.rate))
     };
-    Status::Playing { device, how }
+    Status::Playing {
+        device,
+        how,
+        resampled: out.from.is_some(),
+    }
 }
 
 /// "Start at login", by system.
@@ -79,6 +91,8 @@ const AT: [&str; 3] = [
 pub struct Words {
     pub idle: &'static str,
     pub playing: &'static str,
+    /// After "playing" when PCM is resampled.
+    pub resampled: &'static str,
     pub error: &'static str,
     pub log: &'static str,
     #[cfg_attr(not(windows), allow(dead_code))] // the folder is the installer's, on Windows
@@ -97,6 +111,7 @@ pub fn words(lang: &str) -> &'static Words {
         "uk" => &Words {
             idle: "ЦАП вільний",
             playing: "Грає",
+            resampled: "перерахунок частоти, не біт у біт",
             error: "Помилка",
             log: "Відкрити журнал",
             extension: "Тека розширення браузера",
@@ -108,6 +123,7 @@ pub fn words(lang: &str) -> &'static Words {
         "ru" => &Words {
             idle: "ЦАП свободен",
             playing: "Играет",
+            resampled: "пересчёт частоты, не бит в бит",
             error: "Ошибка",
             log: "Открыть журнал",
             extension: "Папка расширения браузера",
@@ -119,6 +135,7 @@ pub fn words(lang: &str) -> &'static Words {
         _ => &Words {
             idle: "The DAC is free",
             playing: "Playing",
+            resampled: "resampled, not bit-perfect",
             error: "Error",
             log: "Open the log",
             extension: "The browser extension's folder",
@@ -135,7 +152,16 @@ pub fn words(lang: &str) -> &'static Words {
 pub fn line(s: &Status, w: &Words) -> String {
     let full = match s {
         Status::Idle => w.idle.to_string(),
-        Status::Playing { device, how } => format!("{}: {device}, {how}", w.playing),
+        Status::Playing {
+            device,
+            how,
+            resampled: false,
+        } => format!("{}: {device}, {how}", w.playing),
+        Status::Playing {
+            device,
+            how,
+            resampled: true,
+        } => format!("{} ({}): {how}, {device}", w.playing, w.resampled),
         Status::Error(e) => format!("{}: {e}", w.error),
     };
     // a menu's line: the whole of it is in the log

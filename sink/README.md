@@ -223,6 +223,12 @@ computer, and a closed section's file by a link the site signs for the visitor.
   24 characters, none of `<>"&\` and no control ones. It goes in `who`, `token` and `hello`
   (`"alias"`); the player shows it instead of the mDNS name ("Out: Pi 96 kHz bit-perfect"),
   the devices in the network carry theirs too. The mDNS name stays the device's address and id.
+  Changed by itself (0.18.4): the `alias` file is read again when it changes (another copy of
+  the service, by hand), `outputs` says the alias too, and the devices in the network are
+  asked again — on `outputs` through this service, and `who` of all of them (at most every
+  10 s, in the background) when the service's page or a player lists them; the player asks
+  `outputs` again every 15 s while its Output page is seen. The log says the name at the start
+  (`имя в плеере: Pi (id …)`).
 - On to a device in the network (0.14.0, `relay.rs`): such a page can't open
   `ws://` into the network (mixed content), so quasar-sink here carries it there. Found on the
   service's page (0.16.0; before — from the player): it asks the common names
@@ -392,8 +398,10 @@ On a Linux desktop the same: `quasar-sink browser install`; the host gives the t
 `~/.config/quasar-sink/token` (a service run by the user: `serve --token-file` with it), else
 of `/etc/quasar-sink/token` if the user may read it.
 
-macOS: the programs are not signed by a developer (only ad hoc, as every arm64 program must
-be). Downloaded by a browser, the system puts them in quarantine — once:
+macOS: the programs are signed with the project's own certificate (0.18.4), not by an Apple
+developer: macOS knows them as the same program in every version, so the Local Network
+permission (asked once: the service goes to the devices in the network) stays across upgrades.
+Downloaded by a browser, the system puts them in quarantine — once:
 `xattr -d com.apple.quarantine quasar-sink`; by `curl` — nothing to do. The device is taken
 in hog mode while it plays (other programs hear nothing then) and given back with its
 previous format on a pause; the Mac's own outputs (built-in speakers and headphones,
@@ -501,6 +509,21 @@ GoReleaser without Pro takes only plain semver tags, so the workflow runs it wit
 `--skip=validate` (and checks the clean tree itself). Locally, without publishing:
 `goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (the files in
 `dist/`).
+
+The macOS programs are signed in the build (`sink/deploy/macos-sign.sh`, rcodesign —
+`.github/rcodesign.sh`) with the project's own certificate, the secret `MACOS_SIGN_PEM` (its
+key and certificate, PEM): the designated requirement — `identifier
+"io.github.extoor.quasar-sink" and certificate root = H"<its hash>"` — is the same in every
+version, a release without the secret fails. Made once, on the Mac (the key stays there, kept
+by its backup; a new certificate is a new program to macOS — one more prompt):
+
+```sh
+umask 077; d=~/.config/quasar-sink-sign; mkdir -p "$d"
+openssl req -x509 -newkey rsa:3072 -nodes -days 7300 -keyout "$d/key.pem" -out "$d/cert.pem" \
+  -subj "/CN=Quasar Sink/O=extoor" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM -R extoor/audiocore
+```
 
 ## The log
 

@@ -325,6 +325,9 @@ fn page_url(u: &str) -> Option<(String, String)> {
 
 fn get(req: &Request, ctx: &Ctx, w: &Words) -> Reply {
     if req.path == "/" {
+        // the devices in the network: their names asked again behind the page (reloaded, it
+        // shows a name changed there)
+        relay::refresh(&ctx.store);
         return Reply::Page(home(ctx, w, None), None);
     }
     if let Some(enc) = req.path.strip_prefix("/allow/") {

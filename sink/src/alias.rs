@@ -1,10 +1,13 @@
 //! A short name the device goes by in the player ("Pi" for `quasar-gentooplayer`): the key
 //! `--alias`, or set on the service's page (`page`), kept in `alias` beside the token —
 //! the page's word wins over the key, and cleared there the key's (or none) is back. Only
-//! a name to show: the mDNS name stays the device's id and address (`who`'s `name`).
+//! a name to show: the mDNS name stays the device's id and address (`who`'s `name`). The
+//! file changed by something else (written by hand, another copy of the service) is read
+//! again when the alias is next asked (0.18.4): the name is the file's, without a restart.
 
-use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// Characters at most (it stands for the device in the player's narrow lines).
 pub const MAX: usize = 24;
@@ -12,7 +15,25 @@ pub const MAX: usize = 24;
 struct Alias {
     file: Option<PathBuf>,
     key: Option<String>,
-    now: RwLock<Option<String>>,
+    now: Mutex<Now>,
+}
+
+/// The alias, and the file as it was when read (its time, none: no file).
+struct Now {
+    alias: Option<String>,
+    seen: Option<SystemTime>,
+}
+
+/// The file's time (none: no file, or none to tell).
+fn stamp(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The file's alias, the key's without one.
+fn read(file: Option<&Path>, key: Option<&String>) -> Option<String> {
+    file.and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| clean(&s))
+        .or_else(|| key.cloned())
 }
 
 static ALIAS: OnceLock<Alias> = OnceLock::new();
@@ -28,21 +49,36 @@ pub fn clean(s: &str) -> Option<String> {
 
 /// From now on: the key's alias, the page's in `file` over it.
 pub fn init(file: Option<PathBuf>, key: Option<String>) {
-    let saved = file
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| clean(&s));
-    let now = RwLock::new(saved.or_else(|| key.clone()));
+    let now = Mutex::new(Now {
+        alias: read(file.as_deref(), key.as_ref()),
+        seen: file.as_deref().and_then(stamp),
+    });
     let _ = ALIAS.set(Alias { file, key, now });
 }
 
-/// The alias now, if there is one.
+/// The alias now, if there is one: the file read again if it changed since (one `stat` a
+/// question; asked on a connection, not on every byte).
 pub fn get() -> Option<String> {
     let a = ALIAS.get()?;
-    a.now
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    let mut n = a
+        .now
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(p) = &a.file {
+        let seen = stamp(p);
+        if seen != n.seen {
+            let alias = read(Some(p), a.key.as_ref());
+            if alias != n.alias {
+                qlog::info!(
+                    "псевдоним: {} (из {})",
+                    alias.as_deref().unwrap_or("нет"),
+                    p.display()
+                );
+            }
+            *n = Now { alias, seen };
+        }
+    }
+    n.alias.clone()
 }
 
 /// The page's alias (`None`, or nothing but spaces: none, the key's again); false if it is
@@ -78,11 +114,14 @@ pub fn set(s: Option<&str>) -> bool {
             return false;
         }
     }
-    let now = new.or_else(|| a.key.clone());
-    qlog::info!("псевдоним: {}", now.as_deref().unwrap_or("нет"));
+    let alias = new.or_else(|| a.key.clone());
+    qlog::info!("псевдоним: {}", alias.as_deref().unwrap_or("нет"));
     *a.now
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Now {
+        alias,
+        seen: a.file.as_deref().and_then(stamp),
+    };
     true
 }
 

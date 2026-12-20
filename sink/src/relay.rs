@@ -31,6 +31,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(5);
 /// Kept at most (a home network has a few).
 const MAX_DEVICES: usize = 16;
+/// How often the kept devices' aliases are asked again, at most ([`refresh`]).
+const REFRESH_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Dev {
@@ -277,13 +279,77 @@ pub fn find(store: &Store, me: &str) -> Value {
     json!({ "t": "devices", "list": store.names(), "found": found, "denied": denied })
 }
 
-/// The device's outputs, asked there with its token (the answer as it comes).
-pub fn outputs(dev: &Dev) -> Value {
+/// The device's outputs, asked there with its token (the answer as it comes); its alias as
+/// it says it now kept (0.18.4 says it with them, an older one is asked `who`).
+pub fn outputs(store: &Store, dev: &Dev) -> Value {
     let host = host_of(&dev.url).unwrap_or("");
     match ask(host, &json!({ "t": "outputs", "token": dev.token })) {
-        Ok(v) if v["t"] == "outputs" => v,
+        Ok(v) if v["t"] == "outputs" => {
+            let alias = match v.get("alias") {
+                Some(a) => Some(a.as_str().and_then(crate::alias::clean)),
+                None => who_alias(host),
+            };
+            if let Some(alias) = alias {
+                renamed(store, &dev.id, alias);
+            }
+            v
+        }
         Ok(v) if v["t"] == "denied" => json!({ "t": "denied" }),
         _ => json!({ "t": "gone" }),
+    }
+}
+
+/// The alias a device's `who` says (`Some(None)`: none), `None` if it did not answer.
+fn who_alias(host: &str) -> Option<Option<String>> {
+    let v = ask(host, &json!({ "t": "who" })).ok()?;
+    Some(v["alias"].as_str().and_then(crate::alias::clean))
+}
+
+/// A kept device's alias as it says it now, if it is another.
+fn renamed(store: &Store, id: &str, alias: Option<String>) {
+    if let Some(d) = store.get(id)
+        && d.alias != alias
+    {
+        qlog::info!("{id}: псевдоним {}", alias.as_deref().unwrap_or("нет"));
+        store.put(Dev { alias, ..d });
+    }
+}
+
+/// The kept devices' aliases asked again, in the background (each `who`, at once), at most
+/// every [`REFRESH_EVERY`]: when the service's page or a player lists them, a name changed
+/// on a device shows by itself the next time (0.18.4); nothing asked while no one looks.
+pub fn refresh(store: &std::sync::Arc<Store>) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < REFRESH_EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let devs: Vec<Dev> = store.lock().clone();
+    if devs.is_empty() {
+        return;
+    }
+    let store = std::sync::Arc::clone(store);
+    let spawned = std::thread::Builder::new()
+        .name("relay-names".into())
+        .spawn(move || {
+            std::thread::scope(|s| {
+                for d in &devs {
+                    let store = &store;
+                    s.spawn(move || {
+                        if let Some(alias) = host_of(&d.url).and_then(who_alias) {
+                            renamed(store, &d.id, alias);
+                        }
+                    });
+                }
+            });
+        });
+    if let Err(e) = spawned {
+        qlog::warn!("имена устройств не спрошены: {e}");
     }
 }
 

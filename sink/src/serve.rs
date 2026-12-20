@@ -330,6 +330,11 @@ pub fn serve(o: Options) -> Result<()> {
         o.sites.as_ref().map(|p| p.with_file_name("alias")),
         o.alias.clone(),
     );
+    // which name the players show for it, said once at the start (0.18.4)
+    match crate::alias::get() {
+        Some(a) => qlog::info!("имя в плеере: {a} (id {me})"),
+        None => qlog::info!("имя в плеере: {me} (короткого нет)"),
+    }
     let unknown: Pending = Arc::default();
     let pairing = Arc::new(Pairing::new());
     let store = Arc::new(relay::Store::open(o.devices.clone()));
@@ -590,7 +595,7 @@ fn connection(
     token: &str,
     me: &str,
     auto_token: Option<Arc<Pairing>>,
-    store: &relay::Store,
+    store: &Arc<relay::Store>,
     sites: &crate::sites::Sites,
     pending: Unknown,
 ) -> Result<()> {
@@ -666,7 +671,11 @@ fn connection(
                     store.forget(id);
                     json!({ "t": "devices", "list": store.names() })
                 }
-                _ => json!({ "t": "devices", "list": store.names() }),
+                _ => {
+                    // the list as kept; their names asked again behind it (the next list)
+                    relay::refresh(store);
+                    json!({ "t": "devices", "list": store.names() })
+                }
             };
             answer(&mut ws, v);
             return Ok(());
@@ -684,7 +693,7 @@ fn connection(
             drop(pending);
             let v = store
                 .get(id)
-                .map_or_else(|| json!({ "t": "gone" }), |d| relay::outputs(&d));
+                .map_or_else(|| json!({ "t": "gone" }), |d| relay::outputs(store, &d));
             answer(&mut ws, v);
             return Ok(());
         }
@@ -2286,7 +2295,7 @@ impl Player {
     }
 }
 
-/// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen, version }`: the outputs
+/// `{ t: "outputs", list: [{ id, name, usb, default, dsd }], auto, chosen, version, alias }`: the outputs
 /// (`id` — what `output` takes; `dsd` — the DSD modes it can do, `device::modes`, and `pcm`
 /// — the multiples of 88.2 kHz it takes for DSD made PCM, `device::pcm_ups`; absent if never
 /// asked: busy), the one `auto` would take now, and the one picked.
@@ -2342,6 +2351,9 @@ fn outputs(chosen: Option<&str>) -> Value {
         "chosen": chosen,
         // for a check that must not take the device over (the extension's window)
         "version": env!("CARGO_PKG_VERSION"),
+        // its short name as it is now: the player, asking again while its Output page is
+        // seen, shows a name changed here (0.18.4)
+        "alias": crate::alias::get(),
     })
 }
 

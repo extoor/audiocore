@@ -51,6 +51,11 @@ builds:
     targets: [aarch64-apple-darwin, x86_64-apple-darwin]
     env:
       - MACOSX_DEPLOYMENT_TARGET=11.0
+    # signed with the project's own certificate: the same program to macOS in every version
+    # (a Local Network permission stays across upgrades)
+    hooks:
+      post:
+        - sh sink/deploy/macos-sign.sh {{ .Path }}
   - id: quasar-sink-windows
     builder: rust
     dir: .
@@ -132,8 +137,9 @@ release:
 #   brew install extoor/tap/quasar-sink, brew upgrade; the service: quasar-sink service start
 # (launchd; Homebrew's `brew services` is for formulas, and GoReleaser's formulas are
 # deprecated). Written on each release, pushed with the tap's deploy key (the secret
-# HOMEBREW_TAP_KEY of this repository). The programs are not signed by a developer: the
-# hook takes the quarantine off, and restarts a running service on an upgrade.
+# HOMEBREW_TAP_KEY of this repository). The programs are signed with the project's own
+# certificate (sink/deploy/macos-sign.sh), not by an Apple developer: the hook takes the
+# quarantine off, and restarts a running service on an upgrade.
 homebrew_casks:
   - name: quasar-sink
     ids: [macos]

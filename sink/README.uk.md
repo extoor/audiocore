@@ -224,6 +224,11 @@ quasar-sink play <файл> [--device auto] [--dsd native|dop|pcm|auto]
   24 знаків, без `<>"&\` і керівних. Іде в `who`, `token` і `hello` (`"alias"`); плеєр
   показує його замість імені mDNS («Out: Pi 96 kHz bit-perfect»), пристрої в мережі
   передають свої теж. Ім'я mDNS лишається адресою й id пристрою.
+  Змінюється само (0.18.4): файл `alias` перечитується, коли змінився (інша копія служби,
+  вручну), `outputs` теж каже псевдонім, а пристрої в мережі питаються знову — на `outputs`
+  через цю службу, і `who` усіх (не частіше ніж раз на 10 с, у тлі), коли їх показує сторінка
+  служби чи плеєр; плеєр питає `outputs` знову кожні 15 с, поки видно його сторінку «Вихід». Журнал
+  каже ім'я на старті (`имя в плеере: Pi (id …)`).
 - Далі, на пристрій у мережі (0.14.0, `relay.rs`): така сторінка не може відкрити `ws://` у
   мережу (змішаний вміст), тому її туди переносить quasar-sink цього комп'ютера. Шукає
   сторінка служби (0.16.0; раніше — плеєр): питає спільні імена `quasar-sink[-2..-4].local`
@@ -385,8 +390,9 @@ Brave цього користувача; `brew uninstall --zap` прибирає
 `~/.config/quasar-sink/token` (служба, яку запускає сам користувач: `serve --token-file` із
 ним), інакше з `/etc/quasar-sink/token`, якщо користувач може його читати.
 
-macOS: програми не підписані розробником (лише ad hoc, як мусить кожна програма arm64).
-Завантажені браузером система кладе в карантин — зняти один раз:
+macOS: програми підписані власним сертифікатом проєкту (0.18.4), не розробником Apple:
+macOS знає їх як ту саму програму в кожній версії, тож дозвіл «Локальна мережа» (питає один
+раз: служба ходить до пристроїв у мережі) лишається між оновленнями. Завантажені браузером система кладе в карантин — зняти один раз:
 `xattr -d com.apple.quarantine quasar-sink`; завантажені `curl` — нічого не треба. Пристрій
 займається в режимі hog, поки грає (інші програми тоді не чути), і на паузі повертається з
 попереднім форматом; власні виходи Mac (вбудовані динаміки й навушники, Bluetooth, AirPlay,
@@ -494,6 +500,21 @@ GoReleaser без Pro приймає лише теги semver без префі�
 `--skip=validate` (а чисте дерево перевіряє сам). Локально, без публікації:
 `goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (файли — у
 `dist/`).
+
+Програми для macOS підписуються під час збирання (`sink/deploy/macos-sign.sh`, rcodesign —
+`.github/rcodesign.sh`) власним сертифікатом проєкту, секрет `MACOS_SIGN_PEM` (його ключ і
+сертифікат, PEM): призначена вимога — `identifier "io.github.extoor.quasar-sink" and
+certificate root = H"<його хеш>"` — та сама в кожній версії, випуск без секрету падає.
+Робиться один раз, на Mac (ключ лишається там, у його резервній копії; новий сертифікат — нова
+програма для macOS, ще одне питання):
+
+```sh
+umask 077; d=~/.config/quasar-sink-sign; mkdir -p "$d"
+openssl req -x509 -newkey rsa:3072 -nodes -days 7300 -keyout "$d/key.pem" -out "$d/cert.pem" \
+  -subj "/CN=Quasar Sink/O=extoor" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM -R extoor/audiocore
+```
 
 ## Журнал
 

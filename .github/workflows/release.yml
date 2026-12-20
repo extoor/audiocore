@@ -47,6 +47,19 @@ jobs:
       - name: Zig and cargo-zigbuild
         if: startsWith(github.ref_name, 'sink-v')
         run: sh .github/zig.sh
+      # the macOS programs signed with the project's own certificate (sink/deploy/macos-sign.sh):
+      # rcodesign, and the certificate from the secret MACOS_SIGN_PEM into a file of the job
+      # (a release without it fails: unsigned, the programs would be new ones to macOS again)
+      - name: rcodesign and the macOS certificate
+        if: startsWith(github.ref_name, 'sink-v')
+        env:
+          PEM: ${{ secrets.MACOS_SIGN_PEM }}
+        run: |
+          sh .github/rcodesign.sh
+          [ -n "$PEM" ] || { echo "no secret MACOS_SIGN_PEM" >&2; exit 1; }
+          (umask 077; printf '%s\n' "$PEM" > "$RUNNER_TEMP/sign.pem")
+          echo "QS_SIGN_PEM=$RUNNER_TEMP/sign.pem" >> "$GITHUB_ENV"
+          echo "QS_SIGN_REQUIRED=1" >> "$GITHUB_ENV"
       # the Windows installers: NSIS (the .exe) and wixl of msitools (the .msi)
       - name: NSIS and wixl
         if: startsWith(github.ref_name, 'sink-v')
@@ -67,3 +80,7 @@ jobs:
           HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
           # the tag pushed (another program's tag on the same commit is not this release)
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      # the certificate's file is gone with the runner; taken away all the same
+      - name: the macOS certificate removed
+        if: always() && startsWith(github.ref_name, 'sink-v')
+        run: rm -f "$RUNNER_TEMP/sign.pem"

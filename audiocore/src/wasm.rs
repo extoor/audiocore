@@ -21,7 +21,7 @@ use crate::flac::{FlacPush, FlacStream};
 #[cfg(any(feature = "ogg", feature = "opus"))]
 use crate::ogg::OggPush;
 use crate::push::Push;
-use crate::resample::Resampler;
+use crate::resample::{Quality, Resampler};
 #[cfg(feature = "tfc")]
 use crate::tfc::TfcStream;
 #[cfg(feature = "modules")]
@@ -154,6 +154,8 @@ struct State {
     output: Vec<f32>,
     // sample-rate converters of the streams not at the output's rate (see `rs_new`)
     resamplers: Vec<Option<Resampler>>,
+    /// The quality of the converters made from now on (`rs_quality`).
+    quality: Quality,
     // tracker views: a module's patterns, its events (see `mod_patterns`, `mod_events`)
     bytes: Vec<u8>,
     words: Vec<u32>,
@@ -174,6 +176,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     input: Vec::new(),
     output: Vec::new(),
     resamplers: Vec::new(),
+    quality: Quality::Best,
     bytes: Vec::new(),
     words: Vec::new(),
 });
@@ -329,7 +332,7 @@ pub extern "C" fn output_buffer(frames: u32) -> *mut f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rs_new(in_rate: u32, out_rate: u32) -> u32 {
     with(|st| {
-        let r = Some(Resampler::new(in_rate, out_rate));
+        let r = Some(Resampler::with(in_rate, out_rate, st.quality));
         match st.resamplers.iter().position(Option::is_none) {
             Some(i) => {
                 st.resamplers[i] = r;
@@ -341,6 +344,18 @@ pub extern "C" fn rs_new(in_rate: u32, out_rate: u32) -> u32 {
             }
         }
     })
+}
+
+/// The quality of the converters `rs_new` makes from now on: 0 best (the default: 170 dB,
+/// flat to 95%), 1 high (120 dB, 90%), 2 fast (90 dB, 80%: a slow computer); anything
+/// else is ignored. One already made keeps its own.
+#[unsafe(no_mangle)]
+pub extern "C" fn rs_quality(q: u32) {
+    with(|st| {
+        if let Some(q) = Quality::from_number(q) {
+            st.quality = q;
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

@@ -6,6 +6,27 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.21.0
+
+- The resampler (`resample::Resampler`) is better and has three qualities
+  (`resample::Quality`): best, the default (Kaiser window for 170 dB, flat to 95% of the
+  lower Nyquist frequency), high (120 dB, 90%: the old figures) and fast (90 dB, 80%).
+  The ratio of the two rates is reduced, and each phase an output frame can fall on gets
+  its own row of taps, exactly; only a ratio with more phases than the table holds (4 MB of
+  f64: a chip's odd rate) interpolates between rows, as all ratios did before. The taps and
+  sums are f64, four sums interleaved; `read64` gives the output in f64, for a device's
+  24 or 32 bits. Measured against the old resampler: the error of a tone in the passband is
+  150–154 dB below it (was 110–134; the f32 input itself limits it), and an alias of
+  22.5–30 kHz is at −165 … −169 dBFS (was −133 … −148). Against soxr (very high quality,
+  95% passband, through FFmpeg), a DAB+ station from 48 to 44.1 kHz differs by 134 dB and
+  is the same length and frame for frame in time.
+- Its cost, one core, 20 s of stereo (`examples/resample_speed.rs`): natively best takes
+  0.11–0.20% of real time (the old one 0.17–0.27%), so it is faster; in WebAssembly
+  (Node, the same code the worklet runs) best takes 3.5% (44.1↔48 kHz) to 7.6%
+  (96 → 44.1 kHz), high 1.6–2.7% (the old one 1.6–2.9%), fast 0.7–1.2%.
+- `rs_quality(q)`: the quality of the converters `rs_new` makes from then on (0 best, 1
+  high, 2 fast).
+
 ## 0.20.0
 
 - AAC in LOAS/LATM (`.loas`, `latm`): the sync stream DAB+ radio is relayed in. Its config

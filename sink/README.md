@@ -496,6 +496,13 @@ GoReleaser without Pro takes only plain semver tags, so the workflow runs it wit
 `goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (the files in
 `dist/`).
 
+## The log
+
+A log line is the local time of the system the service runs on, with its offset from UTC, a
+sign (`·` news, `!` a warning, `✗` an error) and the message, the same on Linux, macOS and
+Windows, in the log file and on a terminal: `2026-12-20 22:30:09 +02:00  ·  …` (0.18.2;
+before, UTC). A stream that runs dry again and again says so once, then a summary a minute.
+
 ## Checks
 
 Checked (13.12.2026): the dump of FLAC and WAV (16 and 24 bits, synthetic and real

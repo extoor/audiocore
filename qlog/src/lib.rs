@@ -6,7 +6,9 @@
 //! 2026-12-07 21:15:19 UTC  ✗  Audius: тренды: таймаут
 //! ```
 //!
-//! Time in UTC (said: ` UTC` after it), `·` — news, `!` — a warning, `✗` — an error, `-` — detail (`debug!`, only
+//! Time in UTC (said: ` UTC` after it) — or, in a program on a person's own computer that
+//! asks for it (`local_with`: quasar-sink), the system's local time with its offset
+//! (`2026-12-20 22:30:09 +02:00`) —, `·` — news, `!` — a warning, `✗` — an error, `-` — detail (`debug!`, only
 //! when the level is `debug`: `set_level`). To stderr, one write per line (lines of
 //! different threads don't mix). Coloured with ANSI codes (the time dim,
 //! the sign and a warning's or an error's text in their colour); `NO_COLOR` set to
@@ -100,19 +102,53 @@ pub fn civil_date(days: u64) -> (u64, u64, u64) {
 /// Unix seconds → `YYYY-MM-DD HH:MM:SS UTC`: the zone said, so the time is not read as
 /// someone's local one.
 pub fn stamp(secs: u64) -> String {
+    format!("{} UTC", clock(secs))
+}
+
+/// Unix seconds and the zone's offset from UTC then (seconds east) → the local time with
+/// its offset, `YYYY-MM-DD HH:MM:SS +HH:MM`.
+pub fn stamp_local(secs: u64, offset: i32) -> String {
+    let local = secs.saturating_add_signed(i64::from(offset));
+    let (sign, off) = (if offset < 0 { '-' } else { '+' }, offset.unsigned_abs());
+    format!(
+        "{} {sign}{:02}:{:02}",
+        clock(local),
+        off / 3600,
+        off / 60 % 60
+    )
+}
+
+fn clock(secs: u64) -> String {
     let (y, m, d) = civil_date(secs / 86_400);
     let t = secs % 86_400;
     format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
         t / 3600,
         t / 60 % 60,
         t % 60
     )
 }
 
+/// The zone of the lines from now on: `offset` gives, for a UTC time (Unix seconds), the
+/// local zone's offset then (seconds east of UTC) — the system's, which the program asks
+/// (this crate has no way to). Not called: UTC (the site's programs: the cluster's logs).
+pub fn local_with(offset: fn(u64) -> i32) {
+    let _ = ZONE.set(offset);
+}
+
+static ZONE: OnceLock<fn(u64) -> i32> = OnceLock::new();
+
+/// The time of a line: local with its offset if the program asked, else UTC.
+fn stamp_now(secs: u64) -> String {
+    match ZONE.get() {
+        Some(f) => stamp_local(secs, f(secs)),
+        None => stamp(secs),
+    }
+}
+
 /// One line, without the newline.
 pub fn line(level: Level, secs: u64, msg: &str, colour: bool) -> String {
-    let (time, sign) = (stamp(secs), level.sign());
+    let (time, sign) = (stamp_now(secs), level.sign());
     if !colour {
         return format!("{time}  {sign}  {msg}");
     }
@@ -173,6 +209,25 @@ macro_rules! error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamps_in_local_time() {
+        // 2026-12-20 20:30:09 UTC
+        assert_eq!(
+            stamp_local(1_797_798_609, 7200),
+            "2026-12-20 22:30:09 +02:00"
+        );
+        assert_eq!(
+            stamp_local(1_797_798_609, -12_600),
+            "2026-12-20 17:00:09 -03:30"
+        );
+        assert_eq!(stamp_local(1_797_798_609, 0), "2026-12-20 20:30:09 +00:00");
+        // across midnight and a year
+        assert_eq!(
+            stamp_local(1_798_761_599, 3600),
+            "2027-01-01 00:59:59 +01:00"
+        );
+    }
 
     #[test]
     fn stamps_in_utc() {

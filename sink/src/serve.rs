@@ -98,6 +98,8 @@ pub struct Options {
     /// A PCM rate the device does not take: resampled at this quality, or refused
     /// (`--resample`).
     pub resample: device::Resample,
+    /// The short name shown in the player (`--alias`; the service's page may change it).
+    pub alias: Option<String>,
     /// With `dump`: the rate the file is written at, as if the device took it alone
     /// (`--dump-rate`; a check of resampling).
     pub dump_rate: Option<u32>,
@@ -323,6 +325,11 @@ pub fn serve(o: Options) -> Result<()> {
         .clone()
         .unwrap_or_else(|| hostname().to_ascii_lowercase())
         .into();
+    // the alias: the key's, the service page's (kept beside the token) over it
+    crate::alias::init(
+        o.sites.as_ref().map(|p| p.with_file_name("alias")),
+        o.alias.clone(),
+    );
     let unknown: Pending = Arc::default();
     let pairing = Arc::new(Pairing::new());
     let store = Arc::new(relay::Store::open(o.devices.clone()));
@@ -743,7 +750,9 @@ fn connection(
         Some(Cmd::Token) if page.is_some() => {
             let o = page.unwrap_or_default();
             let v = match sites.token_of(o) {
-                Some(t) => json!({ "t": "token", "token": t, "name": me }),
+                Some(t) => {
+                    json!({ "t": "token", "token": t, "name": me, "alias": crate::alias::get() })
+                }
                 None => json!({ "t": "denied", "why": "site" }),
             };
             let given = v["t"] == "token";
@@ -770,7 +779,9 @@ fn connection(
             };
             let given = why.is_none();
             let answer = match why {
-                None => json!({ "t": "token", "token": token, "name": me }),
+                None => {
+                    json!({ "t": "token", "token": token, "name": me, "alias": crate::alias::get() })
+                }
                 Some(w) => json!({ "t": "denied", "why": w }),
             };
             let _ = ws.send(Message::text(answer.to_string()));
@@ -797,7 +808,13 @@ fn connection(
         // network, not for a page (any site the visitor let reach this computer)
         Some(Cmd::Who) if page.is_none() => {
             let _ = ws.send(Message::text(
-                json!({ "t": "who", "name": me, "version": env!("CARGO_PKG_VERSION") }).to_string(),
+                json!({
+                    "t": "who",
+                    "name": me,
+                    "alias": crate::alias::get(),
+                    "version": env!("CARGO_PKG_VERSION"),
+                })
+                .to_string(),
             ));
             let _ = ws.close(None);
             let _ = ws.flush();
@@ -1422,6 +1439,8 @@ impl Player {
                     // a live stream (LOAS, the site's radio) plays here: one stream with no
                     // length, its bytes by the page
                     "live": true,
+                    // the short name to show for the device (`alias`), if it has one
+                    "alias": crate::alias::get(),
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));

@@ -22,7 +22,7 @@ to a device, roadmap 18 in `CLAUDE.md`), a local file (`play`), lists the device
 ```
 quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dsd native|dop|pcm|auto] [--token-file /etc/quasar-sink/token]
-                  [--mdns <name>|auto|off] [--resample best|high|fast|never]
+                  [--mdns <name>|auto|off] [--alias <name>] [--resample best|high|fast|never]
                   [--dump <file> [--realtime] [--dump-rate <Hz>]]
 quasar-sink token --new [<file>]
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
@@ -217,6 +217,12 @@ computer, and a closed section's file by a link the site signs for the visitor.
   Plain HTML forms, no script; only by its own name (`Host`: another name pointed at
   127.0.0.1 — 421), every change a POST from the page itself (its `Origin`, `Sec-Fetch-Site`
   same-origin) with this run's number from its forms; no framing, nothing cached.
+- A short name for the player (0.18.3, `alias.rs`): `--alias Pi` (on the Pi — `install.sh
+  --alias`, `QS_ALIAS` in the service's settings), or set on the service's page ("Name in the
+  player"; kept in `alias` beside the token, over the key; emptied — the key's again). Up to
+  24 characters, none of `<>"&\` and no control ones. It goes in `who`, `token` and `hello`
+  (`"alias"`); the player shows it instead of the mDNS name ("Out: Pi 96 kHz bit-perfect"),
+  the devices in the network carry theirs too. The mDNS name stays the device's address and id.
 - On to a device in the network (0.14.0, `relay.rs`): such a page can't open
   `ws://` into the network (mixed content), so quasar-sink here carries it there. Found on the
   service's page (0.16.0; before — from the player): it asks the common names
@@ -446,7 +452,7 @@ curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.
 - `--enable` — start at boot, and now; without it the service is installed but not started;
 - `--device <ALSA device>` (`auto` by default: a USB DAC, else `hw:0,0`; a DAC on I2S — name
   it), `--dsd native|dop|pcm|auto`, `--port <port>` (7700),
-  `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`);
+  `--name <mDNS name>` (`auto`: `quasar-<host>`; `off`), `--alias <short name in the player>`;
 - `--version <x.y.z>` — another release; `--uninstall` — remove everything it installed;
   `--dry-run` — print the plan only.
 

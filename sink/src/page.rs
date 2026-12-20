@@ -371,6 +371,13 @@ fn post(req: &Request, ctx: &Ctx, w: &Words) -> Reply {
             crate::serve::pair_again();
             Reply::See("/".into())
         }
+        "/alias" => {
+            if crate::alias::set(Some(req.field("alias"))) {
+                Reply::See("/".into())
+            } else {
+                Reply::Status(400)
+            }
+        }
         _ => Reply::Status(404),
     }
 }
@@ -381,7 +388,7 @@ h2{font-size:1rem;color:#8fd3ff;border-bottom:1px solid #2a3350;padding-bottom:.
 .dim{color:#7c879e}.row{display:flex;gap:1ch;align-items:baseline;padding:.15rem 0}.row .name{flex:1;overflow-wrap:anywhere}\
 form{display:inline;margin:0}button{font:inherit;color:#8fd3ff;background:none;border:0;padding:0;cursor:pointer}\
 button:hover,button:focus-visible{color:#0a0d16;background:#8fd3ff;outline:none}\
-.ask{border:1px solid #2a3350;padding:1rem;margin:1rem 0}.site{color:#ffc46b;overflow-wrap:anywhere}.warn{color:#ffc46b}";
+input{font:inherit;color:#fff;background:#141a2a;border:1px solid #2a3350;padding:.1rem .4rem}.ask{border:1px solid #2a3350;padding:1rem;margin:1rem 0}.site{color:#ffc46b;overflow-wrap:anywhere}.warn{color:#ffc46b}";
 
 fn shell(w: &Words, title: &str, body: &str) -> String {
     format!(
@@ -407,11 +414,28 @@ fn button(ctx: &Ctx, action: &str, field: Option<(&str, &str)>, label: &str) -> 
 fn home(ctx: &Ctx, w: &Words, found: Option<&Value>) -> String {
     let st = crate::status::get();
     let sw = crate::status::words(w.lang);
+    let alias = crate::alias::get();
     let mut b = format!(
-        "<h1>quasar-sink {}</h1><div class=\"dim\">{} · {}</div>",
+        "<h1>quasar-sink {}</h1><div class=\"dim\">{}{} · {}</div>",
         env!("CARGO_PKG_VERSION"),
+        alias
+            .as_deref()
+            .map_or(String::new(), |a| format!("{} — ", esc(a))),
         esc(&ctx.me),
         esc(&crate::status::line(&st, sw))
+    );
+    // the short name the player shows (empty: the key's, or none)
+    b += &format!(
+        "<h2>{}</h2><p class=\"dim\">{}</p><form method=\"post\" action=\"/alias\">\
+         <input type=\"hidden\" name=\"n\" value=\"{}\"><input name=\"alias\" value=\"{}\" \
+         maxlength=\"{}\" size=\"16\" autocomplete=\"off\" placeholder=\"{}\"> <button>[{}]</button></form>",
+        w.alias,
+        w.alias_about,
+        esc(&ctx.nonce),
+        esc(alias.as_deref().unwrap_or("")),
+        crate::alias::MAX,
+        esc(&ctx.me),
+        w.save
     );
     b += &format!("<h2>{}</h2><p class=\"dim\">{}</p>", w.sites, w.sites_about);
     let list = ctx.sites.list();
@@ -544,6 +568,9 @@ struct Words {
     extension: &'static str,
     extension_about: &'static str,
     pair: &'static str,
+    alias: &'static str,
+    alias_about: &'static str,
+    save: &'static str,
     ask: &'static str,
     ask_about: &'static str,
     allow: &'static str,
@@ -574,6 +601,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Розширення браузера",
             extension_about: "Розширення бере ключ саме протягом години після запуску служби. Пізніше — ця кнопка відкриває сполучення ще на 10 хвилин.",
             pair: "підключити розширення (10 хвилин)",
+            alias: "Ім'я в плеєрі",
+            alias_about: "Коротке ім'я цього пристрою в плеєрі сайту (наприклад, «Pi» чи «Mac»); порожньо — ім'я з ключа --alias або мережеве.",
+            save: "зберегти",
             ask: "Сайт просить доступ до quasar-sink на цьому комп'ютері:",
             ask_about: "Його сторінки зможуть грати на ЦАП і на пристроях у мережі. Дозволяйте лише сайт, яким користуєтеся.",
             allow: "дозволити",
@@ -601,6 +631,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Расширение браузера",
             extension_about: "Расширение берёт ключ само в течение часа после запуска службы. Позже — эта кнопка открывает сопряжение ещё на 10 минут.",
             pair: "подключить расширение (10 минут)",
+            alias: "Имя в плеере",
+            alias_about: "Короткое имя этого устройства в плеере сайта (например, «Pi» или «Mac»); пусто — имя по ключу --alias или сетевое.",
+            save: "сохранить",
             ask: "Сайт просит доступ к quasar-sink на этом компьютере:",
             ask_about: "Его страницы смогут играть на ЦАП и на устройствах в сети. Разрешайте только сайт, которым пользуетесь.",
             allow: "разрешить",
@@ -628,6 +661,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Browser extension",
             extension_about: "The extension takes its key by itself within an hour of the service's start. Later, this button opens pairing for 10 more minutes.",
             pair: "pair the extension (10 minutes)",
+            alias: "Name in the player",
+            alias_about: "A short name of this device in the site's player (\"Pi\" or \"Mac\", say); empty: the name of the key --alias, or the network one.",
+            save: "save",
             ask: "A site asks for quasar-sink on this computer:",
             ask_about: "Its pages will be able to play on the DAC and on the devices in the network. Allow only a site you use.",
             allow: "allow",

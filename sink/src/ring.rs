@@ -92,7 +92,10 @@ impl Ring {
                 match stalled {
                     Some((at, since)) if at == r => {
                         if since.elapsed() > STALLED {
-                            bail!("устройство не берёт звук (отключено?)");
+                            bail!(
+                                "устройство не брало звук {} с: отключено, занято другой программой или сменило режим (Bluetooth: кто-то открыл его микрофон)",
+                                STALLED.as_secs()
+                            );
                         }
                     }
                     _ => stalled = Some((r, Instant::now())),
@@ -210,7 +213,10 @@ impl Ring {
                 last = (r, Instant::now());
             } else if last.1.elapsed() > STALLED {
                 self.draining.store(false, Ordering::Release);
-                bail!("устройство не берёт звук (отключено?)");
+                bail!(
+                    "устройство не брало звук {} с: отключено, занято другой программой или сменило режим (Bluetooth: кто-то открыл его микрофон)",
+                    STALLED.as_secs()
+                );
             }
             std::thread::sleep(nap);
         }

@@ -3,6 +3,8 @@
 //! gives it — stereo float32, exact for integer samples of up to 24 bits — and DSD as it is
 //! (`DsdPush::raw`).
 
+use std::collections::VecDeque;
+
 use anyhow::{Result, bail};
 use audiocore::{
     aac::AacPush, dsd::DsdPush, flac::FlacPush, mp3::Mp3Stream, ogg::OggPush, push::Push,
@@ -67,12 +69,23 @@ pub struct Facts {
     pub warm: u64,
 }
 
+/// Bytes the decoder holds at most: the rest waits in [`Stream`]'s queue, piece by piece.
+/// A decoder's buffer lets go of what it read only now and then (when that is half of it:
+/// a move of all it holds each time), so with 128 MB ahead in it the buffer grew to twice
+/// that, and its capacity to four times (a DSD512 stream on a Mac: 450 MB).
+const FEED: usize = 8 << 20;
+
 pub struct Stream {
     dec: Dec,
     /// FLAC: samples dropped after a seek (where it landed is the seek point and these).
     skip: u64,
     /// All its bytes are in.
     pub all: bool,
+    /// The bytes past [`FEED`], as they came, and how many; the decoder is told it has all
+    /// once the last of them is in it.
+    queue: VecDeque<Vec<u8>>,
+    queued: usize,
+    finishing: bool,
 }
 
 impl Stream {
@@ -111,6 +124,9 @@ impl Stream {
             dec,
             skip,
             all: false,
+            queue: VecDeque::new(),
+            queued: 0,
+            finishing: false,
         })
     }
 
@@ -129,6 +145,15 @@ impl Stream {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
+        if self.queued == 0 && self.held() + bytes.len() <= FEED {
+            self.give(bytes);
+        } else {
+            self.queued += bytes.len();
+            self.queue.push_back(bytes.to_vec());
+        }
+    }
+
+    fn give(&mut self, bytes: &[u8]) {
         match &mut self.dec {
             Dec::Mp3(d) => d.push(bytes),
             Dec::Push(d) => d.push(bytes),
@@ -136,8 +161,30 @@ impl Stream {
         }
     }
 
+    /// The decoder topped up from the queue to [`FEED`] (before it is read).
+    fn top_up(&mut self) {
+        while self.held() < FEED
+            && let Some(b) = self.queue.pop_front()
+        {
+            self.queued -= b.len();
+            self.give(&b);
+        }
+        if self.finishing && self.queue.is_empty() {
+            self.finishing = false;
+            self.end_dec();
+        }
+    }
+
     pub fn finish(&mut self) {
         self.all = true;
+        if self.queue.is_empty() {
+            self.end_dec();
+        } else {
+            self.finishing = true;
+        }
+    }
+
+    fn end_dec(&mut self) {
         match &mut self.dec {
             Dec::Mp3(d) => d.finish(),
             Dec::Push(d) => d.finish(),
@@ -156,7 +203,11 @@ impl Stream {
     /// The bytes pushed from now on start at file offset `at` (the answer to `want`).
     pub fn jump(&mut self, at: u64) {
         if let Dec::Push(d) = &mut self.dec {
+            // the bytes before it are of the old place, as the decoder's own
             d.jump(at);
+            self.queue.clear();
+            self.queued = 0;
+            self.finishing = false;
             self.all = false;
         }
     }
@@ -232,6 +283,11 @@ impl Stream {
 
     /// Bytes pushed and not decoded yet.
     pub fn pending(&self) -> usize {
+        self.held() + self.queued
+    }
+
+    /// Of them, those in the decoder.
+    fn held(&self) -> usize {
         match &self.dec {
             Dec::Mp3(d) => d.pending_bytes(),
             Dec::Push(d) => d.pending_bytes(),
@@ -251,19 +307,46 @@ impl Stream {
     /// PCM: up to `dst.len()` samples (stereo, interleaved); fewer: waiting for bytes, or
     /// the end (`ended`).
     pub fn read_pcm(&mut self, dst: &mut [f32]) -> usize {
-        match &mut self.dec {
-            Dec::Mp3(d) => 2 * d.read_stereo(dst),
-            Dec::Push(d) => d.read(dst),
-            Dec::Dsd(_) => 0,
+        self.top_up();
+        loop {
+            let n = match &mut self.dec {
+                Dec::Mp3(d) => 2 * d.read_stereo(dst),
+                Dec::Push(d) => d.read(dst),
+                Dec::Dsd(_) => return 0,
+            };
+            if n > 0 || !self.more() {
+                return n;
+            }
         }
     }
 
     /// DSD: up to `dst.len()` bytes (left and right in turn, the first bit the highest).
     pub fn read_dsd(&mut self, dst: &mut [u8]) -> usize {
-        match &mut self.dec {
-            Dec::Dsd(d) => d.read_raw(dst),
-            _ => 0,
+        self.top_up();
+        loop {
+            let n = match &mut self.dec {
+                Dec::Dsd(d) => d.read_raw(dst),
+                _ => return 0,
+            };
+            if n > 0 || !self.more() {
+                return n;
+            }
         }
+    }
+
+    /// A read gave nothing with [`FEED`] in it: one more piece of the queue (a decoder that
+    /// needs more at once — a picture in a FLAC bigger than that); `false`: none left.
+    fn more(&mut self) -> bool {
+        let Some(b) = self.queue.pop_front() else {
+            return false;
+        };
+        self.queued -= b.len();
+        self.give(&b);
+        if self.finishing && self.queue.is_empty() {
+            self.finishing = false;
+            self.end_dec();
+        }
+        true
     }
 
     pub fn ended(&self) -> bool {
@@ -272,5 +355,53 @@ impl Stream {
             Dec::Push(d) => d.ended(),
             Dec::Dsd(d) => d.ended(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream with all its bytes ahead (as a device that downloads 128 MB ahead) reads
+    /// the same as the decoder given them at once, and the decoder holds at most `FEED`
+    /// and a piece. A DSF from `QS_STREAM_FILE` (none: nothing to check).
+    #[test]
+    fn the_queue_reads_as_the_decoder_and_holds_little() {
+        let Ok(path) = std::env::var("QS_STREAM_FILE") else {
+            return;
+        };
+        let file = std::fs::read(path).unwrap();
+        const PIECE: usize = 1 << 20;
+        let mut s = Stream::new("dsd", Start::default()).unwrap();
+        for b in file.chunks(PIECE) {
+            s.push(b);
+        }
+        s.finish();
+        assert_eq!(s.pending(), file.len());
+        let mut plain = DsdPush::raw_starting_at(0, 0);
+        plain.push(&file);
+        plain.finish();
+        let (mut a, mut b) = (vec![0u8; 65_536], vec![0u8; 65_536]);
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        let mut most = 0;
+        loop {
+            let n = s.read_dsd(&mut a);
+            most = most.max(s.held());
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&a[..n]);
+        }
+        loop {
+            let n = plain.read_raw(&mut b);
+            if n == 0 {
+                break;
+            }
+            want.extend_from_slice(&b[..n]);
+        }
+        assert!(!got.is_empty());
+        assert!(got == want, "{} bytes against {}", got.len(), want.len());
+        assert!(s.ended());
+        assert!(most <= FEED + PIECE, "the decoder held {most}");
     }
 }

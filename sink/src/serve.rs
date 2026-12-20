@@ -67,6 +67,8 @@ const REPORT: Duration = Duration::from_millis(100);
 /// before its bitrate is known — the worklet's numbers.
 const PRIME: f64 = 3.0;
 const PRIME_UNKNOWN: u64 = 100_000;
+/// A stream's stalls in the log: one line, then one summary at most this often.
+const STALL_LOG: Duration = Duration::from_secs(60);
 /// The audio thread's real-time priority (`SCHED_FIFO`).
 const REALTIME: i32 = 45;
 /// Sound written at once: a fiftieth of a second (a pause or a switch waits for no more).
@@ -1004,14 +1006,72 @@ struct Track {
     spare: Option<Spare>,
     size: u64,
     loads: Loads,
-    /// The sound ran out before the end of the file: since when (once said in the log).
-    stalled: Option<Instant>,
+    /// The sound ran out before the end of the file: since when, and the log of it.
+    stalls: Stalls,
+}
+
+/// A stream's stalls in the log: the first said, then at most one a [`STALL_LOG`] with the
+/// ones not said since (how many, how long without sound) — a stream that runs dry again
+/// and again (a live one with no seconds waited for: hundreds a minute) fills no log.
+#[derive(Default)]
+struct Stalls {
+    /// The stall now: since when.
+    since: Option<Instant>,
+    /// When one was last said, and whether the one now was.
+    said: Option<Instant>,
+    loud: bool,
+    unsaid: u32,
+    unsaid_secs: f64,
+}
+
+impl Stalls {
+    /// The sound ran out at `now`: `Some` — say it, with this after (the ones not said).
+    fn dry(&mut self, now: Instant) -> Option<String> {
+        self.since = Some(now);
+        self.loud = self.said.is_none_or(|s| now - s >= STALL_LOG);
+        if !self.loud {
+            self.unsaid += 1;
+            return None;
+        }
+        self.said = Some(now);
+        Some(self.unsaid_line())
+    }
+
+    /// The sound is back at `now`: `Some(seconds)` — say how long it was gone.
+    fn back(&mut self, now: Instant) -> Option<f64> {
+        let a = self.since.take()?;
+        let secs = (now - a).as_secs_f64();
+        if self.loud {
+            Some(secs)
+        } else {
+            self.unsaid_secs += secs;
+            None
+        }
+    }
+
+    /// The ones not said since the last line (and forgets them): `; …` or nothing.
+    fn unsaid_line(&mut self) -> String {
+        if self.unsaid == 0 {
+            return String::new();
+        }
+        let line = format!(
+            "; до этого ещё провалов: {}, без звука {:.1} с",
+            self.unsaid, self.unsaid_secs
+        );
+        self.unsaid = 0;
+        self.unsaid_secs = 0.0;
+        line
+    }
 }
 
 impl Drop for Track {
     fn drop(&mut self) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
+        }
+        let more = self.stalls.unsaid_line();
+        if !more.is_empty() {
+            qlog::warn!("поток {}: в конце{}", self.id, more.trim_start_matches(';'));
         }
         let l = &self.loads;
         if l.pieces > 0 {
@@ -1513,7 +1573,7 @@ impl Player {
                                 spare: None,
                                 size: 0,
                                 loads: Loads::default(),
-                                stalled: None,
+                                stalls: Stalls::default(),
                             },
                         );
                     }
@@ -1815,8 +1875,11 @@ impl Player {
                 // the bytes ran out before the end: a few seconds are waited for again,
                 // and at least one more piece
                 // (not at the start: the page's first piece is a fraction of a second)
-                if t.stalled.is_none() && t.rate > 0 && t.frames() >= u64::from(t.rate) {
-                    t.stalled = Some(Instant::now());
+                if t.stalls.since.is_none()
+                    && t.rate > 0
+                    && t.frames() >= u64::from(t.rate)
+                    && let Some(more) = t.stalls.dry(Instant::now())
+                {
                     let how = match t.fetch_at {
                         Some(a) => {
                             let s = a.elapsed().as_secs_f64().max(0.001);
@@ -1829,7 +1892,7 @@ impl Player {
                         None => "загрузки нет (байты шлёт страница)".into(),
                     };
                     qlog::warn!(
-                        "поток {id}: звук кончился раньше файла, жду {:.0} с звука; {how}",
+                        "поток {id}: звук кончился раньше файла, жду {:.0} с звука; {how}{more}",
                         t.secs
                     );
                 }
@@ -1843,11 +1906,8 @@ impl Player {
         self.waiting = None;
         t.stuck = false;
         t.dry = 0;
-        if let Some(a) = t.stalled.take() {
-            qlog::info!(
-                "поток {id}: звук снова через {:.1} с",
-                a.elapsed().as_secs_f64()
-            );
+        if let Some(secs) = t.stalls.back(Instant::now()) {
+            qlog::info!("поток {id}: звук снова через {secs:.1} с");
         }
         let Some(kind) = t.stream.kind() else { return };
         if let Kind::Dsd { decimation, .. } = kind {
@@ -2309,8 +2369,32 @@ pub fn write_token(file: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAIR_WITHIN, Pairing, local_network, page_origin};
-    use std::time::Instant;
+    use super::{PAIR_WITHIN, Pairing, Stalls, local_network, page_origin};
+    use std::time::{Duration, Instant};
+
+    /// Hundreds of stalls a minute say one line, then one with how many there were.
+    #[test]
+    fn stalls_say_once_a_minute() {
+        let mut st = Stalls::default();
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert_eq!(st.dry(at(0)).as_deref(), Some(""));
+        assert_eq!(st.back(at(100)), Some(0.1));
+        let mut said = 0;
+        for i in 1..300 {
+            if st.dry(at(i * 200)).is_some() {
+                said += 1;
+            }
+            assert_eq!(st.back(at(i * 200 + 50)), None);
+        }
+        assert_eq!(said, 0, "within the minute");
+        let line = st.dry(at(60_000)).unwrap();
+        assert!(line.contains("провалов: 299"), "{line}");
+        assert!(line.contains("без звука 15.0 с"), "{line}");
+        assert_eq!(st.back(at(60_100)), Some(0.1));
+        assert_eq!(st.dry(at(61_000)), None);
+        assert!(st.unsaid_line().contains("провалов: 1"));
+    }
 
     #[test]
     fn the_token_given_once_within_the_hour() {

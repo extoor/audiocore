@@ -41,7 +41,7 @@ quasar-sink play <файл> [--device auto] [--dsd native|dop|pcm|auto]
 - `caps` (пристрій сам або після `--device`, як друкує `devices`) відкриває пристрій на мить (нічого не грає): його формати, канали і які з
   поширених частот він приймає для кожного формату. Зайнятий пристрій — повідомлення, не
   відбирається.
-- `play`: FLAC, WAV, MP3, Ogg Vorbis і Opus, AAC (ADTS, MP4), DSF, DSDIFF і DST. PCM —
+- `play`: FLAC, WAV, MP3, Ogg Vorbis і Opus, AAC (ADTS, LOAS, MP4), DSF, DSDIFF і DST. PCM —
   найширший із `S32_LE`, `S24_LE`, `S24_3LE`, `S16_LE`, який пристрій приймає на частоті
   файлу (ніколи не вужчий за джерело); частота, якої він не приймає, — помилка, а не
   перерахунок. DSD — спершу native (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`

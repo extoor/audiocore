@@ -41,7 +41,7 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
   driver.
 - `caps` (the device bare or after `--device`, as `devices` prints it) opens the device for a moment (nothing plays): its formats, channels, and which
   of the common rates it takes for each format. A busy device is told, not taken.
-- `play`: FLAC, WAV, MP3, Ogg Vorbis and Opus, AAC (ADTS, MP4), DSF, DSDIFF and DST.
+- `play`: FLAC, WAV, MP3, Ogg Vorbis and Opus, AAC (ADTS, LOAS, MP4), DSF, DSDIFF and DST.
   PCM — the widest of `S32_LE`, `S24_LE`, `S24_3LE`, `S16_LE` the device takes at the
   file's rate (never narrower than the source); a rate it does not take is an error, not
   a resampling. DSD — native first (`DSD_U32_BE`, `_U32_LE`, `_U16_BE`, `_U16_LE`, `_U8`

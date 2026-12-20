@@ -122,7 +122,7 @@ impl Stream {
             "flac" => "flac",
             "wav" => "wav",
             "ogg" | "oga" | "opus" => "ogg",
-            "aac" | "m4a" | "m4b" | "mp4" => "aac",
+            "aac" | "m4a" | "m4b" | "mp4" | "loas" | "latm" => "aac",
             "dsf" | "dff" => "dsd",
             _ => return None,
         })

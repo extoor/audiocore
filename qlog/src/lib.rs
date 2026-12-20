@@ -1,12 +1,12 @@
 //! Log lines of the site's programs (podscan, sitegen, siteapp, gopherd), one format:
 //!
 //! ```text
-//! 2026-12-07 21:15:03  ·  скан media: /media
-//! 2026-12-07 21:15:04  !  media/KissFM: пропущено не-аудио: 1
-//! 2026-12-07 21:15:19  ✗  Audius: тренды: таймаут
+//! 2026-12-07 21:15:03 UTC  ·  скан media: /media
+//! 2026-12-07 21:15:04 UTC  !  media/KissFM: пропущено не-аудио: 1
+//! 2026-12-07 21:15:19 UTC  ✗  Audius: тренды: таймаут
 //! ```
 //!
-//! Time in UTC, `·` — news, `!` — a warning, `✗` — an error, `-` — detail (`debug!`, only
+//! Time in UTC (said: ` UTC` after it), `·` — news, `!` — a warning, `✗` — an error, `-` — detail (`debug!`, only
 //! when the level is `debug`: `set_level`). To stderr, one write per line (lines of
 //! different threads don't mix). Coloured with ANSI codes (the time dim,
 //! the sign and a warning's or an error's text in their colour); `NO_COLOR` set to
@@ -97,12 +97,13 @@ pub fn civil_date(days: u64) -> (u64, u64, u64) {
     (yoe + era * 400 + u64::from(m <= 2), m, d)
 }
 
-/// Unix seconds → `YYYY-MM-DD HH:MM:SS` (UTC).
+/// Unix seconds → `YYYY-MM-DD HH:MM:SS UTC`: the zone said, so the time is not read as
+/// someone's local one.
 pub fn stamp(secs: u64) -> String {
     let (y, m, d) = civil_date(secs / 86_400);
     let t = secs % 86_400;
     format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
         t / 3600,
         t / 60 % 60,
         t % 60
@@ -175,11 +176,11 @@ mod tests {
 
     #[test]
     fn stamps_in_utc() {
-        assert_eq!(stamp(0), "1970-01-01 00:00:00");
+        assert_eq!(stamp(0), "1970-01-01 00:00:00 UTC");
         // 2026-12-07 21:15:03 UTC
-        assert_eq!(stamp(1_796_678_103), "2026-12-07 21:15:03");
+        assert_eq!(stamp(1_796_678_103), "2026-12-07 21:15:03 UTC");
         // a leap day
-        assert_eq!(stamp(951_782_400), "2000-02-29 00:00:00");
+        assert_eq!(stamp(951_782_400), "2000-02-29 00:00:00 UTC");
     }
 
     #[test]
@@ -195,7 +196,7 @@ mod tests {
     fn plain_and_coloured() {
         assert_eq!(
             line(Level::Warn, 0, "нет", false),
-            "1970-01-01 00:00:00  !  нет"
+            "1970-01-01 00:00:00 UTC  !  нет"
         );
         let c = line(Level::Error, 0, "сбой", true);
         assert!(c.contains("\x1b[1;31m✗\x1b[0m") && c.ends_with("\x1b[31mсбой\x1b[0m"));

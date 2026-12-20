@@ -1332,6 +1332,9 @@ impl Player {
                     "vis": self.vis.is_some(),
                     // an output may be picked (`output`)
                     "outputs": true,
+                    // a live stream (LOAS, the site's radio) plays here: one stream with no
+                    // length, its bytes by the page
+                    "live": true,
                 }));
                 // as the worklet does first: the engine's version, for the player's About
                 self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));

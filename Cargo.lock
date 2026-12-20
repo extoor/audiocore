@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "qlog"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "quasar-sink"

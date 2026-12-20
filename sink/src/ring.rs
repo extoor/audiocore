@@ -11,7 +11,7 @@
 #![cfg_attr(target_os = "linux", allow(dead_code))] // ALSA: `take`, not `read`
 #![allow(unsafe_code)] // the bytes shared by the two threads
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 /// A writer waiting on a full buffer that the reader leaves untouched this long: the
 /// device is gone (unplugged, taken away).
 const STALLED: Duration = Duration::from_secs(3);
+/// The same before the device has taken its first buffer: one that slept wakes slowly (a
+/// Bluetooth speaker after a while unused: its first call, then three seconds and more
+/// before the next; a Mac, 20.12.2026).
+const WAKING: Duration = Duration::from_secs(10);
 
 pub struct Ring {
     buf: Box<[UnsafeCell<u8>]>,
@@ -61,6 +65,19 @@ impl Ring {
         self.buf.len() as u64
     }
 
+    /// How long the reader may leave the buffer untouched before the device counts as gone:
+    /// longer while it has not taken a whole buffer yet (waking up).
+    fn patience(&self, read: u64) -> Duration {
+        if read < self.len() { WAKING } else { STALLED }
+    }
+
+    fn stalled(&self, waited: Duration) -> anyhow::Error {
+        anyhow::anyhow!(
+            "устройство не брало звук {} с: отключено, занято другой программой или сменило режим (Bluetooth: кто-то открыл его микрофон)",
+            waited.as_secs()
+        )
+    }
+
     /// Frames written and not taken yet.
     pub fn frames(&self) -> u64 {
         let w = self.written.load(Ordering::Acquire);
@@ -91,11 +108,9 @@ impl Ring {
                 // full (started when it filled up): we wait for the reader
                 match stalled {
                     Some((at, since)) if at == r => {
-                        if since.elapsed() > STALLED {
-                            bail!(
-                                "устройство не брало звук {} с: отключено, занято другой программой или сменило режим (Bluetooth: кто-то открыл его микрофон)",
-                                STALLED.as_secs()
-                            );
+                        let wait = self.patience(r);
+                        if since.elapsed() > wait {
+                            return Err(self.stalled(wait));
                         }
                     }
                     _ => stalled = Some((r, Instant::now())),
@@ -211,12 +226,9 @@ impl Ring {
             let r = self.read.load(Ordering::Acquire);
             if r != last.0 {
                 last = (r, Instant::now());
-            } else if last.1.elapsed() > STALLED {
+            } else if last.1.elapsed() > self.patience(r) {
                 self.draining.store(false, Ordering::Release);
-                bail!(
-                    "устройство не брало звук {} с: отключено, занято другой программой или сменило режим (Bluetooth: кто-то открыл его микрофон)",
-                    STALLED.as_secs()
-                );
+                return Err(self.stalled(self.patience(r)));
             }
             std::thread::sleep(nap);
         }
@@ -233,6 +245,14 @@ mod tests {
 
     /// A writer and a reader on two threads: every byte comes out once, in order, the
     /// sound starting only once the buffer was full.
+    #[test]
+    fn a_waking_device_gets_longer() {
+        let ring = Ring::new(4, 1);
+        assert_eq!(ring.patience(0), WAKING);
+        assert_eq!(ring.patience(3), WAKING);
+        assert_eq!(ring.patience(4), STALLED);
+    }
+
     #[test]
     fn bytes_go_through_in_order() {
         let ring = Arc::new(Ring::new(1000, 4));

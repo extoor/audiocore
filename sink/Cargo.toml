@@ -8,7 +8,8 @@ description = "Bit-perfect player output: the engine's sound straight to a DAC (
 
 [dependencies]
 anyhow = "1.0.105"
-# the memory allocator, as in the site's programs (the same on every libc)
+# the memory allocator of small blocks, as in the site's programs (the same on every libc;
+# big ones: the system's, `alloc.rs`)
 dlmalloc = { version = "0.2.14", features = ["global"] }
 # the decoders: only the streaming formats (no synthesis here yet)
 audiocore = { path = "../audiocore", default-features = false, features = ["mp3", "flac", "wav", "dsd", "ogg", "opus", "aac"] }

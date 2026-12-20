@@ -8,10 +8,12 @@
 //! `serve` plays what the site's player sends over the network (its worklet's protocol
 //! on a WebSocket, see `serve`); `play` plays a local file, `caps` tells what a device
 //! takes, `send` plays a local file through a `serve` (a check).
-#![deny(unsafe_code)] // only the outputs allow it (ioctls, CoreAudio, COM), `ring`, `net` and `zone`
+#![deny(unsafe_code)] // only the outputs allow it (ioctls, CoreAudio, COM), `ring`, `net`, `zone` and `alloc`
 
 #[global_allocator]
-static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+static ALLOC: alloc::Alloc = alloc::Alloc;
+
+mod alloc;
 
 #[cfg(target_os = "linux")]
 mod alsa;

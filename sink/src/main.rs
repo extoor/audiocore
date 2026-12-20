@@ -8,7 +8,7 @@
 //! `serve` plays what the site's player sends over the network (its worklet's protocol
 //! on a WebSocket, see `serve`); `play` plays a local file, `caps` tells what a device
 //! takes, `send` plays a local file through a `serve` (a check).
-#![deny(unsafe_code)] // only the outputs allow it (ioctls, CoreAudio, COM), `ring` and `net`
+#![deny(unsafe_code)] // only the outputs allow it (ioctls, CoreAudio, COM), `ring`, `net` and `zone`
 
 #[global_allocator]
 static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
@@ -60,6 +60,7 @@ mod stream;
 #[cfg(windows)]
 mod tray;
 mod vis;
+mod zone;
 
 use anyhow::{Context, Result, bail};
 use device::{DsdMode, DsdWay};
@@ -181,6 +182,8 @@ const SYSTEM_OUTPUT: &str = "hw:0,0";
 const SYSTEM_OUTPUT: &str = "выход системы по умолчанию";
 
 fn main() {
+    // a person's own computer: the log in its local time, with the offset
+    qlog::local_with(zone::offset);
     if let Err(e) = run() {
         qlog::error!("{e:#}");
         std::process::exit(1);

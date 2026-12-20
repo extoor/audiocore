@@ -11,6 +11,94 @@
 //! in turn, at the DSD rate / 16.
 
 use crate::format::Format;
+use audiocore::resample::{Quality, Resampler};
+
+/// PCM at a rate the device does not take, resampled to one it does (the engine's
+/// resampler, `audiocore::resample`: windowed sinc at the ratio's exact phases, f64; the
+/// best quality by default) — not bit for bit. The output goes to the device's integers
+/// from f64 with TPDF dither (the difference of two uniform values of one LSB) at 16 and
+/// 24 bits, none at 32. Output frame k is input time k × from / to: no delay to count.
+pub struct Resampled {
+    rs: Resampler,
+    pub from: u32,
+    pub to: u32,
+    buf: Vec<f64>,
+    /// The dither's generator (xorshift64*).
+    seed: u64,
+}
+
+impl Resampled {
+    pub fn new(from: u32, to: u32, quality: Quality) -> Self {
+        Self {
+            rs: Resampler::with(from, to, quality),
+            from,
+            to,
+            buf: vec![0.0; 2 * 4096],
+            seed: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.rs.quality()
+    }
+
+    /// Interleaved stereo frames in; what they let be made out, in `format`, onto `dst`
+    /// (the filter waits for the input its taps reach ahead).
+    pub fn put(&mut self, src: &[f32], format: Format, dst: &mut Vec<u8>) {
+        self.rs.push(src);
+        self.drain(format, dst);
+    }
+
+    /// No more input: the last frames.
+    pub fn finish(&mut self, format: Format, dst: &mut Vec<u8>) {
+        self.rs.finish();
+        self.drain(format, dst);
+    }
+
+    fn drain(&mut self, format: Format, dst: &mut Vec<u8>) {
+        let width = match format {
+            Format::S16Le => 16,
+            Format::S24Le | Format::S24_3Le => 24,
+            _ => 32,
+        };
+        let full = (1i64 << (width - 1)) as f64;
+        loop {
+            let mut buf = std::mem::take(&mut self.buf);
+            let n = self.rs.read64(&mut buf);
+            for &x in &buf[..2 * n] {
+                let d = if width < 32 { self.tpdf() } else { 0.0 };
+                let v = (x * full + d).round().clamp(-full, full - 1.0) as i64 as i32;
+                put_int(v, format, dst);
+            }
+            self.buf = buf;
+            if n == 0 {
+                break;
+            }
+        }
+    }
+
+    /// One LSB's TPDF dither.
+    fn tpdf(&mut self) -> f64 {
+        let mut next = || {
+            self.seed ^= self.seed >> 12;
+            self.seed ^= self.seed << 25;
+            self.seed ^= self.seed >> 27;
+            (self.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        };
+        next() - next()
+    }
+}
+
+/// A sample, left-aligned in the format's width already, as the device takes it.
+fn put_int(v: i32, format: Format, dst: &mut Vec<u8>) {
+    match format {
+        Format::S16Le => dst.extend_from_slice(&(v as i16).to_le_bytes()),
+        Format::S24_3Le => dst.extend_from_slice(&v.to_le_bytes()[..3]),
+        // 24 bits in the low three bytes, sign-extended
+        Format::S24Le | Format::S32Le => dst.extend_from_slice(&v.to_le_bytes()),
+        _ => unreachable!("not a PCM format"),
+    }
+}
 
 /// An integer sample of `bits` bits from the engine's float (exact up to 24 bits; clamped
 /// at full scale).
@@ -33,14 +121,7 @@ pub fn pcm(src: &[f32], bits: u32, format: Format, dst: &mut Vec<u8>) {
     // device takes
     let keep = if bits == 0 { width } else { bits.min(width) };
     for &x in src {
-        let v = int(x, keep) << (width - keep);
-        match format {
-            Format::S16Le => dst.extend_from_slice(&(v as i16).to_le_bytes()),
-            Format::S24_3Le => dst.extend_from_slice(&v.to_le_bytes()[..3]),
-            // 24 bits in the low three bytes, sign-extended
-            Format::S24Le | Format::S32Le => dst.extend_from_slice(&v.to_le_bytes()),
-            _ => unreachable!("not a PCM format"),
-        }
+        put_int(int(x, keep) << (width - keep), format, dst);
     }
 }
 
@@ -136,6 +217,68 @@ impl Dsd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tone resampled to 16 and 24 bits: the error is the TPDF dither's and rounding's
+    /// (a quarter of an LSB² in all: 87.3 dB below a half-scale sine at 16 bits, 135.4 at
+    /// 24), not more and not less (no dither would be 4.8 dB less); silence stays within
+    /// one LSB.
+    #[test]
+    fn resampled_with_tpdf_dither() {
+        use std::f64::consts::PI;
+        let frames = 48_000;
+        let tone: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let v = (0.5 * (2.0 * PI * 1000.0 * f64::from(i) / 48_000.0).sin()) as f32;
+                [v, v]
+            })
+            .collect();
+        for (format, width, want) in [(Format::S16Le, 16, 87.3), (Format::S24Le, 24, 135.4)] {
+            let mut r = Resampled::new(48_000, 44_100, Quality::Best);
+            let mut b = Vec::new();
+            r.put(&tone, format, &mut b);
+            r.finish(format, &mut b);
+            let step = format.bytes();
+            let full = f64::from(1u32 << (width - 1));
+            let got: Vec<f64> = b
+                .chunks_exact(step)
+                .map(|c| {
+                    let v = match format {
+                        Format::S16Le => i32::from(i16::from_le_bytes([c[0], c[1]])),
+                        _ => i32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    };
+                    f64::from(v) / full
+                })
+                .collect();
+            assert_eq!(got.len() / 2, 44_100);
+            let (mut sig, mut err) = (0f64, 0f64);
+            for i in 4410..39_690 {
+                let want = 0.5 * (2.0 * PI * 1000.0 * i as f64 / 44_100.0).sin();
+                sig += want * want;
+                err += (got[2 * i] - want).powi(2);
+            }
+            let db = 10.0 * (sig / err).log10();
+            assert!(
+                (db - want).abs() < 0.5,
+                "{width} bits: {db:.1} dB, want {want}"
+            );
+
+            let mut r = Resampled::new(48_000, 44_100, Quality::Best);
+            let mut b = Vec::new();
+            r.put(&vec![0.0; 2 * 4800], format, &mut b);
+            r.finish(format, &mut b);
+            let lsb = 1.0 / full;
+            assert!(
+                b.chunks_exact(step).all(|c| {
+                    let v = match format {
+                        Format::S16Le => i32::from(i16::from_le_bytes([c[0], c[1]])),
+                        _ => i32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    };
+                    (f64::from(v) / full).abs() <= lsb
+                }),
+                "{width} bits: silence beyond one LSB"
+            );
+        }
+    }
 
     /// Every 16- and 24-bit value comes back as it was.
     #[test]

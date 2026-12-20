@@ -19,7 +19,7 @@
 
 use crate::dsdview::DsdView;
 use audiocore::dsd::RawPcm;
-use audiocore::resample::Resampler;
+use audiocore::resample::{Quality, Resampler};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
 /// The pieces the audio thread may get ahead of this one by (a fiftieth of a second
@@ -149,7 +149,8 @@ fn run(rx: &Receiver<Piece>, mut out: impl FnMut(Vec<u8>) -> bool) {
                 pos0: p.pos,
                 made: 0,
                 dsd,
-                rs: (to != pcm_rate).then(|| Resampler::new(pcm_rate, to)),
+                // for the analyzer's eyes: the cheapest (90 dB) is plenty
+                rs: (to != pcm_rate).then(|| Resampler::with(pcm_rate, to, Quality::Fast)),
                 out_rate: to,
             });
         }

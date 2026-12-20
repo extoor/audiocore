@@ -503,7 +503,7 @@ GoReleaser без Pro приймає лише теги semver без префі�
 
 Програми для macOS підписуються під час збирання (`sink/deploy/macos-sign.sh`, rcodesign —
 `.github/rcodesign.sh`) власним сертифікатом проєкту, секрет `MACOS_SIGN_PEM` (його ключ і
-сертифікат, PEM): призначена вимога — `identifier "io.github.extoor.quasar-sink" and
+сертифікат, PEM) оточення `macos-sign`, яке дає його лише тегам `sink-v*`: призначена вимога — `identifier "io.github.extoor.quasar-sink" and
 certificate root = H"<його хеш>"` — та сама в кожній версії, випуск без секрету падає.
 Робиться один раз, на Mac (ключ лишається там, у його резервній копії; новий сертифікат — нова
 програма для macOS, ще одне питання):
@@ -513,7 +513,8 @@ umask 077; d=~/.config/quasar-sink-sign; mkdir -p "$d"
 openssl req -x509 -newkey rsa:3072 -nodes -days 7300 -keyout "$d/key.pem" -out "$d/cert.pem" \
   -subj "/CN=Quasar Sink/O=extoor" -addext "basicConstraints=critical,CA:false" \
   -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
-cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM -R extoor/audiocore
+# the environment macos-sign first (Settings → Environments), deployment rule: tag sink-v*
+cat "$d/key.pem" "$d/cert.pem" | gh secret set MACOS_SIGN_PEM --env macos-sign -R extoor/audiocore
 ```
 
 ## Журнал

@@ -6,6 +6,18 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.20.0
+
+- AAC in LOAS/LATM (`.loas`, `latm`): the sync stream DAB+ radio is relayed in. Its config
+  is in the stream, so the 960-sample frames, SBR and PS are told (ADTS cannot say 960);
+  `aac_new` tells it by its first bytes, as ADTS and MP4. Mux versions 0 and 1, one
+  program of one layer, any subframes, payload lengths in bytes; a stream joined in the
+  middle starts at the first frame with the config; seeks as ADTS (by the bitrate, SBR's
+  frames before asked for). The same frames in LOAS and in MP4 decode bit for bit alike.
+- `Config::read`: the AudioSpecificConfig from a bit reader (LATM version 0 gives no
+  length); GASpecificConfig's `extensionFlag3` is read when the extension flag is set.
+- `bitrate` of a stream of 960-sample frames counts 960 a frame, not 1024.
+
 ## 0.19.0
 
 - `dsd::Filter` and `dsd::RawPcm::with`: DSD made PCM with a choice of how the top of the

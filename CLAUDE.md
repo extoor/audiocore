@@ -159,7 +159,10 @@
    сверка — `examples/ffmpeg_compare.rs` (FFmpeg и libvorbis через `$VORBIS_REF`: 131 дБ;
    Opus — libopus через FFmpeg: 71,5–84,4 дБ, SILK побитово);
    AAC-LC — свой декодер (`audiocore/src/aac.rs`, без библиотек; кодовые книги Хаффмана —
-   данными из таблиц PacketVideo, Apache-2.0, уведомление в `aac_tables.rs`): ADTS и MP4
+   данными из таблиц PacketVideo, Apache-2.0, уведомление в `aac_tables.rs`): ADTS, LOAS/LATM
+   (`audiocore/src/latm.rs`, 20.12.2026: поток радио DAB+ из `radiod` сайта — кадры 960 с SBR/PS, конфигурация в
+   потоке; версии 0 и 1, одна программа и слой; с середины — с первого кадра с конфигурацией; перемотка — как ADTS)
+   и MP4
    (`audiocore/src/mp4.rs`: первая дорожка AAC, таблица сэмплов, edit list — бесшовно и
    длительность), так же (`aac_new`, дальше `flac_*`); MP4 просит байты из другого места
    файла (`aac_want` → страница `jump`: `moov` после сэмплов, сэмпл перемотки), перемотка

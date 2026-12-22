@@ -6,6 +6,13 @@ WebAssembly functions (the worklet depends on them), MINOR for new features (for
 functions), PATCH for fixes. The version is the one in `Cargo.toml`; CI checks that this
 file starts with it and that a change to the crate raises it.
 
+## 0.22.0
+
+- `sf2::Font`: a SoundFont in parts for any program with the engine, not only the web page: what a MIDI piece still
+  wants of the file (`want`), its bytes as they come (`give`), a limit of what is kept between the pieces
+  (`Font::keeping`). It was a part of the WebAssembly functions, which use it now; they are the same. A part given is
+  looked up among the samples asked for, not among all the piece's notes again.
+
 ## 0.21.0
 
 - The resampler (`resample::Resampler`) is better and has three qualities

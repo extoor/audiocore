@@ -14,6 +14,7 @@
 )]
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     b.get(at..at + 2)
@@ -395,9 +396,172 @@ pub fn ranges(layout: &Layout, spans: impl IntoIterator<Item = (u32, u32)>) -> V
     out
 }
 
+/// What a piece still wants of a SoundFont ([`Font::want`]).
+pub enum Want {
+    /// These byte ranges of the file, (offset, length) each: give them ([`Font::give`]) and
+    /// ask again.
+    Parts(Vec<(u64, u64)>),
+    /// Nothing: the SoundFont made of what its notes need.
+    Ready(Arc<rustysynth::SoundFont>),
+    /// The file is no SoundFont, or cannot be made to play.
+    Broken,
+}
+
+/// A SoundFont's parts in so far: its head (until its layout is known), its preset tables,
+/// the samples downloaded; kept for the next MIDI pieces.
+#[derive(Default)]
+pub struct Font {
+    head: Vec<u8>,
+    layout: Option<Layout>,
+    pdta: Option<Pdta>,
+    samples: HashMap<usize, Vec<i16>>,
+    /// The samples asked for and not in yet (of all the pieces waiting).
+    asked: BTreeSet<usize>,
+    /// The last SoundFont made, and of which samples.
+    built: Option<(BTreeSet<usize>, Arc<rustysynth::SoundFont>)>,
+    /// Bytes of samples kept at most (`None`: all); past it only the last piece's stay.
+    most: Option<usize>,
+}
+
+impl Font {
+    /// One that keeps at most about `bytes` of samples between the pieces.
+    pub fn keeping(bytes: usize) -> Self {
+        Self {
+            most: Some(bytes),
+            ..Self::default()
+        }
+    }
+
+    /// What a piece of these notes (`midi::Song::notes`) still wants.
+    pub fn want(&mut self, notes: impl IntoIterator<Item = (u32, u32, u8, u8)>) -> Want {
+        let (l, p) = match (&self.layout, &self.pdta) {
+            (None, _) => {
+                return match layout(&self.head) {
+                    Err(0) => Want::Broken,
+                    Err(len) => Want::Parts(vec![(0, (len as u64).max(64 << 10))]),
+                    Ok(_) => unreachable!("the layout is kept once known"),
+                };
+            }
+            (Some(l), None) => return Want::Parts(vec![l.pdta]),
+            (Some(l), Some(p)) => (l, p),
+        };
+        let need = p.needed(notes);
+        let missing: Vec<usize> = need
+            .iter()
+            .copied()
+            .filter(|s| !self.samples.contains_key(s))
+            .collect();
+        let parts = ranges(l, missing.iter().map(|&s| p.span(s)));
+        if !parts.is_empty() {
+            self.asked.extend(missing);
+            return Want::Parts(parts);
+        }
+        // all in: a SoundFont of them (the last one again if the same)
+        if let Some((had, sf)) = &self.built
+            && *had == need
+        {
+            return Want::Ready(Arc::clone(sf));
+        }
+        let data = need
+            .iter()
+            .filter_map(|s| self.samples.get(s).map(|d| (*s, d.clone())))
+            .collect();
+        let Some(sf) = p.build(&data).map(Arc::new) else {
+            return Want::Broken;
+        };
+        if self
+            .most
+            .is_some_and(|m| self.samples.values().map(|d| 2 * d.len()).sum::<usize>() > m)
+        {
+            self.samples.retain(|s, _| need.contains(s));
+        }
+        self.built = Some((need, Arc::clone(&sf)));
+        Want::Ready(sf)
+    }
+
+    /// The file's bytes from `at`: a range [`Self::want`] asked for, whole.
+    pub fn give(&mut self, at: u64, bytes: &[u8]) {
+        let Some(l) = self.layout else {
+            if at == 0 {
+                match layout(bytes) {
+                    Ok(l) => {
+                        self.layout = Some(l);
+                        self.head = Vec::new();
+                    }
+                    Err(_) => self.head = bytes.to_vec(),
+                }
+            }
+            return;
+        };
+        let Some(p) = &self.pdta else {
+            if at == l.pdta.0 {
+                self.pdta = Pdta::new(bytes.to_vec());
+            }
+            return;
+        };
+        // the samples in the range
+        let end = at + bytes.len() as u64;
+        let samples = &mut self.samples;
+        self.asked.retain(|&s| {
+            let (a, b) = p.span(s);
+            let (from, to) = (l.smpl.0 + 2 * u64::from(a), l.smpl.0 + 2 * u64::from(b));
+            if from < at || to > end {
+                return true;
+            }
+            let d = &bytes[(from - at) as usize..(to - at) as usize];
+            let v = d
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
+                .collect();
+            samples.insert(s, v);
+            false
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same font through [`Font`], as a downloader sees it: asked for in parts, twice
+    /// for the same notes (the second time nothing), and kept within its limit.
+    #[test]
+    fn a_font_asks_for_what_it_lacks() {
+        let mut none = Font::default();
+        assert!(matches!(none.want([]), Want::Parts(p) if p == [(0, 64 << 10)]));
+        none.give(0, b"not a SoundFont, whatever its name says");
+        assert!(matches!(none.want([]), Want::Broken));
+
+        let Ok(path) = std::env::var("AUDIOCORE_SF2") else {
+            return;
+        };
+        let file = std::fs::read(&path).unwrap();
+        let mut font = Font::keeping(1);
+        let mut play = |notes: &[(u32, u32, u8, u8)]| {
+            let mut got = 0;
+            loop {
+                match font.want(notes.iter().copied()) {
+                    Want::Parts(parts) => {
+                        for (at, len) in parts {
+                            let to = (at + len).min(file.len() as u64);
+                            font.give(at, &file[at as usize..to as usize]);
+                            got += len;
+                        }
+                    }
+                    Want::Ready(sf) => return (got, sf, font.samples.len()),
+                    Want::Broken => panic!("not a SoundFont"),
+                }
+            }
+        };
+        let (piano, a, kept) = play(&[(0, 0, 60, 100)]);
+        assert!(piano > 0 && (piano as usize) < file.len() / 4 && kept > 0);
+        let (again, b, _) = play(&[(0, 0, 60, 100)]);
+        assert!(again == 0 && Arc::ptr_eq(&a, &b));
+        let (drum, _, kept) = play(&[(128, 0, 36, 100)]);
+        assert!(drum > 0 && kept <= 4, "{kept} samples kept");
+    }
 
     /// A real SoundFont: AUDIOCORE_SF2=path.sf2. Its parts found from its bytes, a piano
     /// note's samples picked, a SoundFont of them alone made and played.

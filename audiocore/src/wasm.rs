@@ -149,7 +149,7 @@ struct State {
     // the SoundFont the next MIDI piece plays on, and the parts of each one in so far
     midi_font: u32,
     #[cfg(feature = "midi")]
-    fonts: Vec<midi_api::Font>,
+    fonts: Vec<crate::sf2::Font>,
     input: Vec<u8>,
     output: Vec<f32>,
     // sample-rate converters of the streams not at the output's rate (see `rs_new`)
@@ -610,9 +610,7 @@ pub extern "C" fn midi_font(n: u32) {
 mod midi_api {
     use super::{Piece, State, with};
     use crate::midi::MidiStream;
-    use crate::sf2::{self, Layout, Pdta};
-    use std::collections::{BTreeSet, HashMap};
-    use std::sync::Arc;
+    use crate::sf2::Want;
 
     /// A MIDI piece and the SoundFont it plays on (`midi_font`).
     pub(super) struct Midi {
@@ -644,18 +642,6 @@ mod midi_api {
         }
     }
 
-    /// A SoundFont's parts in so far: its head (until its layout is known), its preset
-    /// tables, the samples (their spans) downloaded; kept for the next MIDI pieces.
-    #[derive(Default)]
-    pub(super) struct Font {
-        head: Vec<u8>,
-        layout: Option<Layout>,
-        pdta: Option<Pdta>,
-        samples: HashMap<usize, Vec<i16>>,
-        /// The last SoundFont made, and of which samples.
-        built: Option<(BTreeSet<usize>, Arc<rustysynth::SoundFont>)>,
-    }
-
     /// What MIDI piece `h` still needs of its SoundFont: the count of byte ranges written to
     /// the words buffer, an (offset, length) pair each; 0: nothing, it plays (or is no
     /// MIDI). The page downloads them, hands each over (`midi_give`) and asks again.
@@ -679,40 +665,15 @@ mod midi_api {
             }
             let n = *n as usize;
             if fonts.len() <= n {
-                fonts.resize_with(n + 1, Font::default);
+                fonts.resize_with(n + 1, crate::sf2::Font::default);
             }
-            let font = &mut fonts[n];
-            let ranges: Vec<(u64, u64)> = match (&font.layout, &font.pdta) {
-                (None, _) => match sf2::layout(&font.head) {
-                    Err(0) => return 0, // not a SoundFont: it stays silent
-                    Err(len) => vec![(0, (len as u64).max(64 << 10))],
-                    Ok(_) => unreachable!("the layout is kept once known"),
-                },
-                (Some(l), None) => vec![l.pdta],
-                (Some(l), Some(p)) => {
-                    let need = p.needed(m.song().notes());
-                    let missing = need.iter().filter(|s| !font.samples.contains_key(s));
-                    let ranges = sf2::ranges(l, missing.map(|&s| p.span(s)));
-                    if ranges.is_empty() {
-                        // all in: a SoundFont of them (the last one again if the same)
-                        let sf = match &font.built {
-                            Some((had, sf)) if *had == need => Arc::clone(sf),
-                            _ => {
-                                let data = need
-                                    .iter()
-                                    .filter_map(|s| font.samples.get(s).map(|d| (*s, d.clone())))
-                                    .collect();
-                                let Some(sf) = p.build(&data) else { return 0 };
-                                let sf = Arc::new(sf);
-                                font.built = Some((need, Arc::clone(&sf)));
-                                sf
-                            }
-                        };
-                        m.set_soundfont(&sf);
-                        return 0;
-                    }
-                    ranges
+            let ranges = match fonts[n].want(m.song().notes()) {
+                Want::Parts(ranges) => ranges,
+                Want::Ready(sf) => {
+                    m.set_soundfont(&sf);
+                    return 0;
                 }
+                Want::Broken => return 0, // it stays silent
             };
             words.clear();
             for (at, len) in &ranges {
@@ -737,47 +698,13 @@ mod midi_api {
             let Some(Some(p)) = trackers.get_mut(h as usize) else {
                 return;
             };
-            let Some(Midi { stream: m, font: n }) = p.midi() else {
+            let Some(Midi { font: n, .. }) = p.midi() else {
                 return;
             };
-            let Some(font) = fonts.get_mut(*n as usize) else {
-                return;
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bytes
-            let at = at.max(0.0) as u64;
-            let bytes = &input[..(len as usize).min(input.len())];
-            let Some(l) = font.layout else {
-                if at == 0 {
-                    font.head = bytes.to_vec();
-                    if let Ok(l) = sf2::layout(&font.head) {
-                        font.layout = Some(l);
-                        font.head = Vec::new();
-                    }
-                }
-                return;
-            };
-            let Some(p) = &font.pdta else {
-                if at == l.pdta.0 {
-                    font.pdta = Pdta::new(bytes.to_vec());
-                }
-                return;
-            };
-            // the samples in the range
-            let end = at + bytes.len() as u64;
-            for s in p.needed(m.song().notes()) {
-                let (a, b) = p.span(s);
-                let (from, to) = (l.smpl.0 + 2 * u64::from(a), l.smpl.0 + 2 * u64::from(b));
-                if from >= at && to <= end && !font.samples.contains_key(&s) {
-                    #[allow(clippy::cast_possible_truncation)] // within the range
-                    let d = &bytes[(from - at) as usize..(to - at) as usize];
-                    let v = d
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|c| i16::from_le_bytes(*c))
-                        .collect();
-                    font.samples.insert(s, v);
-                }
+            if let Some(font) = fonts.get_mut(*n as usize) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bytes
+                let at = at.max(0.0) as u64;
+                font.give(at, &input[..(len as usize).min(input.len())]);
             }
         });
     }

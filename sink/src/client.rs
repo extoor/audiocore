@@ -21,6 +21,8 @@ pub struct Options {
     pub token: String,
     /// A pause: at this second, for that many.
     pub pause: Option<(f64, f64)>,
+    /// The output picked, as a page picks it (`output`).
+    pub output: Option<String>,
 }
 
 pub fn send(o: &Options) -> Result<()> {
@@ -76,6 +78,9 @@ pub fn send(o: &Options) -> Result<()> {
                     && Instant::now() < deadline => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    if let Some(out) = &o.output {
+        text(&mut ws, &json!({ "t": "output", "id": out }))?;
     }
     text(&mut ws, &json!({ "t": "open", "id": id, "kind": kind }))?;
     let mut piece = vec![0u8; PIECE + 4];

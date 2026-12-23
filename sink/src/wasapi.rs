@@ -21,8 +21,9 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_OBJECT_0
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE,
     AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_SHAREMODE_EXCLUSIVE,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, IAudioClient, IAudioRenderClient,
-    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
+    IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
     WAVEFORMATEXTENSIBLE_0, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -33,7 +34,7 @@ use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
     WaitForSingleObject,
 };
-use windows::core::{GUID, HSTRING, PWSTR, w};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, implement, w};
 
 /// The device when none is named: the system's default output.
 pub const DEFAULT: &str = "default";
@@ -119,6 +120,52 @@ pub fn list() -> Vec<Listed> {
             })
             .collect()
     }
+}
+
+/// The system's news of its endpoints.
+#[implement(IMMNotificationClient)]
+struct News(Box<dyn Fn() + Send + Sync>);
+
+impl IMMNotificationClient_Impl for News_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        (self.0)();
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        (self.0)();
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        (self.0)();
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if (flow, role) == (eRender, eConsole) {
+            (self.0)();
+        }
+        Ok(())
+    }
+    /// Volumes, names, formats: many, and none of them ours.
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Calls `f` when an endpoint comes or goes, or another becomes the default (often several
+/// times for one), for the program's life: on a thread of the system's.
+pub fn watch(f: impl Fn() + Send + Sync + 'static) -> Result<()> {
+    let e = enumerator()?;
+    let news: IMMNotificationClient = News(Box::new(f)).into();
+    // SAFETY: COM calls on live objects
+    unsafe { e.RegisterEndpointNotificationCallback(&news) }.context("WASAPI: новости выходов")?;
+    // both live as long as the program: the news stop with the enumerator
+    std::mem::forget((e, news));
+    Ok(())
 }
 
 /// `default`, an endpoint id, or a part of a device's name (any case) → its endpoint id.
@@ -371,11 +418,16 @@ fn render(
     while !sh.stop.load(Ordering::Acquire) {
         // SAFETY: our event
         if unsafe { WaitForSingleObject(event, 500) } != WAIT_OBJECT_0 {
+            // an endpoint that is gone sends no events: it is asked
+            // SAFETY: a COM call on our client
+            if unsafe { c.GetCurrentPadding() }.is_err() {
+                break;
+            }
             continue;
         }
         // SAFETY: a buffer of `frames` frames, ours until released
         let Ok(p) = (unsafe { rc.GetBuffer(frames) }) else {
-            // the device is gone (unplugged, invalidated): the writer finds it stalled
+            // the device is gone (unplugged, invalidated)
             break;
         };
         // SAFETY: as above, `want` bytes
@@ -391,6 +443,7 @@ fn render(
             break;
         }
     }
+    sh.ring.die();
     // SAFETY: our client, event and MMCSS registration, each let go once
     unsafe {
         let _ = c.Stop();

@@ -20,7 +20,7 @@
 
 use crate::device::{self, DsdMode, DsdWay, Out};
 use crate::fetch;
-use crate::format::Busy;
+use crate::format::{Busy, Listed, Stuck};
 use crate::hw::{self, Pcm};
 use crate::out;
 use crate::relay;
@@ -117,6 +117,8 @@ enum Event {
     FetchDone(u64, u32, u32, fetch::Done),
     /// A piece of the sound for the controller's analyzer (see `vis`).
     Vis(Vec<u8>),
+    /// An output came or went, or another is the system's default (`hw::watch`).
+    Outputs,
     Gone(u64),
 }
 
@@ -302,6 +304,14 @@ pub fn serve(o: Options) -> Result<()> {
     player.realtime = o.realtime;
     player.resample = o.resample;
     player.dump_rate = o.dump_rate;
+    let able = (o.dsd.mode, player.vis.is_some());
+    if o.dump.is_none() {
+        let tx = tx.clone();
+        // full: the thread has much to do, and the same news on its way as a rule
+        if let Err(e) = hw::watch(move || drop(tx.try_send(Event::Outputs))) {
+            qlog::warn!("новые выходы замечаются только с новым треком или после паузы: {e:#}");
+        }
+    }
     let dump = o.dump.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -385,7 +395,9 @@ pub fn serve(o: Options) -> Result<()> {
                         crate::page::Kind::Socket => {}
                     }
                 }
-                match connection(conn, n, &tx, &token, &me, auto, &store, &sites, pending) {
+                match connection(
+                    conn, n, &tx, &token, &me, auto, &store, &sites, able, pending,
+                ) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
                 }
@@ -597,6 +609,8 @@ fn connection(
     auto_token: Option<Arc<Pairing>>,
     store: &Arc<relay::Store>,
     sites: &crate::sites::Sites,
+    // what the hello says: the DSD mode, the sound back for the analyzer
+    able: (DsdMode, bool),
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
@@ -837,14 +851,46 @@ fn connection(
         }
     };
     drop(pending);
-    qlog::info!("{peer}: пульт подключён");
+    qlog::info!(
+        "{peer}: пульт подключён{}",
+        site.as_ref()
+            .map_or_else(String::new, |s| format!(", сайт {s}"))
+    );
     let (otx, orx) = mpsc::channel();
+    for m in greeting(able.0, able.1, site.is_some()) {
+        let _ = otx.send(Message::text(m.to_string()));
+    }
     tx.send(Event::Hello(n, otx, site))
         .map_err(|_| anyhow!("поток звука остановлен"))?;
     ws.get_mut().set_read_timeout(Some(POLL))?;
     let r = pump(&mut ws, n, tx, &orx);
     let _ = tx.send(Event::Gone(n));
     r
+}
+
+/// The answer to a controller's hello, by its connection's own thread: the audio thread may
+/// be at a DAC that takes its time to start, and a page left without it goes away.
+fn greeting(dsd: DsdMode, vis: bool, site: bool) -> [Value; 2] {
+    [
+        json!({
+            "t": "hello",
+            "version": env!("CARGO_PKG_VERSION"),
+            "dsd": dsd.name(),
+            // the stream's bytes by a link, from its site (`fetch`)
+            "fetch": site,
+            // the sound back for the analyzer (`vis`)
+            "vis": vis,
+            // an output may be picked (`output`)
+            "outputs": true,
+            // a live stream (LOAS, the site's radio) plays here: one stream with no
+            // length, its bytes by the page
+            "live": true,
+            // the short name to show for the device (`alias`), if it has one
+            "alias": crate::alias::get(),
+        }),
+        // as the worklet does first: the engine's version, for the player's About
+        json!({ "t": "engine", "version": audiocore::VERSION }),
+    ]
 }
 
 /// Moves messages both ways until either side is gone.
@@ -1265,6 +1311,42 @@ impl Dev {
     }
 }
 
+impl Drop for Dev {
+    fn drop(&mut self) {
+        device::auto_plays(None);
+    }
+}
+
+/// An output as it was listed.
+#[derive(PartialEq, Eq)]
+struct Seen {
+    path: String,
+    name: String,
+    usb: bool,
+}
+
+fn seen(list: &[Listed]) -> Vec<Seen> {
+    list.iter()
+        .filter_map(|l| {
+            Some(Seen {
+                path: hw::device_path(&l.spec).ok()?,
+                name: l.name.clone(),
+                usb: l.usb,
+            })
+        })
+        .collect()
+}
+
+/// After the news of an output, before it is looked at: they come in a bunch.
+const SETTLED: Duration = Duration::from_millis(300);
+/// Between the tries of a DAC that does not open yet; then the sound stays where it is.
+const MOVES: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
 struct Player {
     /// The device as named (`--device`: `auto`, `hw:CARD=DAC,DEV=0` …), the output the
     /// controller picked instead (one of `hw::list`), and the device's file when last opened.
@@ -1299,6 +1381,18 @@ struct Player {
     paused: bool,
     gapless: bool,
     dev: Option<Dev>,
+    /// The outputs as last looked at (`look`), and when to look again: the news come in
+    /// a bunch, and a DAC just plugged in is not ready at once.
+    outputs: Vec<Seen>,
+    look: Option<Instant>,
+    looks: usize,
+    /// The output to open whatever `auto` says: the last move did not come off.
+    pin: Option<String>,
+    /// The output it played on is gone, and it plays on where the system does.
+    astray: bool,
+    /// The output that did not start: not tried again until something is plugged in or out,
+    /// or the listener picks another.
+    dead: Option<String>,
     /// How the device is opened for each kind of stream (asking it takes it a moment).
     memo: HashMap<Kind, Out>,
     /// What a pause cut off: played first when the sound goes on (in the same format).
@@ -1354,6 +1448,12 @@ impl Player {
             paused: false,
             gapless: true,
             dev: None,
+            outputs: Vec::new(),
+            look: None,
+            looks: 0,
+            pin: None,
+            astray: false,
+            dead: None,
             memo: HashMap::new(),
             refeed: Vec::new(),
             refeed_out: None,
@@ -1368,6 +1468,9 @@ impl Player {
     }
 
     fn run(&mut self, rx: &Receiver<Event>) {
+        if self.dump.is_none() {
+            self.outputs = seen(&hw::list());
+        }
         loop {
             // nothing to write: wait for a message (or the time to report, to let the
             // device go)
@@ -1385,6 +1488,9 @@ impl Player {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
+            }
+            if self.look.is_some_and(|at| Instant::now() >= at) {
+                self.look();
             }
             self.step();
             self.report();
@@ -1425,6 +1531,8 @@ impl Player {
             Event::Hello(n, tx, site) => {
                 if self.ctl.is_some() {
                     qlog::info!("новый пульт: прежний отключён");
+                    // not a connection broken: another page plays now, this one is to stay quiet
+                    self.send(&json!({ "t": "taken" }));
                 }
                 self.stop();
                 // the device may have changed meanwhile
@@ -1433,26 +1541,10 @@ impl Player {
                 self.site = site;
                 // a new controller says its own output, if any
                 self.chosen = None;
+                self.pin = None;
+                self.astray = false;
                 self.said = None;
                 self.said_resample = None;
-                self.send(&json!({
-                    "t": "hello",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "dsd": self.mode.mode.name(),
-                    // the stream's bytes by a link, from its site (`fetch`)
-                    "fetch": self.site.is_some(),
-                    // the sound back for the analyzer (`vis`)
-                    "vis": self.vis.is_some(),
-                    // an output may be picked (`output`)
-                    "outputs": true,
-                    // a live stream (LOAS, the site's radio) plays here: one stream with no
-                    // length, its bytes by the page
-                    "live": true,
-                    // the short name to show for the device (`alias`), if it has one
-                    "alias": crate::alias::get(),
-                }));
-                // as the worklet does first: the engine's version, for the player's About
-                self.send(&json!({ "t": "engine", "version": audiocore::VERSION }));
             }
             // ours, or none is there (found gone while sending: `lost`) — all it played stops
             Event::Gone(n) if ours(n, &self.ctl) || self.ctl.is_none() => {
@@ -1462,6 +1554,10 @@ impl Player {
             }
             Event::Cmd(n, c) if ours(n, &self.ctl) => self.command(c),
             Event::Data(n, id, b) if ours(n, &self.ctl) => self.data(id, &b),
+            Event::Outputs => {
+                self.look = Some(Instant::now() + SETTLED);
+                self.looks = 0;
+            }
             Event::Vis(f) => {
                 if self.vis_on
                     && let Some((_, tx)) = &self.ctl
@@ -2003,6 +2099,11 @@ impl Player {
         let refeed = std::mem::take(&mut self.refeed);
         let r = d.write(&refeed).and_then(|()| d.write(&self.bytes));
         if let Err(e) = r {
+            // pulled out: the sound goes on, on the system's output (less than half a second
+            // of it, what the DAC held, is lost)
+            if self.gone() {
+                return;
+            }
             qlog::error!("ЦАП: {e:#}");
             crate::status::set(crate::status::Status::Error(format!("{e:#}")));
             self.send(&json!({ "t": "error", "id": id, "message": format!("ЦАП: {e:#}") }));
@@ -2052,11 +2153,212 @@ impl Player {
         }
     }
 
+    /// An output came or went: said in the log; what plays moves to the output it is meant
+    /// for, once that one can be opened.
+    fn look(&mut self) {
+        self.look = None;
+        let list = hw::list();
+        let now = seen(&list);
+        for o in now.iter().filter(|o| !self.outputs.contains(o)) {
+            qlog::info!(
+                "появился выход: {}{}",
+                o.name,
+                if o.usb { " (USB)" } else { "" }
+            );
+        }
+        for o in self.outputs.iter().filter(|o| !now.contains(o)) {
+            qlog::info!("пропал выход: {}", o.name);
+        }
+        if now != self.outputs {
+            self.outputs = now;
+            // another card may come under the same name (Linux numbers them); an open one is
+            // what it was
+            if self.dev.is_none() {
+                self.memo.clear();
+            }
+            self.pin = None;
+            self.dead = None;
+        }
+        if self.path.is_empty() {
+            return;
+        }
+        if !list.iter().any(|l| device::is(l, &self.path)) {
+            self.gone();
+            return;
+        }
+        let Some((path, name)) = self.meant(&list) else {
+            return;
+        };
+        if path == self.path {
+            return;
+        }
+        // nothing plays: the next sound finds it by itself
+        let kind = self
+            .cur
+            .and_then(|id| self.tracks.get(&id))
+            .and_then(|t| t.stream.kind());
+        let (Some(kind), true) = (kind, self.dev.is_some()) else {
+            return;
+        };
+        // it is asked while the sound goes on where it is
+        let (way, resample) = self.ways(false);
+        if let Err(e) = device::choose(&path, kind, way, resample) {
+            match MOVES.get(self.looks) {
+                Some(wait) => {
+                    self.looks += 1;
+                    self.look = Some(Instant::now() + *wait);
+                    qlog::info!("{name}: ещё не готов ({e:#})");
+                }
+                None => {
+                    qlog::warn!("{name}: не открывается, играю дальше на прежнем выходе: {e:#}");
+                    self.pin = Some(self.path.clone());
+                }
+            }
+            return;
+        }
+        qlog::info!(
+            "перехожу на {name}: {}",
+            if self.astray {
+                "выход снова здесь"
+            } else {
+                "подключён"
+            }
+        );
+        // what the old one holds plays out: nothing is lost
+        self.flush_rs();
+        if let Some(d) = self.dev.take() {
+            d.close(true);
+        }
+        self.conv = out::Dsd::new();
+        self.memo.clear();
+        let before = std::mem::replace(&mut self.astray, false);
+        let was = std::mem::take(&mut self.path);
+        if let Err(e) = self.device(kind) {
+            qlog::warn!("{name}: не открывается, играю дальше на прежнем выходе: {e:#}");
+            self.memo.clear();
+            self.astray = before;
+            self.pin = Some(was);
+        }
+    }
+
+    /// The output it is meant to play on, of those there: the one picked; by `auto` a USB
+    /// one, else the system's default. `None`: where it plays is right (`auto` leaves no USB
+    /// output for another), or the one picked is not there.
+    fn meant(&self, list: &[Listed]) -> Option<(String, String)> {
+        let spec = self.chosen.as_deref().unwrap_or(&self.spec);
+        let l = if spec != device::AUTO {
+            let path = hw::device_path(spec).ok()?;
+            list.iter().find(|l| device::is(l, &path))?
+        } else if list.iter().any(|l| l.usb && device::is(l, &self.path)) {
+            return None;
+        } else {
+            device::auto_of(list).or_else(|| {
+                list.iter()
+                    .find(|l| l.default)
+                    .filter(|_| hw::follows(&self.path))
+            })?
+        };
+        let path = hw::device_path(&l.spec).ok()?;
+        (self.dead.as_ref() != Some(&path)).then(|| (path, l.name.clone()))
+    }
+
+    /// Whether the output it played on is no longer there: then it is let go, and the next
+    /// piece of sound opens the system's (`path_now`).
+    fn gone(&mut self) -> bool {
+        let there = || hw::list().iter().any(|l| device::is(l, &self.path));
+        // an error may come before the system takes it off its list
+        for wait in [0, 50, 100, 200, 400] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if !there() {
+                let name = self.outputs.iter().find(|o| o.path == self.path);
+                let name = name.map_or(self.path.as_str(), |o| &o.name);
+                if let Some(mut d) = self.dev.take() {
+                    qlog::warn!("{name}: отключён, играю дальше на выходе системы");
+                    d.tail.clear();
+                    d.close(false);
+                }
+                self.astray = true;
+                self.path.clear();
+                self.memo.clear();
+                self.pin = None;
+                self.refeed.clear();
+                self.rs = None;
+                self.conv = out::Dsd::new();
+                // its going is said in the log, and a DAC back at once is seen
+                self.look = Some(Instant::now() + SETTLED);
+                self.looks = 0;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The path to open: the one picked, or what `auto` finds — and that too while the one
+    /// picked is not there.
+    fn path_now(&self) -> Result<String> {
+        if let Some(p) = &self.pin {
+            return Ok(p.clone());
+        }
+        let picked = self.chosen.as_deref().unwrap_or(&self.spec);
+        match device::path(picked) {
+            Err(_) if self.chosen.is_some() || self.astray => device::auto(self.dead.as_deref()),
+            Ok(p) if self.dead.as_ref() == Some(&p) => device::auto(Some(&p)),
+            // a path made of numbers (Linux) is not looked up
+            Ok(p) if self.astray && !hw::list().iter().any(|l| device::is(l, &p)) => {
+                device::auto(None)
+            }
+            r => r,
+        }
+    }
+
+    /// How DSD goes out and PCM is resampled. `astray`: on an output nobody picked, which is
+    /// no DAC as a rule — DoP there is loud noise, so DSD is made PCM.
+    fn ways(&self, astray: bool) -> (DsdWay, device::Resample) {
+        let mut way = self.said.unwrap_or(self.mode);
+        if astray {
+            way.mode = DsdMode::Pcm;
+        }
+        (way, self.said_resample.unwrap_or(self.resample))
+    }
+
     /// The device opened for `kind` (as it is, or anew: another format plays out first).
+    /// The system's output, right after the DAC is gone: a few tries, it may not be its
+    /// default yet.
     fn device(&mut self, kind: Kind) -> Result<Out> {
+        let mut r = self.opened(kind);
+        // there, and does not run: the sound goes on without it, and the page says why
+        if let Err(e) = &r
+            && e.downcast_ref::<Stuck>().is_some()
+            && self.dead.is_none()
+        {
+            qlog::warn!("{e:#}; играю на выходе системы");
+            let name = self.outputs.iter().find(|o| o.path == self.path);
+            let name = name.map_or_else(|| self.path.clone(), |o| o.name.clone());
+            self.send(&json!({
+                "t": "notice",
+                "message": format!("{name} не отвечает: отключите его и подключите снова. Пока играю на выходе системы."),
+            }));
+            self.dead = Some(std::mem::take(&mut self.path));
+            self.astray = true;
+            self.memo.clear();
+            r = self.opened(kind);
+        }
+        for _ in 0..4 {
+            if r.is_ok() || !self.astray || self.dev.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            self.path.clear();
+            self.memo.clear();
+            r = self.opened(kind);
+        }
+        r
+    }
+
+    fn opened(&mut self, kind: Kind) -> Result<Out> {
         // looked up when opening (listing the outputs costs; an open device stays the same)
         if self.dump.is_none() && self.dev.is_none() {
-            let path = crate::device::path(self.chosen.as_deref().unwrap_or(&self.spec))?;
+            let path = self.path_now()?;
             // another card under the name: what it takes is asked anew
             if path != self.path {
                 qlog::info!("устройство: {path}");
@@ -2067,10 +2369,8 @@ impl Player {
         let out = match self.memo.get(&kind) {
             Some(&o) => o,
             None => {
-                let (way, resample) = (
-                    self.said.unwrap_or(self.mode),
-                    self.said_resample.unwrap_or(self.resample),
-                );
+                let usb = self.outputs.iter().any(|o| o.usb && o.path == self.path);
+                let (way, resample) = self.ways(self.astray && !usb);
                 let o = if self.dump.is_some() {
                     device::assume(kind, way, self.dump_rate, resample)?
                 } else {
@@ -2140,7 +2440,13 @@ impl Player {
             // PCM resampled (not bit for bit): the stream's rate and the resampler's quality
             "from": out.from.map(|(r, _)| r),
             "resample": out.from.map(|(_, q)| q.name()),
+            // the output it is, by its name
+            "output": self.outputs.iter().find(|o| o.path == self.path).map(|o| &o.name),
         }));
+        // what auto plays on, for the player's list of outputs
+        if self.dump.is_none() && self.chosen.is_none() {
+            device::auto_plays(Some(self.path.clone()));
+        }
         self.dev = Some(Dev {
             target,
             out,
@@ -2196,6 +2502,9 @@ impl Player {
         let id = if ok { id } else { None };
         if id != self.chosen {
             self.chosen = id;
+            self.pin = None;
+            self.astray = false;
+            self.dead = None;
             self.memo.clear();
             if self.dev.is_some() {
                 self.pause();
@@ -2323,10 +2632,12 @@ fn outputs(chosen: Option<&str>) -> Value {
                 .map(|k| (k.1.clone(), k.2.clone())),
         }
     };
-    // what auto plays on: a USB output, the system's default — or, with neither (the
+    // what auto plays on now; nothing open: a USB output, the system's default — or, with neither (the
     // default playing in CoreAudio's hog mode has no default then: the player's "auto"
     // was left without its name), the one auto took last
-    let auto = device::auto_of(&list)
+    let auto = device::auto_now()
+        .and_then(|p| list.iter().find(|l| device::is(l, &p)))
+        .or_else(|| device::auto_of(&list))
         .or_else(|| list.iter().find(|l| l.default))
         .map(|l| l.spec.clone())
         .or_else(|| device::last_auto().filter(|s| list.iter().any(|l| &l.spec == s)));

@@ -21,11 +21,31 @@ pub fn path(spec: &str) -> Result<String> {
     if spec != AUTO {
         return hw::device_path(spec);
     }
-    let found = match auto_of(&hw::list()) {
+    auto(None)
+}
+
+/// The path `auto` finds, but never `skip` (a device that does not run).
+pub fn auto(skip: Option<&str>) -> Result<String> {
+    let mut list = hw::list();
+    if let Some(skip) = skip {
+        list.retain(|l| !is(l, skip));
+        // the system's default may be the very one
+        if !list.iter().any(|l| l.usb || l.default) {
+            return list
+                .first()
+                .context("другого выхода нет")
+                .and_then(|l| hw::device_path(&l.spec));
+        }
+    }
+    let found = match auto_of(&list) {
         Some(l) => hw::device_path(&l.spec),
         // the system's default: none while we hold it (CoreAudio's hog mode leaves the
-        // system without a default output) — then the one auto took before
-        None => hw::device_path(hw::DEFAULT).or_else(|e| last_auto().ok_or(e)),
+        // system without a default output) — then the one auto took before, if it is there
+        None => hw::device_path(hw::DEFAULT).or_else(|e| {
+            last_auto()
+                .filter(|p| list.iter().any(|l| is(l, p)))
+                .ok_or(e)
+        }),
     };
     if let Ok(p) = &found {
         *LAST_AUTO
@@ -52,6 +72,28 @@ pub fn auto_of(list: &[Listed]) -> Option<&Listed> {
     list.iter()
         .find(|l| l.usb && l.default)
         .or_else(|| list.iter().find(|l| l.usb))
+}
+
+/// Whether `l` is what the output at `path` is listed as.
+pub fn is(l: &Listed, path: &str) -> bool {
+    hw::device_path(&l.spec).is_ok_and(|p| p == path)
+}
+
+/// The output `auto` plays on now (its path), while it is open: `auto_of` may say another
+/// one meanwhile.
+static AUTO_NOW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn auto_plays(path: Option<String>) {
+    *AUTO_NOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+}
+
+pub fn auto_now() -> Option<String> {
+    AUTO_NOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// The device's buffer and its periods.

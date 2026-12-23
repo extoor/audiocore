@@ -43,6 +43,18 @@ pub fn takes(path: &str, format: Format, channels: u32, rate: u32) -> Result<boo
     }
 }
 
+/// Calls `f` when an endpoint comes or goes, or another becomes the default. An ASIO
+/// driver is no device: it is there whether its DAC is or not.
+pub fn watch(f: impl Fn() + Send + Sync + 'static) -> Result<()> {
+    wasapi::watch(f)
+}
+
+/// Whether the output at `path` leaves the system's default as it is while it plays, so
+/// that `auto` may follow another default.
+pub fn follows(_path: &str) -> bool {
+    true
+}
+
 /// The outputs' own threads have their priority (MMCSS, the driver's).
 pub fn realtime(_prio: i32) -> bool {
     true

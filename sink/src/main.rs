@@ -148,7 +148,7 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       (общая или гостевая сеть)
   quasar-sink token --new [<файл>]
       новый токен спаривания в файл (только владельцу)
-  quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>]
+  quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>] [--output <выход>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink service start [ключи serve] | stop | restart | status
       macOS: tray службой пользователя (launchd) — при входе в систему, перезапуск,
@@ -643,12 +643,13 @@ fn send(args: &[String]) -> Result<()> {
     let mut url = None;
     let mut file = None;
     let mut token_file = defaults::token_file();
-    let mut pause = None;
+    let (mut pause, mut output) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
         match a.as_str() {
             "--token-file" => token_file = value()?.clone(),
+            "--output" => output = Some(value()?.clone()),
             "--pause" => {
                 let v = value()?;
                 let (at, len) = v.split_once(',').context("--pause <с>,<с>")?;
@@ -664,5 +665,6 @@ fn send(args: &[String]) -> Result<()> {
         file: file.context("нужен файл")?,
         token: serve::read_token(&token_file)?,
         pause,
+        output,
     })
 }

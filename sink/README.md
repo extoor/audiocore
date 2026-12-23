@@ -25,7 +25,7 @@ quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--mdns <name>|auto|off] [--alias <name>] [--resample best|high|fast|never]
                   [--dump <file> [--realtime] [--dump-rate <Hz>]]
 quasar-sink token --new [<file>]
-quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>]
+quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>] [--output <output>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
 quasar-sink caps [[--device] hw:CARD=DAC,DEV=0]
@@ -37,6 +37,12 @@ quasar-sink play <file> [--device auto] [--dsd native|dop|pcm|auto]
 - `--device auto` (the default): a USB output — the system's default one if it is USB, else the first —, else
   the system's default (Linux: `hw:0,0`); looked up anew at each opening, so a DAC switched on or
   plugged in later is taken without a restart. Several USB DACs, or a DAC on I2S — name it.
+- Plugged in and out while music plays (0.19.0): with `auto` the sound moves to a USB DAC as soon
+  as it is plugged in, from its place; a DAC pulled out — also one picked by hand — and the sound
+  goes on where the system plays (another USB output, else its default one; DSD there as PCM, never DoP),
+  and back once the DAC is there again. The system tells of its outputs itself (CoreAudio's and
+  Windows's notifications, inotify on `/dev/snd`): nothing is asked by a timer. An ASIO driver does not
+  say that its DAC is gone: the player pauses with the driver's error.
 - `devices` lists the outputs and what `--device` takes to name each (USB ones marked).
   Linux: `hw:CARD=<id>,DEV=<n>`; macOS: the device's UID, `default` or a part of its name;
   Windows: the endpoint's id, `default`, a part of its name, or `asio:<driver>` for an ASIO
@@ -104,7 +110,9 @@ computer, and a closed section's file by a link the site signs for the visitor.
   bytes. Besides the worklet's: `{ "t": "hello", "token" }` first (answered with `hello` —
   the program's version — and `engine`, or `denied` and the connection closed), and
   `{ "t": "out", "format", "rate", "dop" }` when the device is opened (the player's
-  `Out:` line). An `error` may carry `busy`: the program holding the device.
+  `Out:` line; `output`, 0.19.0: its name). An `error` may carry `busy`: the program holding the device.
+  0.19.0: `{ "t": "notice", "message" }` — something to know, the sound goes on; `{ "t": "taken" }` — another
+  controller plays here now, the connection ends: not to be taken back until the listener plays again.
 - Outputs (quasar-sink 0.6.0; `hello` says `outputs: true`): `{ "t": "outputs" }` answers
   `{ "t": "outputs", "list": [{ "id", "name", "usb", "default", "dsd" }], "auto", "chosen" }`
   — the device's outputs (`id`: what `--device` takes; `dsd`, 0.7.0: the DSD modes it can
@@ -403,8 +411,10 @@ developer: macOS knows them as the same program in every version, so the Local N
 permission (asked once: the service goes to the devices in the network) stays across upgrades.
 Downloaded by a browser, the system puts them in quarantine — once:
 `xattr -d com.apple.quarantine quasar-sink`; by `curl` — nothing to do. The device is taken
-in hog mode while it plays (other programs hear nothing then) and given back with its
-previous format on a pause; the Mac's own outputs (built-in speakers and headphones,
+in hog mode while it plays (other programs hear nothing then) and let go on a pause, at the
+rate it played at (0.19.0: its former one, set again at each pause, was one change of rate too many — a
+DAC stopped running on it until it was plugged in anew). A DAC that does not start is said in the player, and
+the sound goes on on the system's output. The Mac's own outputs (built-in speakers and headphones,
 Bluetooth, AirPlay, virtual devices) are opened shared instead (0.15.2): held alone they
 silenced the Mac's other sounds and alerts, and gain nothing from it. The volume stays where it was: set it to the full on the DAC's
 own control or in Audio MIDI Setup — CoreAudio's volume scales the samples.

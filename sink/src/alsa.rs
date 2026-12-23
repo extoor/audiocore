@@ -294,6 +294,74 @@ pub fn list() -> Vec<Listed> {
     v
 }
 
+/// Calls `f` when a sound card comes or goes (often several times for one: its files are
+/// made one by one, then given their rights), for the program's life: a thread asleep on
+/// the kernel's notices of `/dev/snd` (no udev needed), and of `/dev`, where that folder is
+/// made with the first card.
+pub fn watch(f: impl Fn() + Send + 'static) -> Result<()> {
+    // SAFETY: no pointers
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).context("inotify");
+    }
+    let add = move |dir: &std::ffi::CStr| {
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB | libc::IN_ONLYDIR;
+        // SAFETY: an open descriptor and a valid C string
+        unsafe { libc::inotify_add_watch(fd, dir.as_ptr(), mask) }
+    };
+    let dev = add(c"/dev");
+    let mut snd = add(c"/dev/snd");
+    if dev < 0 && snd < 0 {
+        return Err(std::io::Error::last_os_error()).context("inotify: /dev");
+    }
+    std::thread::Builder::new()
+        .name("outputs".into())
+        .spawn(move || {
+            const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
+            let mut b = [0u8; 4096];
+            loop {
+                // SAFETY: the buffer's own length; the call sleeps until there is news
+                let n = unsafe { libc::read(fd, b.as_mut_ptr().cast(), b.len()) };
+                let Ok(n) = usize::try_from(n) else {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    qlog::warn!(
+                        "новые выходы больше не замечаются: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    return;
+                };
+                let (mut at, mut ours) = (0, false);
+                while at + HEAD <= n {
+                    // wd, mask, cookie, len: four numbers of 32 bits, then the name with zeros
+                    let word = |k: usize| {
+                        u32::from_ne_bytes([b[at + k], b[at + k + 1], b[at + k + 2], b[at + k + 3]])
+                    };
+                    let (wd, len) = (word(0) as i32, word(12) as usize);
+                    let name = b.get(at + HEAD..at + HEAD + len).unwrap_or_default();
+                    let is = |s: &[u8]| name.split(|c| *c == 0).next() == Some(s);
+                    if wd == dev && is(b"snd") {
+                        snd = add(c"/dev/snd");
+                        ours = true;
+                    }
+                    ours |= wd == snd && name.starts_with(b"pcm");
+                    at += HEAD + len;
+                }
+                if ours {
+                    f();
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Whether the output at `path` leaves the system's default as it is while it plays, so
+/// that `auto` may follow another default: ALSA's is always the first card.
+pub fn follows(_path: &str) -> bool {
+    false
+}
+
 fn ioctl<T>(fd: c_int, req: c_ulong, arg: *mut T) -> std::io::Result<()> {
     // SAFETY: `arg` points to a value of the size the request encodes (checked above by
     // the size asserts), alive for the call
@@ -547,7 +615,11 @@ impl Pcm {
         let nap = Duration::from_micros(
             (self.period * 500_000 / u64::from(self.rate.max(1))).clamp(500, 20_000),
         );
-        self.shared.ring.write(bytes, nap)?;
+        // what the device said, if it is why nothing is taken
+        if let Err(e) = self.shared.ring.write(bytes, nap) {
+            self.check()?;
+            return Err(e);
+        }
         *underruns += self.shared.underruns.swap(0, Ordering::Relaxed);
         Ok(())
     }
@@ -706,6 +778,8 @@ impl Shared {
             qlog::error!("ЦАП: {e}");
             *failed = Some(e);
         }
+        // nobody waits for it any more
+        self.ring.die();
     }
 
     fn failed(&self) -> bool {

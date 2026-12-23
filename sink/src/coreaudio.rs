@@ -15,7 +15,7 @@
 //! without the macOS SDK (cross-built from Linux), the frameworks are on every Mac.
 #![allow(unsafe_code)] // the C interface of CoreAudio
 
-use crate::format::{Busy, Caps, Format, Listed};
+use crate::format::{Busy, Caps, Format, Listed, Stuck};
 use crate::ring::Ring;
 use anyhow::{Context, Result, anyhow, bail};
 use std::ffi::{CStr, c_char, c_void};
@@ -39,6 +39,8 @@ const GLOBAL: u32 = fourcc(b"glob");
 const OUTPUT: u32 = fourcc(b"outp");
 const DEVICES: u32 = fourcc(b"dev#");
 const DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
+/// kAudioHardwarePropertyRunLoop
+const RUN_LOOP: u32 = fourcc(b"rnlp");
 const NAME_PROP: u32 = fourcc(b"lnam");
 const UID: u32 = fourcc(b"uid ");
 const STREAMS: u32 = fourcc(b"stm#");
@@ -132,6 +134,9 @@ type IoProc = unsafe extern "C" fn(
     *mut c_void,
 ) -> OsStatus;
 
+/// AudioObjectPropertyListenerProc: the object, how many addresses changed, which; ours.
+type Listener = unsafe extern "C" fn(ObjId, u32, *const Address, *mut c_void) -> OsStatus;
+
 /// The functions taken from the frameworks.
 struct Api {
     get_size: unsafe extern "C" fn(ObjId, *const Address, u32, *const c_void, *mut u32) -> OsStatus,
@@ -155,6 +160,7 @@ struct Api {
     destroy_proc: unsafe extern "C" fn(ObjId, *mut c_void) -> OsStatus,
     start: unsafe extern "C" fn(ObjId, *mut c_void) -> OsStatus,
     stop: unsafe extern "C" fn(ObjId, *mut c_void) -> OsStatus,
+    listen: unsafe extern "C" fn(ObjId, *const Address, Listener, *mut c_void) -> OsStatus,
     cf_string: unsafe extern "C" fn(*const c_void, *mut c_char, isize, u32) -> u8,
     cf_release: unsafe extern "C" fn(*const c_void),
 }
@@ -197,6 +203,7 @@ fn load() -> std::result::Result<Api, String> {
             destroy_proc: std::mem::transmute(sym(ca, c"AudioDeviceDestroyIOProcID")?),
             start: std::mem::transmute(sym(ca, c"AudioDeviceStart")?),
             stop: std::mem::transmute(sym(ca, c"AudioDeviceStop")?),
+            listen: std::mem::transmute(sym(ca, c"AudioObjectAddPropertyListener")?),
             cf_string: std::mem::transmute(sym(cf, c"CFStringGetCString")?),
             cf_release: std::mem::transmute(sym(cf, c"CFRelease")?),
         })
@@ -333,6 +340,44 @@ pub fn list() -> Vec<Listed> {
             })
         })
         .collect()
+}
+
+/// Calls `f` when an output comes or goes, or another becomes the system's default (often
+/// several times for one), for the program's life: on a thread of CoreAudio's own.
+pub fn watch(f: impl Fn() + Send + Sync + 'static) -> Result<()> {
+    type News = Box<dyn Fn() + Send + Sync>;
+    unsafe extern "C" fn news(_: ObjId, _: u32, _: *const Address, f: *mut c_void) -> OsStatus {
+        // SAFETY: the box below, never freed
+        let f = unsafe { &*f.cast::<News>() };
+        // a panic must not go through CoreAudio
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        0
+    }
+    let api = api()?;
+    // else the news wait for a run loop of the main thread, which `serve` has only with the
+    // menu bar's icon
+    if let Err(e) = set(SYSTEM, addr(RUN_LOOP, GLOBAL), &std::ptr::null::<c_void>()) {
+        qlog::debug!("CoreAudio: свой поток новостей: {e:#}");
+    }
+    let f: News = Box::new(f);
+    let f: *mut News = Box::into_raw(Box::new(f));
+    for (selector, what) in [
+        (DEVICES, "список устройств"),
+        (DEFAULT_OUTPUT, "выход по умолчанию"),
+    ] {
+        // SAFETY: a valid address (copied by the call); `f` lives as long as the program
+        check(
+            unsafe { (api.listen)(SYSTEM, &addr(selector, GLOBAL), news, f.cast()) },
+            what,
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether the output at `path` leaves the system's default as it is while it plays, so
+/// that `auto` may follow another default: one held in hog mode takes it away itself.
+pub fn follows(path: &str) -> bool {
+    find(path).is_ok_and(shared)
 }
 
 /// `default`, a device's UID, or a part of its name (any case) → its UID.
@@ -583,15 +628,39 @@ fn hog(dev: ObjId) -> Result<()> {
     }
 }
 
+/// Another rate and back: a USB DAC that would not start is told its rate anew.
+fn nudge(dev: ObjId, stream: ObjId, formats: &[Ranged], want: &Asbd) {
+    let other = [44_100, 48_000].into_iter().find_map(|r| {
+        physical(formats, Format::S32Le, r)
+            .or_else(|| physical(formats, Format::S16Le, r))
+            .filter(|f| f.rate != want.rate)
+    });
+    for f in other.iter().chain([want]) {
+        settle(dev, stream, f);
+        std::thread::sleep(RATE_SETTLES);
+    }
+}
+
+/// A DAC whose rate has just changed says so before it runs at it (its clock starts):
+/// this long, then it is started.
+const RATE_SETTLES: Duration = Duration::from_millis(250);
+
 /// The stream's physical format back to `before` (what the mixer had), waited for: the
 /// device changes it on its own time, and a change still landing when the device is opened
 /// again (hog released, then taken at once) left the next AudioDeviceStart blocking for
 /// seconds and failing with 35, then running without calling the IOProc (a USB DAC on
-/// macOS, 15.12.2026). Before hog is released: the change lands while it is still ours.
+/// macOS, 15.12.2026). The Mac's own outputs only: a DAC keeps the rate it played at (the
+/// mixer takes any) — given back at each pause, it changed its rate twice for nothing, and
+/// one stopped running on the way (35 at each start until it was plugged in anew; a
+/// Savitech, 48 kHz → 352.8 → 48, 23.12.2026).
 fn restore(dev: ObjId, stream: ObjId, before: &Asbd) {
-    if before.format_id == 0 {
-        return;
+    if before.format_id != 0 && shared(dev) {
+        settle(dev, stream, before);
     }
+}
+
+/// Sets the stream's physical format and waits until the device has it.
+fn settle(dev: ObjId, stream: ObjId, before: &Asbd) {
     if set(stream, addr(PHYSICAL_FORMAT, GLOBAL), before).is_err() {
         return;
     }
@@ -604,7 +673,7 @@ fn restore(dev: ObjId, stream: ObjId, before: &Asbd) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    qlog::warn!("CoreAudio: прежний формат не вернулся за 2 с");
+    qlog::warn!("CoreAudio: {} Гц не установились за 2 с", before.rate);
 }
 
 /// How often the device is started before giving up, and the pause between ([`Pcm::open`]).
@@ -696,6 +765,9 @@ impl Pcm {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
+            if alone && before.rate != want.rate {
+                std::thread::sleep(RATE_SETTLES);
+            }
             let t_format = t0.elapsed() - t_hog;
             let virt: Asbd = get(stream, addr(VIRTUAL_FORMAT, GLOBAL))?;
             if virt.format_id != LPCM || virt.flags & FLAG_FLOAT == 0 || virt.bits != 32 {
@@ -711,7 +783,9 @@ impl Pcm {
                 + u64::from(period);
             let buffer = u64::from(rate) * u64::from(buffer_us) / 1_000_000;
             let shared = Arc::new(Shared {
-                ring: Ring::new(buffer as usize, format.bytes() * 2),
+                // one pulled out calls the IOProc no more, and says nothing
+                ring: Ring::new(buffer as usize, format.bytes() * 2)
+                    .watched(move || get::<u32>(dev, addr(ALIVE, GLOBAL)).is_ok_and(|a| a != 0)),
                 format,
                 calls: std::sync::atomic::AtomicU64::new(0),
             });
@@ -736,13 +810,17 @@ impl Pcm {
                             tries + 1
                         );
                         std::thread::sleep(START_PAUSE);
+                        if alone {
+                            nudge(dev, stream, &formats, &want);
+                        }
                     }
                     Err(e) => {
-                        return Err(e.context(format!(
-                            "{name}: {} {rate} Гц не запустился ({tries} раза, {:.1} с)",
+                        return Err(Stuck(format!(
+                            "{name}: {} {rate} Гц не запустился ({tries} раза, {:.1} с): {e:#}",
                             format.name(),
                             t_start.elapsed().as_secs_f64()
-                        )));
+                        ))
+                        .into());
                     }
                 }
             }

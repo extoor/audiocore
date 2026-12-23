@@ -25,6 +25,11 @@ const STALLED: Duration = Duration::from_secs(3);
 const WAKING: Duration = Duration::from_secs(10);
 const WAKING_FOR: Duration = Duration::from_secs(15);
 
+/// Whether the device is still there: asked while the reader takes nothing.
+type Alive = Box<dyn Fn() -> bool + Send + Sync>;
+/// How often.
+const ASKED: Duration = Duration::from_millis(200);
+
 pub struct Ring {
     buf: Box<[UnsafeCell<u8>]>,
     /// Bytes of a frame: positions move by whole frames.
@@ -37,6 +42,10 @@ pub struct Ring {
     playing: AtomicBool,
     draining: AtomicBool,
     underruns: AtomicU32,
+    /// The reader is no more (`die`), and what tells it of a reader that cannot say so
+    /// itself (`watched`).
+    dead: AtomicBool,
+    alive: Option<Alive>,
     /// When it was made: the device opened ([`WAKING`]).
     born: Instant,
 }
@@ -61,7 +70,37 @@ impl Ring {
             playing: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             underruns: AtomicU32::new(0),
+            dead: AtomicBool::new(false),
+            alive: None,
             born: Instant::now(),
+        }
+    }
+
+    /// `alive` is asked while the reader takes nothing: a writer waiting for a device that
+    /// is no more goes on at once.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn watched(mut self, alive: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.alive = Some(Box::new(alive));
+        self
+    }
+
+    /// The reader stops for good: nobody is to wait for it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn die(&self) {
+        self.dead.store(true, Ordering::Release);
+    }
+
+    /// The reader is gone, `asked` last at that time.
+    fn gone(&self, asked: &mut Instant) -> bool {
+        if self.dead.load(Ordering::Acquire) {
+            return true;
+        }
+        match &self.alive {
+            Some(alive) if asked.elapsed() >= ASKED => {
+                *asked = Instant::now();
+                !alive()
+            }
+            _ => false,
         }
     }
 
@@ -106,6 +145,7 @@ impl Ring {
     pub fn write(&self, bytes: &[u8], nap: Duration) -> Result<()> {
         let mut bytes = &bytes[..bytes.len() / self.frame * self.frame];
         let mut stalled = None::<(u64, Instant)>;
+        let mut asked = Instant::now();
         while !bytes.is_empty() {
             let w = self.written.load(Ordering::Relaxed);
             let r = self.read.load(Ordering::Acquire);
@@ -121,7 +161,13 @@ impl Ring {
                             return Err(self.stalled(wait));
                         }
                     }
-                    _ => stalled = Some((r, Instant::now())),
+                    _ => {
+                        asked = Instant::now();
+                        stalled = Some((r, asked));
+                    }
+                }
+                if self.gone(&mut asked) {
+                    anyhow::bail!("устройство отключено");
                 }
                 std::thread::sleep(nap);
                 continue;
@@ -230,10 +276,15 @@ impl Ring {
     pub fn drain(&self, then: Duration, nap: Duration) -> Result<()> {
         self.draining.store(true, Ordering::Release);
         let mut last = (u64::MAX, Instant::now());
+        let mut asked = Instant::now();
         while self.frames() > 0 {
             let r = self.read.load(Ordering::Acquire);
             if r != last.0 {
                 last = (r, Instant::now());
+                asked = last.1;
+            } else if self.gone(&mut asked) {
+                self.draining.store(false, Ordering::Release);
+                anyhow::bail!("устройство отключено");
             } else if last.1.elapsed() > self.patience() {
                 self.draining.store(false, Ordering::Release);
                 return Err(self.stalled(self.patience()));
@@ -253,6 +304,29 @@ mod tests {
 
     /// A writer and a reader on two threads: every byte comes out once, in order, the
     /// sound starting only once the buffer was full.
+    #[test]
+    fn nobody_waits_for_a_device_that_is_gone() {
+        let nap = Duration::from_millis(1);
+        for told in [false, true] {
+            let there = Arc::new(AtomicBool::new(true));
+            let t = there.clone();
+            let ring = Arc::new(Ring::new(8, 1).watched(move || t.load(Ordering::Relaxed)));
+            let writer = ring.clone();
+            let w = std::thread::spawn(move || writer.write(&[1; 20], nap));
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(!w.is_finished());
+            let since = Instant::now();
+            if told {
+                ring.die();
+            } else {
+                there.store(false, Ordering::Relaxed);
+            }
+            assert!(w.join().unwrap().is_err());
+            assert!(ring.drain(nap, nap).is_err());
+            assert!(since.elapsed() < Duration::from_secs(1));
+        }
+    }
+
     #[test]
     fn a_waking_device_gets_longer() {
         assert_eq!(Ring::patience_at(Duration::ZERO), WAKING);

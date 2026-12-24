@@ -19,10 +19,12 @@
 //! its own, its pieces through the same channel; `got` tells the page how it went.
 
 use crate::device::{self, DsdMode, DsdWay, Out};
+use crate::door::{self, Door, Wire};
 use crate::fetch;
 use crate::format::{Busy, Listed, Stuck};
 use crate::hw::{self, Pcm};
 use crate::out;
+use crate::players::Role;
 use crate::relay;
 use crate::stream::{Kind, Start, Stream};
 use crate::vis::{self, Vis};
@@ -103,6 +105,26 @@ pub struct Options {
     /// With `dump`: the rate the file is written at, as if the device took it alone
     /// (`--dump-rate`; a check of resampling).
     pub dump_rate: Option<u32>,
+    /// Where the service keeps its own key and the players it knows (`door`); `None`: no
+    /// keys, the token alone.
+    pub state: Option<std::path::PathBuf>,
+    /// Counts the starts of the machine (`starts`): a service of the system on Linux.
+    pub starts: bool,
+}
+
+impl Cmd {
+    /// Said by a player let in by its key: as with the device's token. False: not for a
+    /// guest.
+    fn by_key(&mut self, role: Role, own: &str) -> bool {
+        let owner = role == Role::Owner;
+        match self {
+            Self::Hello { token, to, .. } if owner || to.is_none() => *token = own.into(),
+            Self::Outputs { token, to } if owner || to.is_none() => *token = Some(own.into()),
+            Self::Pair { token, .. } if owner => *token = Some(own.into()),
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// Players in at once besides the one that plays, and what one of them may send ahead of its
@@ -203,6 +225,8 @@ enum Event {
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Cmd {
     Hello {
+        /// None by a player's own key (`door`).
+        #[serde(default)]
         token: String,
         /// The page's site (`https://host`), as the extension's bridge says.
         #[serde(default)]
@@ -237,6 +261,11 @@ enum Cmd {
         /// From this computer: that device's pairing (`relay`).
         #[serde(default)]
         to: Option<String>,
+    },
+    /// From this computer, with the token: everybody forgotten (`Door::reset`).
+    Reset {
+        #[serde(default)]
+        token: Option<String>,
     },
     /// Before `hello`, instead of it: the device's name and version, and the connection
     /// closed (how the extension finds a device by the common name and keeps its own)
@@ -413,7 +442,6 @@ pub fn serve(o: Options) -> Result<()> {
             );
             std::process::exit(1);
         })?;
-    let token: Arc<str> = o.token.into();
     // what `who` answers: the device's own mDNS name, or the machine's
     let me: Arc<str> = o
         .mdns
@@ -434,16 +462,37 @@ pub fn serve(o: Options) -> Result<()> {
     let pairing = Arc::new(Pairing::new());
     let store = Arc::new(relay::Store::open(o.devices.clone()));
     let sites = Arc::new(crate::sites::Sites::open(o.sites.clone()));
+    // the token of a reset is in the state folder, whatever file was named
+    let token = match &o.state {
+        Some(d) if d.join("token").exists() => read_token(&d.join("token").to_string_lossy())?,
+        _ => o.token,
+    };
+    let sound = {
+        let tx = tx.clone();
+        Box::new(move |x: &[f32]| sound(&tx, x))
+    };
+    let door = Arc::new(Door::open(o.state.clone(), token, sites.clone(), sound));
+    if o.starts
+        && let Some(d) = &o.state
+    {
+        crate::starts::watch(door.clone(), d);
+    }
     // the service's page (this computer only): what it works with
     let page = Arc::new(crate::page::Ctx {
         sites: sites.clone(),
         store: store.clone(),
         me: me.clone(),
         nonce: new_token()?,
+        door: door.clone(),
     });
     if o.auto_token {
-        qlog::info!("сопряжение открыто на час: расширение может взять токен само");
         let _ = PAIRING.set(pairing.clone());
+        if door.owned() {
+            pair_close();
+            qlog::info!("владелец есть: новых впускает он");
+        } else {
+            qlog::info!("сопряжение открыто на час: расширение может взять токен само");
+        }
     }
     if let Ok(a) = listener.local_addr() {
         crate::page::set_port(a.port());
@@ -459,7 +508,7 @@ pub fn serve(o: Options) -> Result<()> {
             continue;
         };
         n += 1;
-        let (tx, token, me, store) = (tx.clone(), token.clone(), me.clone(), store.clone());
+        let (tx, door, me, store) = (tx.clone(), door.clone(), me.clone(), store.clone());
         let (sites, page) = (sites.clone(), page.clone());
         let auto = o.auto_token.then(|| pairing.clone());
         let spawned = std::thread::Builder::new()
@@ -468,8 +517,12 @@ pub fn serve(o: Options) -> Result<()> {
                 let peer = conn
                     .peer_addr()
                     .map_or_else(|_| "?".to_string(), |a| plain(a).to_string());
+                let tls = match starts_tls(&conn) {
+                    Some(t) => t,
+                    None => return,
+                };
                 // this computer's browser asking for the service's page, not a WebSocket
-                if ip.is_loopback() {
+                if !tls && ip.is_loopback() {
                     match crate::page::kind(&conn) {
                         crate::page::Kind::Page => {
                             crate::page::serve(conn, &page);
@@ -481,7 +534,7 @@ pub fn serve(o: Options) -> Result<()> {
                     }
                 }
                 match connection(
-                    conn, n, &tx, &token, &me, auto, &store, &sites, able, pending,
+                    conn, tls, n, &tx, &door, &me, auto, &store, &sites, able, pending,
                 ) {
                     Ok(()) => qlog::info!("{peer}: отключился"),
                     Err(e) => qlog::warn!("{peer}: {e:#}"),
@@ -626,6 +679,13 @@ fn paired_again() -> Value {
     }
 }
 
+/// Closes pairing: the device has an owner, who lets the others in.
+pub fn pair_close() {
+    if let Some(p) = PAIRING.get() {
+        p.paired.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Pairing {
     fn new() -> Self {
         Self {
@@ -706,9 +766,10 @@ fn plain(a: SocketAddr) -> SocketAddr {
 #[allow(clippy::too_many_arguments)] // what each connection shares with the service
 fn connection(
     conn: TcpStream,
+    tls: bool,
     n: u64,
     tx: &SyncSender<Event>,
-    token: &str,
+    door: &Arc<Door>,
     me: &str,
     auto_token: Option<Arc<Pairing>>,
     store: &Arc<relay::Store>,
@@ -718,6 +779,7 @@ fn connection(
     pending: Unknown,
 ) -> Result<()> {
     let peer = plain(conn.peer_addr()?);
+    let token = door.token();
     let _ = conn.set_nodelay(true);
     conn.set_read_timeout(Some(HELLO_WITHIN))?;
     conn.set_write_timeout(Some(WRITE_WITHIN))?;
@@ -726,6 +788,11 @@ fn connection(
         .max_frame_size(Some(MAX_MESSAGE));
     // a plain HTTP request (a browser, curl) is told what this is, not just cut off
     let raw = conn.try_clone()?;
+    let conn = if tls {
+        door.tls(conn)?
+    } else {
+        Wire::Plain(conn)
+    };
     let mut from = None;
     let check = |req: &Request, res: Response| {
         from = req
@@ -738,16 +805,36 @@ fn connection(
     let mut ws = match tungstenite::accept_hdr_with_config(conn, check, Some(config)) {
         Ok(ws) => ws,
         Err(e) => {
-            if let HandshakeError::Failure(tungstenite::Error::Protocol(_)) = &e {
+            if let HandshakeError::Failure(tungstenite::Error::Protocol(_)) = &e
+                && !tls
+            {
                 let _ = (&raw).write_all(UPGRADE_REQUIRED);
             }
             bail!("рукопожатие WebSocket: {e}");
         }
     };
-    let hello = match ws.read()? {
-        Message::Text(t) => serde_json::from_str::<Cmd>(&t).ok(),
+    let mut first = match ws.read()? {
+        Message::Text(t) => Some(t.as_str().to_string()),
         _ => None,
     };
+    // through TLS: a player by its own key, or on its way to be one
+    let mut who = None;
+    if tls
+        && from.is_none()
+        && local_network(peer.ip())
+        && let Some(t) = first.take()
+    {
+        match door.enter(&mut ws, t)? {
+            door::Entry::Done => return Ok(()),
+            door::Entry::On(k, t) => (who, first) = (k, Some(t)),
+        }
+    }
+    let mut hello = first.and_then(|t| serde_json::from_str::<Cmd>(&t).ok());
+    if let (Some(k), Some(c)) = (&who, &mut hello)
+        && !c.by_key(k.role, &token)
+    {
+        hello = None;
+    }
     // a page of a site (not our extension): what it may download from is its own origin,
     // whatever it claims
     let page = from.as_deref().filter(|o| page_origin(o));
@@ -758,7 +845,7 @@ fn connection(
     };
     // what only a controller on this computer may ask: the devices in the network (`relay`)
     let here = peer.ip().is_loopback();
-    let answer = |ws: &mut WebSocket<TcpStream>, v: Value| {
+    let answer = |ws: &mut WebSocket<Wire>, v: Value| {
         let _ = ws.send(Message::text(v.to_string()));
         let _ = ws.close(None);
         let _ = ws.flush();
@@ -785,7 +872,7 @@ fn connection(
             drop(pending);
             let v = match &hello {
                 Some(Cmd::Find { .. }) => {
-                    ws.get_mut().set_read_timeout(None)?;
+                    ws.get_ref().tcp().set_read_timeout(None)?;
                     relay::find(store, me)
                 }
                 Some(Cmd::Forget { id, .. }) => {
@@ -810,6 +897,15 @@ fn connection(
             let v = store
                 .get(id)
                 .map_or_else(|| json!({ "t": "gone" }), |d| relay::outputs(store, &d));
+            answer(&mut ws, v);
+            return Ok(());
+        }
+        Some(Cmd::Reset { token: Some(t) }) if page.is_none() && ok(t) && here => {
+            drop(pending);
+            let v = match door.reset() {
+                Ok(()) => json!({ "t": "reset" }),
+                Err(e) => json!({ "t": "denied", "message": format!("{e:#}") }),
+            };
             answer(&mut ws, v);
             return Ok(());
         }
@@ -855,9 +951,13 @@ fn connection(
             to: None,
         }) if ok(&t) => {
             paired();
-            match page {
+            let site = match page {
                 Some(o) => Some(o.to_string()),
                 None => s.filter(|s| s.len() <= 256),
+            };
+            match &who {
+                Some(k) => door.came(k, site),
+                None => site,
             }
         }
         Some(Cmd::Outputs {
@@ -905,7 +1005,7 @@ fn connection(
             let given = why.is_none();
             let answer = match why {
                 None => {
-                    json!({ "t": "token", "token": token, "name": me, "alias": crate::alias::get() })
+                    json!({ "t": "token", "token": &*token, "name": me, "alias": crate::alias::get() })
                 }
                 Some(w) => json!({ "t": "denied", "why": w }),
             };
@@ -932,15 +1032,14 @@ fn connection(
         // the name and version without the token: for our extension's search of the
         // network, not for a page (any site the visitor let reach this computer)
         Some(Cmd::Who) if page.is_none() => {
-            let _ = ws.send(Message::text(
-                json!({
-                    "t": "who",
-                    "name": me,
-                    "alias": crate::alias::get(),
-                    "version": env!("CARGO_PKG_VERSION"),
-                })
-                .to_string(),
-            ));
+            let mut v = json!({
+                "t": "who",
+                "name": me,
+                "alias": crate::alias::get(),
+                "version": env!("CARGO_PKG_VERSION"),
+            });
+            door.tell(&mut v);
+            let _ = ws.send(Message::text(v.to_string()));
             let _ = ws.close(None);
             let _ = ws.flush();
             return Ok(());
@@ -954,7 +1053,11 @@ fn connection(
     };
     drop(pending);
     qlog::info!(
-        "{peer}: пульт подключён{}",
+        "{peer}: пульт подключён{}{}",
+        who.as_ref().map_or_else(String::new, |k| format!(
+            ", {}",
+            crate::players::clean_name(&k.name)
+        )),
         site.as_ref()
             .map_or_else(String::new, |s| format!(", сайт {s}"))
     );
@@ -964,9 +1067,98 @@ fn connection(
     }
     tx.send(Event::Hello(n, otx, site))
         .map_err(|_| anyhow!("поток звука остановлен"))?;
-    ws.get_mut().set_read_timeout(Some(POLL))?;
-    let r = pump(&mut ws, n, tx, &orx);
+    ws.get_ref().tcp().set_read_timeout(Some(POLL))?;
+    let r = pump(&mut ws, n, tx, &orx, door.stays(who.map(|k| k.key)));
     let _ = tx.send(Event::Gone(n));
+    r
+}
+
+/// Whether a connection starts with TLS (a handshake's first byte is 22), looked at without
+/// taking it; none: closed, or silent.
+fn starts_tls(conn: &TcpStream) -> Option<bool> {
+    let mut b = [0u8; 1];
+    conn.set_read_timeout(Some(HELLO_WITHIN)).ok()?;
+    match conn.peek(&mut b) {
+        Ok(1) => Some(b[0] == 22),
+        _ => None,
+    }
+}
+
+/// Plays a sound of the service's own (48 kHz, mono) through the DAC, to its end: as a
+/// controller of its own, a WAV. Not over music.
+fn sound(tx: &SyncSender<Event>, x: &[f32]) -> Result<()> {
+    static OWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
+    if matches!(crate::status::get(), crate::status::Status::Playing { .. }) {
+        bail!("играет музыка");
+    }
+    let n = OWN.fetch_add(1, Ordering::Relaxed);
+    let rate = quasar_link::tune::RATE;
+    let bytes = x.len() as u32 * 3;
+    let mut wav = Vec::with_capacity(44 + bytes as usize);
+    for part in [
+        &b"RIFF"[..],
+        &(bytes + 36).to_le_bytes(),
+        b"WAVEfmt ",
+        &16u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &rate.to_le_bytes(),
+        &(rate * 3).to_le_bytes(),
+        &3u16.to_le_bytes(),
+        &24u16.to_le_bytes(),
+        b"data",
+        &bytes.to_le_bytes(),
+    ] {
+        wav.extend_from_slice(part);
+    }
+    for v in x {
+        let s = (v.clamp(-1.0, 1.0) * 8_388_607.0) as i32;
+        wav.extend_from_slice(&s.to_le_bytes()[..3]);
+    }
+    let (otx, orx) = mpsc::channel();
+    let say = |e| tx.send(e).map_err(|_| anyhow!("поток звука остановлен"));
+    say(Event::Hello(n, otx, None))?;
+    say(Event::Cmd(
+        n,
+        Cmd::Open {
+            id: 1,
+            kind: Some("wav".into()),
+            first: 0,
+            skip: 0,
+            target: 0,
+            at: 0,
+            trim: 0,
+            prime: 0,
+            seek: false,
+        },
+    ))?;
+    say(Event::Data(n, 1, wav.into()))?;
+    say(Event::Cmd(n, Cmd::End { id: 1 }))?;
+    say(Event::Cmd(n, Cmd::Play { id: Some(1) }))?;
+    let until = Instant::now() + Duration::from_secs(x.len() as u64 / u64::from(rate) + 20);
+    let r = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(m) = orx.recv_timeout(left) else {
+            break Err(anyhow!("ЦАП не отвечает"));
+        };
+        let v: Value = m
+            .to_text()
+            .ok()
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default();
+        match v["t"].as_str() {
+            Some("ended") => break Ok(()),
+            Some("error") => {
+                break Err(anyhow!(
+                    "{}",
+                    v["message"].as_str().unwrap_or("ЦАП не открылся")
+                ));
+            }
+            Some("taken") => break Err(anyhow!("заиграла музыка")),
+            _ => {}
+        }
+    };
+    let _ = say(Event::Gone(n));
     r
 }
 
@@ -997,13 +1189,23 @@ fn greeting(dsd: DsdMode, vis: bool, site: bool) -> [Value; 2] {
 
 /// Moves messages both ways until either side is gone.
 fn pump(
-    ws: &mut WebSocket<TcpStream>,
+    ws: &mut WebSocket<Wire>,
     n: u64,
     tx: &SyncSender<Event>,
     orx: &Receiver<Message>,
+    mut stays: impl FnMut() -> bool,
 ) -> Result<()> {
     let stopped = || anyhow!("поток звука остановлен");
     loop {
+        // removed by the owner, or the device was reset
+        if !stays() {
+            let _ = ws.send(Message::text(
+                json!({ "t": "denied", "why": "removed" }).to_string(),
+            ));
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(());
+        }
         match ws.read() {
             Ok(Message::Text(t)) => match serde_json::from_str::<Cmd>(&t) {
                 Ok(c) => tx.send(Event::Cmd(n, c)).map_err(|_| stopped())?,
@@ -1026,6 +1228,10 @@ fn pump(
                     tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
                 ),
             ) => {
+                return Ok(());
+            }
+            // the same of a player through TLS, its socket closed without a word
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => {
                 return Ok(());
             }
             Err(e) => return Err(e.into()),
@@ -1963,6 +2169,7 @@ impl Player {
             | Cmd::Who
             | Cmd::Token
             | Cmd::Pair { .. }
+            | Cmd::Reset { .. }
             | Cmd::Devices { .. }
             | Cmd::Find { .. }
             | Cmd::Forget { .. }

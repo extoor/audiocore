@@ -107,6 +107,13 @@ impl Sites {
         }
     }
 
+    /// No site is allowed any more (a reset).
+    pub fn clear(&self) {
+        let mut l = self.lock();
+        l.clear();
+        self.save(&l);
+    }
+
     /// The sites allowed, with since when.
     pub fn list(&self) -> Vec<(String, i64)> {
         self.lock()

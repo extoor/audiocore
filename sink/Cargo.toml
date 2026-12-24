@@ -1,6 +1,6 @@
 [package]
 name = "quasar-sink"
-version = "0.20.0"
+version = "0.21.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -29,6 +29,10 @@ socket2 = { version = "0.6.7", features = ["all"] }
 # crypto instructions: the Raspberry Pi 4 has none; its C part is built by clang)
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# the service's own key: its certificate (rcgen), the signatures (ring, rustls has it already)
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+ring = "0.17.14"
+quasar-link = { path = "../link" }
 
 [target.'cfg(unix)'.dependencies]
 # Linux: open, ioctl and poll of the ALSA device files (no libasound: a static program,

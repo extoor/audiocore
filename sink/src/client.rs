@@ -50,13 +50,13 @@ fn dial(to: &str) -> Result<WebSocket<TcpStream>> {
     Ok(ws)
 }
 
-/// Opens the pairing of the service at `url` for one more player: for how many seconds.
-pub fn pair(url: &str, token: &str) -> Result<u64> {
+/// One question to the service at `url`, its answer.
+fn ask(url: &str, q: &Value) -> Result<Value> {
     let mut ws = dial(url)?;
     ws.get_mut()
         .set_read_timeout(Some(Duration::from_secs(5)))?;
-    text(&mut ws, &json!({ "t": "pair", "token": token }))?;
-    let v: Value = loop {
+    text(&mut ws, q)?;
+    let v = loop {
         match ws.read().context("служба не ответила")? {
             Message::Text(t) => break serde_json::from_str(&t)?,
             Message::Close(_) => bail!("служба закрыла соединение"),
@@ -65,6 +65,22 @@ pub fn pair(url: &str, token: &str) -> Result<u64> {
     };
     let _ = ws.close(None);
     let _ = ws.flush();
+    Ok(v)
+}
+
+/// Everybody forgotten by the service at `url`, a new key and token.
+pub fn reset(url: &str, token: &str) -> Result<()> {
+    let v = ask(url, &json!({ "t": "reset", "token": token }))?;
+    match (v["t"].as_str(), v["message"].as_str()) {
+        (Some("reset"), _) => Ok(()),
+        (_, Some(m)) => bail!("{m}"),
+        _ => bail!("отказ: не тот токен, или служба старше 0.21.0"),
+    }
+}
+
+/// Opens the pairing of the service at `url` for one more player: for how many seconds.
+pub fn pair(url: &str, token: &str) -> Result<u64> {
+    let v = ask(url, &json!({ "t": "pair", "token": token }))?;
     match (v["t"].as_str(), v["why"].as_str()) {
         (Some("pair"), _) => Ok(v["seconds"].as_u64().unwrap_or(0)),
         (_, Some("off")) => bail!("служба сама токен не выдаёт (--no-auto-token)"),

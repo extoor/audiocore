@@ -1,0 +1,21 @@
+# What quasar-sink and the players share to know each other: the melody that carries a
+# one-time code (made there, heard here), the exchange that turns the code into trust, the
+# words that are signed. One implementation for both ends (the app takes it as audiocore).
+[package]
+name = "quasar-link"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "quasar-sink and its players: the pairing melody, the code's exchange, what is signed"
+
+[dependencies]
+getrandom = "0.4.4"
+hmac = "0.13"
+sha2 = "0.11"
+# SPAKE2 over Ed25519: a code of 24 bits that a listener in the network can't search
+# (0.5.0-pre.0: the same exchange as 0.4.0, on curve25519-dalek 5.1, without RUSTSEC-2026-0620)
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
+
+[lints.rust]
+unsafe_code = "forbid"

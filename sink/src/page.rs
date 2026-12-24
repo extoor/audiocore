@@ -43,6 +43,7 @@ pub struct Ctx {
     pub me: std::sync::Arc<str>,
     /// The number in the forms (random, this run's).
     pub nonce: String,
+    pub door: std::sync::Arc<crate::door::Door>,
 }
 
 /// What a connection from this computer is: a plain HTTP request (the page), a
@@ -330,6 +331,9 @@ fn get(req: &Request, ctx: &Ctx, w: &Words) -> Reply {
         relay::refresh(&ctx.store);
         return Reply::Page(home(ctx, w, None), None);
     }
+    if req.path == "/reset" {
+        return Reply::Page(reset_page(ctx, w), None);
+    }
     if let Some(enc) = req.path.strip_prefix("/allow/") {
         let Some((origin, path)) = page_url(&decode(enc)) else {
             return Reply::Status(404);
@@ -364,6 +368,12 @@ fn post(req: &Request, ctx: &Ctx, w: &Words) -> Reply {
         }
         "/devices/forget" => {
             ctx.store.forget(req.field("id"));
+            Reply::See("/".into())
+        }
+        "/reset" => {
+            if let Err(e) = ctx.door.reset() {
+                qlog::warn!("{e:#}");
+            }
             Reply::See("/".into())
         }
         "/devices/pair" => {
@@ -533,7 +543,47 @@ fn home(ctx: &Ctx, w: &Words, found: Option<&Value>) -> String {
         w.extension_about,
         button(ctx, "/pair", None, w.pair)
     );
+    // who is let in by a key of their own (`door`)
+    if let Some(l) = ctx.door.players() {
+        b += &format!(
+            "<h2>{}</h2><p class=\"dim\">{}</p>",
+            w.players, w.players_about
+        );
+        let l = l.as_array().cloned().unwrap_or_default();
+        if l.is_empty() {
+            b += &format!("<p class=\"dim\">{}</p>", w.players_none);
+        }
+        for p in &l {
+            let role = if p["role"] == "owner" {
+                w.owner
+            } else {
+                w.guest
+            };
+            b += &format!(
+                "<div class=\"row\"><span class=\"name\">{}</span><span class=\"dim\">{role}, {}</span></div>",
+                esc(p["name"].as_str().unwrap_or("?")),
+                date(p["since"].as_i64().unwrap_or(0))
+            );
+        }
+        b += &format!("<p><a href=\"/reset\">[{}]</a></p>", w.reset);
+    }
     shell(w, "quasar-sink", &b)
+}
+
+/// Asks before everybody is forgotten.
+fn reset_page(ctx: &Ctx, w: &Words) -> String {
+    let name = crate::alias::get().unwrap_or_else(|| ctx.me.to_string());
+    let b = format!(
+        "<h1>{}</h1><div class=\"ask\"><p>{} <span class=\"site\">{}</span></p><p class=\"dim\">{}</p>\
+         <div class=\"row\">{}<a href=\"/\">[{}]</a></div></div>",
+        w.reset,
+        w.reset_ask,
+        esc(&name),
+        w.reset_about,
+        button(ctx, "/reset", None, w.reset),
+        w.back
+    );
+    shell(w, w.reset, &b)
 }
 
 fn allow_page(ctx: &Ctx, w: &Words, origin: &str, path: &str) -> String {
@@ -594,6 +644,15 @@ struct Words {
     extension: &'static str,
     extension_about: &'static str,
     pair: &'static str,
+    players: &'static str,
+    players_about: &'static str,
+    players_none: &'static str,
+    owner: &'static str,
+    guest: &'static str,
+    reset: &'static str,
+    reset_ask: &'static str,
+    reset_about: &'static str,
+    back: &'static str,
     pair_far: &'static str,
     pair_open: &'static str,
     pair_old: &'static str,
@@ -630,6 +689,15 @@ fn words(lang: &str) -> &'static Words {
             extension: "Розширення браузера",
             extension_about: "Розширення бере ключ саме протягом години після запуску служби. Пізніше — ця кнопка відкриває сполучення ще на 10 хвилин.",
             pair: "підключити розширення (10 хвилин)",
+            players: "Плеєри зі своїм ключем",
+            players_about: "Телефони із застосунком Quasar Player. Впускає й прибирає їх телефон власника.",
+            players_none: "Власника ще немає.",
+            owner: "власник",
+            guest: "гість",
+            reset: "скинути підключення",
+            reset_ask: "Скинути підключення:",
+            reset_about: "Пристрій забуде власника, гостей, браузери й сайти: підключати їх доведеться знову. Налаштування звуку лишаться.",
+            back: "назад",
             pair_far: "підключити ще один плеєр",
             pair_open: "10 хвилин чекає на один новий плеєр: натисніть на ньому «знайти» чи «підключити»",
             pair_old: "відмовив: оновіть на ньому quasar-sink (потрібен 0.20.0) або знайдіть пристрій знову",
@@ -663,6 +731,15 @@ fn words(lang: &str) -> &'static Words {
             extension: "Расширение браузера",
             extension_about: "Расширение берёт ключ само в течение часа после запуска службы. Позже — эта кнопка открывает сопряжение ещё на 10 минут.",
             pair: "подключить расширение (10 минут)",
+            players: "Плееры со своим ключом",
+            players_about: "Телефоны с приложением Quasar Player. Впускает и убирает их телефон владельца.",
+            players_none: "Владельца ещё нет.",
+            owner: "владелец",
+            guest: "гость",
+            reset: "сбросить подключения",
+            reset_ask: "Сбросить подключения:",
+            reset_about: "Устройство забудет владельца, гостей, браузеры и сайты: подключать их придётся заново. Настройки звука останутся.",
+            back: "назад",
             pair_far: "подключить ещё один плеер",
             pair_open: "10 минут ждёт один новый плеер: нажмите на нём «найти» или «подключить»",
             pair_old: "отказал: обновите на нём quasar-sink (нужен 0.20.0) или найдите устройство снова",
@@ -696,6 +773,15 @@ fn words(lang: &str) -> &'static Words {
             extension: "Browser extension",
             extension_about: "The extension takes its key by itself within an hour of the service's start. Later, this button opens pairing for 10 more minutes.",
             pair: "pair the extension (10 minutes)",
+            players: "Players with a key of their own",
+            players_about: "Phones with the Quasar Player app. The owner's phone lets them in and removes them.",
+            players_none: "No owner yet.",
+            owner: "owner",
+            guest: "guest",
+            reset: "reset the connections",
+            reset_ask: "Reset the connections:",
+            reset_about: "The device will forget its owner, the guests, the browsers and the sites: they will have to be connected anew. The settings of the sound stay.",
+            back: "back",
             pair_far: "let one more player in",
             pair_open: "waits 10 minutes for one new player: press \"find\" or \"connect\" on it",
             pair_old: "refused: update quasar-sink there (0.20.0 is needed), or find the device again",

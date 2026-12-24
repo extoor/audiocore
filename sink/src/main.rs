@@ -42,15 +42,18 @@ mod menubar;
 mod browser;
 mod client;
 mod device;
+mod door;
 mod dsdview;
 mod fetch;
 mod format;
+mod keys;
 #[cfg(unix)]
 mod mdns;
 #[cfg(unix)]
 mod net;
 mod out;
 mod page;
+mod players;
 mod relay;
 mod ring;
 mod serve;
@@ -58,6 +61,7 @@ mod sites;
 #[cfg(target_os = "linux")]
 mod sni;
 mod source;
+mod starts;
 mod status;
 mod stream;
 #[cfg(windows)]
@@ -136,7 +140,7 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       берёт только её)
   quasar-sink serve [--listen {listen}] [--device {dev}] [--dsd native|dop|pcm|auto]
                     [--dsd-rate <кГц>|max] [--dsd-filter <фильтр>] [--token-file <файл>]
-                    [--mdns <имя>|auto|off] [--alias <имя>] [--no-auto-token] [--resample best|high|fast|never]
+                    [--state <папка>] [--mdns <имя>|auto|off] [--alias <имя>] [--no-auto-token] [--resample best|high|fast|never]
                     [--dump <файл> [--realtime] [--dump-rate <Гц>]]
       служба: играет то, что шлёт плеер сайта (WebSocket); ЦАП занимает, только пока
       играет; --mdns — имя <имя>.local в сети (по умолчанию {mdns}); --alias — короткое имя
@@ -145,12 +149,17 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       токен сам получает расширение браузера или quasar-sink другого компьютера с адреса
       локальной сети (не адреса интернета) или страница сайта с этого же компьютера — один раз, час после запуска (сопряжение;
       снова на 10 минут — pair, меню значка, подключённый плеер); --no-auto-token — только вручную
-      (общая или гостевая сеть)
+      (общая или гостевая сеть); --state — папка своего ключа и известных плееров (рядом с
+      токеном, у системной службы — /var/lib/quasar-sink)
   quasar-sink token --new [<файл>]
       новый токен спаривания в файл (только владельцу)
   quasar-sink pair [--token-file <файл>] [--port <порт>]
       подключить ещё один плеер (телефон, браузер): работающая служба этого компьютера 10 минут
       ждёт одного нового; то же — в подключённом плеере и на странице службы
+  quasar-sink reset --yes [--token-file <файл>] [--port <порт>]
+      забыть владельца, гостей, браузеры и сайты: новый ключ и новый токен, устройство ждёт
+      нового владельца; настройки звука остаются. На Linux то же — пять включений питания
+      подряд, каждое меньше минуты
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>] [--output <выход>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink service start [ключи serve] | stop | restart | status
@@ -208,7 +217,7 @@ fn run() -> Result<()> {
         Some("play") => play(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
-        Some("pair") => pair(&args[1..]),
+        Some(w @ ("pair" | "reset")) => tell_service(w, &args[1..]),
         Some("service") => service(&args[1..]),
         Some("tray") => tray(&args[1..]),
         // started by the browser for our extension (native messaging; see browser.rs)
@@ -503,6 +512,8 @@ fn serve(args: &[String]) -> Result<()> {
     }
     let (mut o, token_file) = serve_options(args)?;
     o.token = serve::read_token(&token_file)?;
+    // switched off and on again and again: a device with no screen
+    o.starts = cfg!(target_os = "linux");
     // the browser extension's way to this service (see browser::ensure)
     #[cfg(target_os = "macos")]
     browser::ensure();
@@ -529,12 +540,16 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
         resample: device::Resample::default(),
         dump_rate: None,
         alias: None,
+        state: None,
+        starts: false,
     };
     let mut token_file = defaults::token_file();
+    let mut state = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
         match a.as_str() {
+            "--state" => state = Some(std::path::PathBuf::from(value()?)),
             "--listen" => o.listen = value()?.clone(),
             "--device" => o.device = value()?.clone(),
             "--dsd" => o.dsd.mode = DsdMode::parse(value()?)?,
@@ -591,6 +606,8 @@ fn serve_options(args: &[String]) -> Result<(serve::Options, String)> {
     o.devices = Some(std::path::Path::new(&token_file).with_file_name("devices.json"));
     // the sites allowed without the extension (`page`, `sites`): beside it too
     o.sites = Some(std::path::Path::new(&token_file).with_file_name("sites.json"));
+    // the service's own key and the players it knows
+    o.state = state.or_else(|| Some(door::state_dir(&token_file)));
     Ok((o, token_file))
 }
 
@@ -643,21 +660,35 @@ fn tray(args: &[String]) -> Result<()> {
     sni::run(o, &token_file)
 }
 
-/// `pair`: the running service of this computer lets one more player in.
-fn pair(args: &[String]) -> Result<()> {
+/// `pair`: the running service of this computer lets one more player in; `reset`: it
+/// forgets everybody.
+fn tell_service(what: &str, args: &[String]) -> Result<()> {
     let mut token_file = defaults::token_file();
     let mut port = serve::PORT;
+    let mut sure = what != "reset";
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
         match a.as_str() {
             "--token-file" => token_file = value()?.clone(),
             "--port" => port = value()?.parse().context("--port: число")?,
+            "--yes" if !sure => sure = true,
             f => bail!("лишний аргумент: {f}"),
         }
     }
-    let token = serve::read_token(&token_file)?;
-    let secs = client::pair(&format!("ws://127.0.0.1:{port}"), &token)?;
+    if !sure {
+        bail!(
+            "сброс забудет владельца, гостей, браузеры и сайты: подключать их придётся заново. Выполнить: quasar-sink reset --yes"
+        );
+    }
+    let token = door::token(&token_file)?;
+    let url = format!("ws://127.0.0.1:{port}");
+    if what == "reset" {
+        client::reset(&url, &token)?;
+        println!("Сброшено: устройство ждёт нового владельца.");
+        return Ok(());
+    }
+    let secs = client::pair(&url, &token)?;
     println!(
         "Подключение открыто на {} мин: на новом плеере нажмите «найти» или «подключить».",
         secs / 60

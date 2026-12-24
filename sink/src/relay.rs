@@ -299,6 +299,22 @@ pub fn outputs(store: &Store, dev: &Dev) -> Value {
     }
 }
 
+/// The device's pairing opened there for one more player (0.20.0; an older one refuses).
+pub fn pair(dev: &Dev) -> Value {
+    let host = host_of(&dev.url).unwrap_or("");
+    match ask(host, &json!({ "t": "pair", "token": dev.token })) {
+        Ok(v) if v["t"] == "pair" => {
+            qlog::info!("{}: подключение открыто на 10 минут", dev.id);
+            json!({ "t": "pair", "seconds": v["seconds"] })
+        }
+        Ok(v) => json!({ "t": "denied", "why": v["why"] }),
+        Err(e) => {
+            qlog::warn!("{e:#}");
+            json!({ "t": "gone" })
+        }
+    }
+}
+
 /// The alias a device's `who` says (`Some(None)`: none), `None` if it did not answer.
 fn who_alias(host: &str) -> Option<Option<String>> {
     let v = ask(host, &json!({ "t": "who" })).ok()?;

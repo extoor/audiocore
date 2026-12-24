@@ -144,10 +144,13 @@ quasar-sink {version} — звук плеера прямо на ЦАП, бит �
       вместо ЦАП (проверка), --realtime — в темпе ЦАПа; токен по умолчанию — {token};
       токен сам получает расширение браузера или quasar-sink другого компьютера с адреса
       локальной сети (не адреса интернета) или страница сайта с этого же компьютера — один раз, час после запуска (сопряжение;
-      меню значка открывает его снова на 10 минут); --no-auto-token — только вручную
+      снова на 10 минут — pair, меню значка, подключённый плеер); --no-auto-token — только вручную
       (общая или гостевая сеть)
   quasar-sink token --new [<файл>]
       новый токен спаривания в файл (только владельцу)
+  quasar-sink pair [--token-file <файл>] [--port <порт>]
+      подключить ещё один плеер (телефон, браузер): работающая служба этого компьютера 10 минут
+      ждёт одного нового; то же — в подключённом плеере и на странице службы
   quasar-sink send ws://<хост>:7700 <файл> [--token-file <файл>] [--pause <с>,<с>] [--output <выход>]
       проверка: играет файл через работающий serve, как страница
   quasar-sink service start [ключи serve] | stop | restart | status
@@ -205,6 +208,7 @@ fn run() -> Result<()> {
         Some("play") => play(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("send") => send(&args[1..]),
+        Some("pair") => pair(&args[1..]),
         Some("service") => service(&args[1..]),
         Some("tray") => tray(&args[1..]),
         // started by the browser for our extension (native messaging; see browser.rs)
@@ -637,6 +641,28 @@ fn tray(args: &[String]) -> Result<()> {
     }
     let (o, token_file) = serve_options(&args)?;
     sni::run(o, &token_file)
+}
+
+/// `pair`: the running service of this computer lets one more player in.
+fn pair(args: &[String]) -> Result<()> {
+    let mut token_file = defaults::token_file();
+    let mut port = serve::PORT;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().with_context(|| format!("{a}: нужно значение"));
+        match a.as_str() {
+            "--token-file" => token_file = value()?.clone(),
+            "--port" => port = value()?.parse().context("--port: число")?,
+            f => bail!("лишний аргумент: {f}"),
+        }
+    }
+    let token = serve::read_token(&token_file)?;
+    let secs = client::pair(&format!("ws://127.0.0.1:{port}"), &token)?;
+    println!(
+        "Подключение открыто на {} мин: на новом плеере нажмите «найти» или «подключить».",
+        secs / 60
+    );
+    Ok(())
 }
 
 fn send(args: &[String]) -> Result<()> {

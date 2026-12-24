@@ -12,7 +12,7 @@
 
 use crate::relay;
 use crate::sites::{self, Sites};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -366,6 +366,14 @@ fn post(req: &Request, ctx: &Ctx, w: &Words) -> Reply {
             ctx.store.forget(req.field("id"));
             Reply::See("/".into())
         }
+        "/devices/pair" => {
+            let id = req.field("id");
+            let r = ctx
+                .store
+                .get(id)
+                .map_or_else(|| json!({ "t": "gone" }), |d| relay::pair(&d));
+            Reply::Page(home(ctx, w, Some(&json!({ "id": id, "pair": r }))), None)
+        }
         "/devices/find" => {
             let r = relay::find(&ctx.store, &ctx.me);
             Reply::Page(home(ctx, w, Some(&r)), None)
@@ -467,12 +475,27 @@ fn home(ctx: &Ctx, w: &Words, found: Option<&Value>) -> String {
     }
     for id in &ids {
         b += &format!(
-            "<div class=\"row\"><span class=\"name\">{}</span>{}</div>",
+            "<div class=\"row\"><span class=\"name\">{}</span>{}{}</div>",
             esc(id),
+            button(ctx, "/devices/pair", Some(("id", id)), w.pair_far),
             button(ctx, "/devices/forget", Some(("id", id)), w.forget)
         );
     }
-    if let Some(r) = found {
+    // pairing asked to be opened there
+    if let Some(r) = found
+        && let Some(p) = r.get("pair")
+    {
+        let (class, said) = match (p["t"].as_str(), p["why"].as_str()) {
+            (Some("pair"), _) => ("", w.pair_open),
+            (Some("denied"), Some("off")) => ("warn", w.why_off),
+            (Some("denied"), _) => ("warn", w.pair_old),
+            _ => ("warn", w.why_down),
+        };
+        b += &format!(
+            "<p class=\"{class}\">{}: {said}</p>",
+            esc(r["id"].as_str().unwrap_or("?"))
+        );
+    } else if let Some(r) = found {
         let names = |k: &str| -> Vec<String> {
             r[k].as_array().map_or(Vec::new(), |a| {
                 a.iter()
@@ -571,6 +594,9 @@ struct Words {
     extension: &'static str,
     extension_about: &'static str,
     pair: &'static str,
+    pair_far: &'static str,
+    pair_open: &'static str,
+    pair_old: &'static str,
     alias: &'static str,
     alias_about: &'static str,
     save: &'static str,
@@ -595,7 +621,7 @@ fn words(lang: &str) -> &'static Words {
             sites_none: "Жодного сайту ще не дозволено.",
             remove: "прибрати",
             devices: "Пристрої в мережі",
-            devices_about: "quasar-sink на інших комп'ютерах мережі (Raspberry Pi тощо): сторінка грає на них через цей комп'ютер. Новий пристрій дає ключ протягом години після запуску своєї служби.",
+            devices_about: "quasar-sink на інших комп'ютерах мережі (Raspberry Pi тощо): сторінка грає на них через цей комп'ютер. Новий пристрій дає ключ протягом години після запуску своєї служби; пізніше нового впускає той, хто вже підключений.",
             devices_none: "Жодного пристрою ще немає.",
             forget: "забути",
             find: "знайти в мережі",
@@ -604,6 +630,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Розширення браузера",
             extension_about: "Розширення бере ключ саме протягом години після запуску служби. Пізніше — ця кнопка відкриває сполучення ще на 10 хвилин.",
             pair: "підключити розширення (10 хвилин)",
+            pair_far: "підключити ще один плеєр",
+            pair_open: "10 хвилин чекає на один новий плеєр: натисніть на ньому «знайти» чи «підключити»",
+            pair_old: "відмовив: оновіть на ньому quasar-sink (потрібен 0.20.0) або знайдіть пристрій знову",
             alias: "Ім'я в плеєрі",
             alias_about: "Коротке ім'я цього пристрою в плеєрі сайту (наприклад, «Pi» чи «Mac»); порожньо — ім'я з ключа --alias або мережеве.",
             save: "зберегти",
@@ -612,8 +641,8 @@ fn words(lang: &str) -> &'static Words {
             allow: "дозволити",
             deny: "відхилити",
             home: "quasar-sink: сайти та пристрої",
-            why_paired: "уже сполучений з іншим — перезапустіть на ньому службу",
-            why_late: "минула година після запуску служби — перезапустіть її на ньому",
+            why_paired: "уже сполучений з іншим плеєром: відкрийте підключення з нього (10 хвилин) — у застосунку, на сторінці quasar-sink його комп'ютера чи командою quasar-sink pair на самому пристрої — і шукайте знову",
+            why_late: "минула година після запуску служби: відкрийте підключення на 10 хвилин із плеєра, який уже підключено, або командою quasar-sink pair на самому пристрої — і шукайте знову",
             why_off: "видача ключа вимкнена (--no-auto-token)",
             why_refused: "відмовив",
             why_down: "не відповідає",
@@ -625,7 +654,7 @@ fn words(lang: &str) -> &'static Words {
             sites_none: "Ни одного сайта ещё не разрешено.",
             remove: "убрать",
             devices: "Устройства в сети",
-            devices_about: "quasar-sink на других компьютерах сети (Raspberry Pi и т. п.): страница играет на них через этот компьютер. Новое устройство даёт ключ в течение часа после запуска своей службы.",
+            devices_about: "quasar-sink на других компьютерах сети (Raspberry Pi и т. п.): страница играет на них через этот компьютер. Новое устройство даёт ключ в течение часа после запуска своей службы; позже нового впускает тот, кто уже подключён.",
             devices_none: "Ни одного устройства ещё нет.",
             forget: "забыть",
             find: "найти в сети",
@@ -634,6 +663,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Расширение браузера",
             extension_about: "Расширение берёт ключ само в течение часа после запуска службы. Позже — эта кнопка открывает сопряжение ещё на 10 минут.",
             pair: "подключить расширение (10 минут)",
+            pair_far: "подключить ещё один плеер",
+            pair_open: "10 минут ждёт один новый плеер: нажмите на нём «найти» или «подключить»",
+            pair_old: "отказал: обновите на нём quasar-sink (нужен 0.20.0) или найдите устройство снова",
             alias: "Имя в плеере",
             alias_about: "Короткое имя этого устройства в плеере сайта (например, «Pi» или «Mac»); пусто — имя по ключу --alias или сетевое.",
             save: "сохранить",
@@ -642,8 +674,8 @@ fn words(lang: &str) -> &'static Words {
             allow: "разрешить",
             deny: "отклонить",
             home: "quasar-sink: сайты и устройства",
-            why_paired: "уже сопряжено с другим — перезапустите на нём службу",
-            why_late: "прошёл час после запуска службы — перезапустите её на нём",
+            why_paired: "уже сопряжено с другим плеером: откройте подключение из него (10 минут) — в приложении, на странице quasar-sink его компьютера или командой quasar-sink pair на самом устройстве — и ищите снова",
+            why_late: "прошёл час после запуска службы: откройте подключение на 10 минут из плеера, который уже подключён, или командой quasar-sink pair на самом устройстве — и ищите снова",
             why_off: "выдача ключа выключена (--no-auto-token)",
             why_refused: "отказал",
             why_down: "не отвечает",
@@ -655,7 +687,7 @@ fn words(lang: &str) -> &'static Words {
             sites_none: "No site allowed yet.",
             remove: "remove",
             devices: "Devices in the network",
-            devices_about: "quasar-sink on other computers of the network (a Raspberry Pi and the like): a page plays there through this computer. A new device gives its key within an hour of its service's start.",
+            devices_about: "quasar-sink on other computers of the network (a Raspberry Pi and the like): a page plays there through this computer. A new device gives its key within an hour of its service's start; later, whoever is connected to it lets the next one in.",
             devices_none: "No device yet.",
             forget: "forget",
             find: "find in the network",
@@ -664,6 +696,9 @@ fn words(lang: &str) -> &'static Words {
             extension: "Browser extension",
             extension_about: "The extension takes its key by itself within an hour of the service's start. Later, this button opens pairing for 10 more minutes.",
             pair: "pair the extension (10 minutes)",
+            pair_far: "let one more player in",
+            pair_open: "waits 10 minutes for one new player: press \"find\" or \"connect\" on it",
+            pair_old: "refused: update quasar-sink there (0.20.0 is needed), or find the device again",
             alias: "Name in the player",
             alias_about: "A short name of this device in the site's player (\"Pi\" or \"Mac\", say); empty: the name of the key --alias, or the network one.",
             save: "save",
@@ -672,8 +707,8 @@ fn words(lang: &str) -> &'static Words {
             allow: "allow",
             deny: "deny",
             home: "quasar-sink: sites and devices",
-            why_paired: "paired with another already — restart its service",
-            why_late: "an hour has passed since its service started — restart it",
+            why_paired: "paired with another player already: open the connection from it (10 minutes) — in the app, on the quasar-sink page of its computer, or with quasar-sink pair on the device itself — and look again",
+            why_late: "an hour has passed since its service started: open the connection for 10 minutes from a player connected before, or with quasar-sink pair on the device itself — and look again",
             why_off: "it gives no key by itself (--no-auto-token)",
             why_refused: "refused",
             why_down: "not answering",

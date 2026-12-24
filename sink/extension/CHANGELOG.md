@@ -3,6 +3,12 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.7.0
+
+- "Let one in" beside each device (quasar-sink 0.20.0): it waits 10 minutes for one more
+  player — another browser, the app on a phone — and gives it its token; before, its service
+  had to be restarted. The words about a device paired already say how. The window is a little wider.
+
 ## 0.6.2
 
 - A link in the popup to quasar-sink's own page on this computer

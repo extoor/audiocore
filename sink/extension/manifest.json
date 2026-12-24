@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "quasar-sink",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxymQAL7jK5vWdzOuJi2+OxRZbFOmerWevqBBE3i6KxQr3Wv7j95l2Rzp64dDSppz1fNs03cG7nMbWkSgEpHOwlco/WzDl+BLOMAtJj+/ZHVheQhXTaHrbIOexIeur0s2ufNmUuYrIyUq2ArKUFKXOk+wLuo0LOx7y9pri9Awk+dszEJhdn61upxCPOyM5fG9sedrncOJtShvJRhT68r8IifUoR71Kr3CBTL2IAMimAwV9woJfrv/qjYS6hOi52h4243b/qjLVNDkhUfJCecpbjE6tUwy7OC0vaW7Yzclre2aKxtB4qzRjuQ4nzThYo353FbDBJUeu+mIRxYyIML86wIDAQAB",

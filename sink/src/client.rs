@@ -25,12 +25,9 @@ pub struct Options {
     pub output: Option<String>,
 }
 
-pub fn send(o: &Options) -> Result<()> {
-    let kind = Stream::kind_of(&o.file)
-        .with_context(|| format!("{}: формат не поддерживается", o.file))?;
-    let mut file = File::open(&o.file).with_context(|| format!("{}: не открывается", o.file))?;
-    let addr = o
-        .url
+/// A connection to a `serve` at `ws://<host>:<port>`.
+fn dial(to: &str) -> Result<WebSocket<TcpStream>> {
+    let addr = to
         .strip_prefix("ws://")
         .context("адрес — ws://<хост>:<порт>")?
         .split('/')
@@ -41,16 +38,45 @@ pub fn send(o: &Options) -> Result<()> {
         // for the request's Host
         Some((at, zone)) => (
             TcpStream::connect(at).with_context(|| format!("{addr}: не соединяется"))?,
-            o.url.replacen(&format!("%{zone}"), "", 1),
+            to.replacen(&format!("%{zone}"), "", 1),
         ),
         None => (
             TcpStream::connect(addr).with_context(|| format!("{addr}: не соединяется"))?,
-            o.url.clone(),
+            to.to_string(),
         ),
     };
     let _ = conn.set_nodelay(true);
-    let (mut ws, _) =
-        tungstenite::client(url.as_str(), conn).map_err(|e| anyhow!("{}: {e}", o.url))?;
+    let (ws, _) = tungstenite::client(url.as_str(), conn).map_err(|e| anyhow!("{to}: {e}"))?;
+    Ok(ws)
+}
+
+/// Opens the pairing of the service at `url` for one more player: for how many seconds.
+pub fn pair(url: &str, token: &str) -> Result<u64> {
+    let mut ws = dial(url)?;
+    ws.get_mut()
+        .set_read_timeout(Some(Duration::from_secs(5)))?;
+    text(&mut ws, &json!({ "t": "pair", "token": token }))?;
+    let v: Value = loop {
+        match ws.read().context("служба не ответила")? {
+            Message::Text(t) => break serde_json::from_str(&t)?,
+            Message::Close(_) => bail!("служба закрыла соединение"),
+            _ => {}
+        }
+    };
+    let _ = ws.close(None);
+    let _ = ws.flush();
+    match (v["t"].as_str(), v["why"].as_str()) {
+        (Some("pair"), _) => Ok(v["seconds"].as_u64().unwrap_or(0)),
+        (_, Some("off")) => bail!("служба сама токен не выдаёт (--no-auto-token)"),
+        _ => bail!("отказ: не тот токен, или служба старше 0.20.0"),
+    }
+}
+
+pub fn send(o: &Options) -> Result<()> {
+    let kind = Stream::kind_of(&o.file)
+        .with_context(|| format!("{}: формат не поддерживается", o.file))?;
+    let mut file = File::open(&o.file).with_context(|| format!("{}: не открывается", o.file))?;
+    let mut ws = dial(&o.url)?;
     ws.get_mut()
         .set_read_timeout(Some(Duration::from_millis(20)))?;
 

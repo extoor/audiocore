@@ -6,10 +6,11 @@
 //! in `devices.json` beside the token — their tokens inside, so only the owner reads it.
 //! The page names a device by its id here; its address and token never reach the page.
 
+use crate::door::Wire;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -371,14 +372,14 @@ pub fn refresh(store: &std::sync::Arc<Store>) {
 
 /// The controller's connection carried to the device both ways, as it comes, until either
 /// side goes: its `hello` said there with the device's token and the page's site.
-pub fn carry(page: &mut WebSocket<TcpStream>, dev: &Dev, site: Option<String>) -> Result<()> {
+pub fn carry(page: &mut WebSocket<Wire>, dev: &Dev, site: Option<String>) -> Result<()> {
     let host = host_of(&dev.url).context("адрес устройства")?;
     let mut far = dial(host)?;
     far.send(Message::text(
         json!({ "t": "hello", "token": dev.token, "site": site }).to_string(),
     ))?;
     far.get_mut().set_read_timeout(Some(POLL))?;
-    page.get_mut().set_read_timeout(Some(POLL))?;
+    page.get_ref().tcp().set_read_timeout(Some(POLL))?;
     qlog::info!("пульт — дальше на {}", dev.id);
     let mut from_page = 0u64;
     let mut to_page = 0u64;
@@ -410,9 +411,9 @@ enum Gone {
 }
 
 /// One message from `from` to `to`, if there is one.
-fn step(
-    from: &mut WebSocket<TcpStream>,
-    to: &mut WebSocket<TcpStream>,
+fn step<A: Read + Write, B: Read + Write>(
+    from: &mut WebSocket<A>,
+    to: &mut WebSocket<B>,
     bytes: &mut u64,
 ) -> std::result::Result<(), Gone> {
     match from.read() {

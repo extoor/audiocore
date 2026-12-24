@@ -9,7 +9,8 @@
 #
 # What it does, as root: the program to /usr/local/bin/quasar-sink (the one there kept as
 # quasar-sink.prev), the user `quasar` (group `audio`), the settings /etc/conf.d/quasar-sink
-# (OpenRC) or /etc/default/quasar-sink (systemd) — kept if there —, a pairing token
+# (OpenRC) or /etc/default/quasar-sink (systemd) — kept if there —, its own key and the players
+# it knows /var/lib/quasar-sink (0700, the user's; kept if there), a pairing token
 # /etc/quasar-sink/token (kept if there; 0600, the user's), the service (supervise-daemon /
 # systemd) and its log /var/log/quasar-sink.log (OpenRC; systemd: the journal). Nothing of
 # other players is touched. The program comes only from this repository's releases, over
@@ -29,6 +30,7 @@ main() {
     REPO="https://github.com/extoor/audiocore"
     BIN=/usr/local/bin/quasar-sink
     ETC=/etc/quasar-sink
+    STATE=/var/lib/quasar-sink
     TOKEN=$ETC/token
     LOG=/var/log/quasar-sink.log
     USER_NAME=quasar
@@ -89,7 +91,7 @@ main() {
     [ "$(id -u)" -eq 0 ] || [ "$dry" = yes ] || fail "нужен root (sudo sh, или от root)"
 
     if [ "$uninstall" = yes ]; then
-        say "Удалю quasar-sink ($init): службу, $BIN (и .prev), $conf, $ETC (с токеном), $LOG, пользователя $USER_NAME."
+        say "Удалю quasar-sink ($init): службу, $BIN (и .prev), $conf, $ETC (с токеном), $STATE (с известными плеерами), $LOG, пользователя $USER_NAME."
         [ "$dry" = yes ] && return 0
         remove
         say "Удалено."
@@ -105,6 +107,7 @@ main() {
     else say "  настройки   $conf"; fi
     if [ -e "$TOKEN" ]; then say "  токен       $TOKEN (есть — не трогаю)"
     else say "  токен       $TOKEN (новый)"; fi
+    say "  состояние   $STATE (свой ключ, известные плееры$( [ -e "$STATE" ] && echo '; есть — не трогаю' ))"
     say "  служба      quasar-sink ($init)$( [ "$enable" = yes ] && echo ', в автозапуск и запуск' )"
     [ "$dry" = yes ] && return 0
 
@@ -154,6 +157,10 @@ main() {
     fi
     chown "$USER_NAME:$USER_NAME" "$TOKEN"
     chmod 0600 "$TOKEN"
+    # its own key and the players it knows: the service writes there
+    mkdir -p "$STATE"
+    chown "$USER_NAME:$USER_NAME" "$STATE"
+    chmod 0700 "$STATE"
 
     # the settings: written once, then the owner's (only what was asked for is changed)
     if [ ! -e "$conf" ]; then
@@ -299,6 +306,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadOnlyPaths=/etc/quasar-sink
+ReadWritePaths=/var/lib/quasar-sink
 
 [Install]
 WantedBy=multi-user.target
@@ -317,7 +325,7 @@ remove() {
         systemctl daemon-reload
     fi
     rm -f "$BIN" "$BIN.prev" "$BIN.new" "$conf" "$LOG"
-    rm -rf "$ETC"
+    rm -rf "$ETC" "$STATE"
     if id "$USER_NAME" >/dev/null 2>&1; then
         if command -v userdel >/dev/null 2>&1; then userdel "$USER_NAME" 2>/dev/null || true
         else deluser "$USER_NAME" 2>/dev/null || true; fi

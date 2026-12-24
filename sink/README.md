@@ -26,6 +26,7 @@ quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--dump <file> [--realtime] [--dump-rate <Hz>]]
 quasar-sink token --new [<file>]
 quasar-sink pair [--token-file <file>] [--port <port>]                    (one more player: 10 minutes)
+quasar-sink reset --yes [--token-file <file>] [--port <port>]             (forget everybody)
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>] [--output <output>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
@@ -278,6 +279,42 @@ gives the same bytes as `play --dump --dump-rate 44100`, the end of the track in
 page → the service: the player says `48→44.1 kHz, not bit-perfect`; `never` refuses
 with a message.
 
+## Players by their own keys
+
+Since 0.21.0 a phone (the Quasar Player app) is known by a key of its own instead of the shared
+token, over TLS 1.3 on the same port. The service has a key too (P-256, `device.key` in its state
+folder, made at the first start); its certificate is only a cover for it, and the phone takes no
+other key in its place. The exchange itself is in `link/` (the crate `quasar-link`), one code for
+both ends. Browsers go on with the token.
+
+- At each connection the phone proves its key: `{ "t": "player", "key", "name" }` → `{ "t":
+  "number", "number" }` → `{ "t": "sign", "sign" }` → `{ "t": "player", "role" }`, and goes on as after
+  a `hello` with the token. What is signed: the device's key, the phone's and that number.
+- The first phone becomes the **owner's** by a melody: `{ "t": "claim", "key", "name", "tune" }` — the
+  service plays a melody (`kalimba`, `musicbox`, `vibraphone`; another name: the first) with a one-time
+  code through its DAC, the phone hears it, and both prove they know the code (SPAKE2 over both
+  keys): whoever is in the network and not in the room has one guess at 18 bits, and learns
+  nothing to search at home. One melody at a time, ten an hour, not over music, about −14 LUFS.
+  Or by the token it already has: `adopt`.
+- The owner's phones: `invite` (`role`: `guest` or `owner`; a secret for one phone, ten minutes; the
+  QR code says the device's name, its key and the secret → `join`), `players`, `remove` (the
+  player's connection ends at once), `recovery` (a secret kept outside the phone → `recover`: a new
+  owner, the owner's phones before are out, the guests stay; only its hash is kept here),
+  `reset`. A guest's phone plays; the device downloads for it by itself only from the owner's
+  site.
+- With an owner the token is no longer given by itself after a start; the owner opens it for a
+  browser (`pair`).
+- A reset forgets the owner, the guests, the token and the sites allowed, and makes a new key,
+  signed for by the old one (`moves` in `who`: a phone that knew the device tells a reset from a
+  stranger); how it sounds stays. From the owner's phone, on the service's page, by
+  `quasar-sink reset --yes` on the device — or, on Linux, by switching the machine off and on five
+  times in a row, each time for less than a minute: from the second time on it answers by as
+  many notes.
+- The state folder — beside the token, for a system service `/var/lib/quasar-sink` (0700, made by
+  install.sh; `--state` names another): `device.key`, `players.json`, `moved.json`, `starts`, after
+  a reset `token` (instead of the one in `/etc/quasar-sink`). Without a folder to write to, the keys
+  are off and the token works as before (the log says so).
+
 ## Browser extension
 
 `sink/extension/` — the extension that lets a site's player play on these devices (Chrome,
@@ -491,7 +528,7 @@ What it does (printed before it does it): the program to `/usr/local/bin/quasar-
 previous one kept as `quasar-sink.prev`), the user `quasar` in the group `audio`, the
 settings `/etc/conf.d/quasar-sink` (OpenRC) or `/etc/default/quasar-sink` (systemd) —
 kept on upgrades, only what an option names is changed —, a pairing token
-`/etc/quasar-sink/token` (0600, kept), the service under `supervise-daemon` (OpenRC, log
+`/etc/quasar-sink/token` (0600, kept), its state folder `/var/lib/quasar-sink` (kept), the service under `supervise-daemon` (OpenRC, log
 `/var/log/quasar-sink.log`) or systemd (the journal). Other players and their files are not
 touched. The program comes only from this repository's releases, over HTTPS, and only with
 the SHA-256 the release wrote into the script; the whole script is one function called on

@@ -25,6 +25,7 @@ quasar-sink serve [--listen [::]:7700] [--device auto]
                   [--mdns <name>|auto|off] [--alias <name>] [--resample best|high|fast|never]
                   [--dump <file> [--realtime] [--dump-rate <Hz>]]
 quasar-sink token --new [<file>]
+quasar-sink pair [--token-file <file>] [--port <port>]                    (one more player: 10 minutes)
 quasar-sink send ws://<host>:7700 <file> [--token-file <file>] [--pause <s>,<s>] [--output <output>]
 quasar-sink service start [serve's keys] | stop | restart | status        (macOS)
 quasar-sink devices
@@ -172,7 +173,10 @@ computer, and a closed section's file by a link the site signs for the visitor.
   buffer ahead of it.
 - The token: `quasar-sink token --new <file>` writes 32 random bytes (hex) to a file only
   its owner reads (0600), not shown (a terminal keeps what it shows: `cat` it to see); the player is given the same token once.
-- One controller at a time: a newer one takes over (the older is closed); one leaving
+- One controller at a time, the one that started to play last (0.20.0; before — the one that
+  connected last): others may be connected beside it (up to 4), what they say is kept (up to
+  8 MB) and done when they play — a `play` not on a pause; then the older one is told `taken`
+  and closed. A page opened or a track on a pause stops nobody; the one that plays leaving
   stops the sound. A connection from a web page (an `Origin` other than a browser
   extension's) is refused (but for a page on this very computer, 0.13.0 — below); a program
   (no `Origin`) may connect.
@@ -201,8 +205,13 @@ computer, and a closed section's file by a link the site signs for the visitor.
   never a public one: a port forwarded to the device gives nothing), else `denied`; each
   answer is in the log (`denied` says why: `off`, `origin`, `network`, `paired`, `late`). Only to
   pair (0.12.2): within an hour of the service's start and once — given once, or used by
-  a browser that has it (back after a restart), and pairing is closed until the next
-  start: a program in the local network claiming that `Origin` (it can) gets nothing then.
+  a browser that has it (back after a restart), and pairing is closed: a
+  program in the local network claiming that `Origin` (it can) gets nothing then. Opened again
+  for 10 minutes, for one more player (0.20.0), only by someone who is in already:
+  `{ "t": "pair", "token" }` instead of `hello` (the app, the extension's “Let one in”;
+  answered `{ "t": "pair", "seconds" }`; never by a site's page), `quasar-sink pair` on the
+  device, the icon's menu, the service's page; those who have the token go on playing
+  meanwhile and don't close it.
   The owner's other browsers get the device from the extension's sync, not from the
   device. `--no-auto-token` turns it off (a shared or guest network; on the Pi —
   `QS_OPTIONS="--no-auto-token"` in the service's settings).
@@ -219,8 +228,8 @@ computer, and a closed section's file by a link the site signs for the visitor.
   whether the site may reach apps on this computer.
 - The service's page, `http://127.0.0.1:7700/` (0.16.0, `page.rs`; the icon's menu “Sites
   and devices…”), for this computer only: the sites allowed (each can be removed — its token
-  stops working), the devices in the network (find, forget), pairing the extension for 10
-  minutes. A site's “connect” (the strip at the top of its pages) leads to
+  stops working), the devices in the network (find, forget, 0.20.0: let
+  one more player in there), pairing the extension for 10 minutes. A site's “connect” (the strip at the top of its pages) leads to
   `/allow/<the page's address, percent-encoded>`: “allow” or “deny”, then back to that page.
   Plain HTML forms, no script; only by its own name (`Host`: another name pointed at
   127.0.0.1 — 421), every change a POST from the page itself (its `Origin`, `Sec-Fetch-Site`
@@ -242,11 +251,11 @@ computer, and a closed section's file by a link the site signs for the visitor.
   service's page (0.16.0; before — from the player): it asks the common names
   `quasar-sink[-2..-4].local` (the system's resolver, else one mDNS question of its own) and
   the devices kept, `who` each, and takes the token of a new one while it pairs (`token`
-  without an `Origin`: a program — another quasar-sink — may ask, under the same
-  once-within-the-hour pairing); the devices are kept in `devices.json` beside the token
+  without an `Origin`: a program — another quasar-sink — may ask, under the
+  same pairing, above); the devices are kept in `devices.json` beside the token
   (0600; their addresses and tokens never reach the page, it sees ids — the devices' own
   names). A page with its site's token may ask `{ "t": "devices" }` (the list); `find` and
-  `forget` — the extension's or a program's token only. `outputs` and `hello` with `to: <id>`
+  `forget` — the extension's or a program's token only. `outputs`, `pair` (0.20.0) and `hello` with `to: <id>`
   go there with that device's token and the page's site, and the connection is carried both
   ways as it is until either side goes; addresses only of the local network.
 - Limits: messages up to 4 MB, up to 64 MB of a stream not decoded yet, 4 streams,

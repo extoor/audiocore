@@ -105,6 +105,82 @@ pub struct Options {
     pub dump_rate: Option<u32>,
 }
 
+/// Players in at once besides the one that plays, and what one of them may send ahead of its
+/// "play" (more: a page paused at the start of a track — it comes again when played).
+const MAX_WAITING: usize = 4;
+const MAX_UNPLAYED: usize = 8 << 20;
+const MAX_SAID: usize = 512;
+
+/// A player let in while another has the device: what it says is kept until it starts to
+/// play, and only then the device changes hands. A page opened, a phone looking, a track
+/// restored on a pause stop nobody's music.
+struct Waiting {
+    n: u64,
+    tx: Sender<Message>,
+    site: Option<String>,
+    said: Vec<Said>,
+    /// The streams' bytes in `said`.
+    bytes: usize,
+    /// As its words left it: the pause off, and a stream to play.
+    paused: bool,
+    play: bool,
+}
+
+enum Said {
+    Cmd(Cmd),
+    Data(u32, Bytes),
+}
+
+impl Waiting {
+    fn new(n: u64, tx: Sender<Message>, site: Option<String>) -> Self {
+        Self {
+            n,
+            tx,
+            site,
+            said: Vec::new(),
+            bytes: 0,
+            paused: false,
+            play: false,
+        }
+    }
+
+    /// Kept; false: too much, it is let go.
+    fn keep(&mut self, s: Said) -> bool {
+        match &s {
+            Said::Cmd(Cmd::Pause) => self.paused = true,
+            Said::Cmd(Cmd::Resume) => self.paused = false,
+            Said::Cmd(Cmd::Play { id }) => self.play = id.is_some(),
+            Said::Cmd(Cmd::Drop { id }) => {
+                let gone = *id;
+                self.said
+                    .retain(|s| !matches!(s, Said::Data(i, _) if *i == gone));
+                self.bytes = self
+                    .said
+                    .iter()
+                    .map(|s| if let Said::Data(_, b) = s { b.len() } else { 0 })
+                    .sum();
+            }
+            Said::Cmd(_) => {}
+            Said::Data(_, b) => self.bytes += b.len(),
+        }
+        self.said.push(s);
+        self.bytes <= MAX_UNPLAYED && self.said.len() <= MAX_SAID
+    }
+
+    /// It started to play.
+    fn plays(&self) -> bool {
+        self.play && !self.paused
+    }
+
+    /// The output it picked, for the list of them.
+    fn output(&self) -> Option<&str> {
+        self.said.iter().rev().find_map(|s| match s {
+            Said::Cmd(Cmd::Output { id }) => Some(id.as_deref()),
+            _ => None,
+        })?
+    }
+}
+
 /// A message from a connection to the audio thread.
 enum Event {
     /// A controller passed its hello: what it is sent goes through `Sender`; the site its
@@ -152,6 +228,15 @@ enum Cmd {
         token: Option<String>,
         #[serde(default)]
         id: String,
+    },
+    /// Before `hello`, instead of it, with the token (not a site's page): pairing opened for
+    /// `PAIR_AGAIN`, for one more player.
+    Pair {
+        #[serde(default)]
+        token: Option<String>,
+        /// From this computer: that device's pairing (`relay`).
+        #[serde(default)]
+        to: Option<String>,
     },
     /// Before `hello`, instead of it: the device's name and version, and the connection
     /// closed (how the extension finds a device by the common name and keeps its own)
@@ -502,16 +587,18 @@ impl Unknown {
 
 /// How long after the service starts our extension or a page may take the token by itself.
 const PAIR_WITHIN: Duration = Duration::from_secs(3600);
-/// How long pairing stays open when opened again by hand (`pair_again`: the tray icon's menu).
+/// How long pairing stays open when opened again by hand (`pair_again`: the tray icon's
+/// menu, the service's page, `quasar-sink pair`, a player paired before — `pair`).
 const PAIR_AGAIN: Duration = Duration::from_secs(600);
 
 /// The token given by itself only to pair: within `PAIR_WITHIN` of the start (or
 /// `PAIR_AGAIN` of opening it again) and until the device is paired — the token given
-/// once, or used by someone who has it (a browser paired before, back after a restart).
+/// once, or, after a start, used by someone who has it (a browser paired before, back after
+/// a restart; opened by hand, it waits for the new one while the others play on).
 /// Then a program in the network forging our extension's `Origin` gets nothing; other
 /// browsers of the owner get the device by the extension's sync.
 struct Pairing {
-    /// Since when, for how long.
+    /// Since when, for how long (`PAIR_AGAIN`: by hand).
     open: Mutex<(Instant, Duration)>,
     paired: AtomicBool,
 }
@@ -521,17 +608,22 @@ static PAIRING: std::sync::OnceLock<Arc<Pairing>> = std::sync::OnceLock::new();
 
 /// Opens pairing again for `PAIR_AGAIN`: the next browser (extension or page) gets the
 /// token. False if the service gives no token by itself (`--no-auto-token`) or isn't up.
-#[cfg_attr(not(windows), allow(dead_code))] // the tray icon's menu
 pub fn pair_again() -> bool {
     let Some(p) = PAIRING.get() else {
         return false;
     };
-    *p.open
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = (Instant::now(), PAIR_AGAIN);
-    p.paired.store(false, Ordering::Relaxed);
-    qlog::info!("сопряжение открыто снова на 10 минут");
+    p.again();
+    qlog::info!("сопряжение открыто снова на 10 минут: один новый плеер");
     true
+}
+
+/// The answer to `pair`: for how long it is open now, or why not.
+fn paired_again() -> Value {
+    if pair_again() {
+        json!({ "t": "pair", "seconds": PAIR_AGAIN.as_secs() })
+    } else {
+        json!({ "t": "denied", "why": "off" })
+    }
 }
 
 impl Pairing {
@@ -541,12 +633,20 @@ impl Pairing {
             paired: AtomicBool::new(false),
         }
     }
-    fn within(&self) -> bool {
-        let (since, long) = *self
-            .open
+    fn window(&self) -> std::sync::MutexGuard<'_, (Instant, Duration)> {
+        self.open
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn within(&self) -> bool {
+        let (since, long) = *self.window();
         since.elapsed() <= long
+    }
+    /// Opened by hand.
+    fn again(&self) {
+        let mut w = self.window();
+        *w = (Instant::now(), PAIR_AGAIN);
+        self.paired.store(false, Ordering::Relaxed);
     }
     /// Why the token can't be given now, if it can't.
     fn closed(&self) -> Option<&'static str> {
@@ -566,8 +666,12 @@ impl Pairing {
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
     }
-    /// The token was used: paired before.
+    /// The token was used: paired before. Opened by hand, it stays open: whoever opened it
+    /// has the token and goes on using it, and the new one has yet to come.
     fn used(&self) {
+        if self.window().1 == PAIR_AGAIN && self.within() {
+            return;
+        }
         if !self.paired.swap(true, Ordering::Relaxed) && self.within() {
             qlog::info!("сопряжение закрыто: токеном уже пользуются");
         }
@@ -659,6 +763,14 @@ fn connection(
         let _ = ws.close(None);
         let _ = ws.flush();
     };
+    // the extension's or a program's token: paired (a site's own isn't pairing)
+    let paired = || {
+        if page.is_none()
+            && let Some(p) = &auto_token
+        {
+            p.used();
+        }
+    };
     match &hello {
         Some(
             Cmd::Devices { token: Some(t) }
@@ -669,12 +781,7 @@ fn connection(
             // searching and forgetting: on the service's page, not by a site's page
             && (page.is_none() || matches!(hello, Some(Cmd::Devices { .. }))) =>
         {
-            // the extension's or a program's token: paired (a site's own isn't pairing)
-            if page.is_none()
-                && let Some(p) = &auto_token
-            {
-                p.used();
-            }
+            paired();
             drop(pending);
             let v = match &hello {
                 Some(Cmd::Find { .. }) => {
@@ -698,16 +805,26 @@ fn connection(
             token: Some(t),
             to: Some(id),
         }) if ok(t) && here => {
-            // the extension's or a program's token: paired (a site's own isn't pairing)
-            if page.is_none()
-                && let Some(p) = &auto_token
-            {
-                p.used();
-            }
+            paired();
             drop(pending);
             let v = store
                 .get(id)
                 .map_or_else(|| json!({ "t": "gone" }), |d| relay::outputs(store, &d));
+            answer(&mut ws, v);
+            return Ok(());
+        }
+        // the token is asked by whoever has it already, for one more; a page of a site has
+        // only its site's own, and does not let others in
+        Some(Cmd::Pair { token: Some(t), to }) if page.is_none() && ok(t) => {
+            paired();
+            drop(pending);
+            let v = match to {
+                None => paired_again(),
+                Some(id) if here => store
+                    .get(id)
+                    .map_or_else(|| json!({ "t": "gone" }), |d| relay::pair(&d)),
+                Some(_) => json!({ "t": "denied" }),
+            };
             answer(&mut ws, v);
             return Ok(());
         }
@@ -716,12 +833,7 @@ fn connection(
             site: s,
             to: Some(id),
         }) if ok(t) && here => {
-            // the extension's or a program's token: paired (a site's own isn't pairing)
-            if page.is_none()
-                && let Some(p) = &auto_token
-            {
-                p.used();
-            }
+            paired();
             drop(pending);
             let site = match page {
                 Some(o) => Some(o.to_string()),
@@ -742,12 +854,7 @@ fn connection(
             site: s,
             to: None,
         }) if ok(&t) => {
-            // the extension's or a program's token: paired (a site's own isn't pairing)
-            if page.is_none()
-                && let Some(p) = &auto_token
-            {
-                p.used();
-            }
+            paired();
             match page {
                 Some(o) => Some(o.to_string()),
                 None => s.filter(|s| s.len() <= 256),
@@ -757,12 +864,7 @@ fn connection(
             token: Some(t),
             to: None,
         }) if ok(&t) => {
-            // the extension's or a program's token: paired (a site's own isn't pairing)
-            if page.is_none()
-                && let Some(p) = &auto_token
-            {
-                p.used();
-            }
+            paired();
             let _ = ws.send(Message::text(outputs(None).to_string()));
             let _ = ws.close(None);
             let _ = ws.flush();
@@ -811,7 +913,7 @@ fn connection(
             let _ = ws.close(None);
             let _ = ws.flush();
             if given {
-                qlog::info!("{peer}: токен выдан расширению");
+                qlog::info!("{peer}: токен выдан, сопряжение закрыто");
                 return Ok(());
             }
             bail!(
@@ -821,9 +923,9 @@ fn connection(
                     Some("origin") => "просит не наше расширение",
                     Some("network") => "адрес не из локальной сети",
                     Some("paired") =>
-                        "устройство уже сопряжено (перезапуск службы откроет сопряжение на час, меню значка — на 10 минут)",
+                        "устройство уже сопряжено (откройте подключение на 10 минут: из подключённого плеера, на странице службы или «quasar-sink pair»)",
                     _ =>
-                        "сопряжение закрыто: прошёл час после запуска службы (перезапуск или меню значка откроют снова)",
+                        "сопряжение закрыто: прошёл час после запуска службы (откройте на 10 минут: из подключённого плеера, на странице службы или «quasar-sink pair»)",
                 }
             );
         }
@@ -1368,6 +1470,8 @@ struct Player {
     realtime: bool,
     /// The controller: its number and what goes to it.
     ctl: Option<(u64, Sender<Message>)>,
+    /// Let in, not playing yet (`Waiting`).
+    others: Vec<Waiting>,
     /// Its site (`fetch` only from there).
     site: Option<String>,
     /// The audio thread's own channel: where fetches send their pieces.
@@ -1431,6 +1535,7 @@ impl Player {
             dump,
             realtime: false,
             ctl: None,
+            others: Vec::new(),
             site: None,
             vis: {
                 let me = me.clone();
@@ -1529,22 +1634,24 @@ impl Player {
             |n: u64, ctl: &Option<(u64, Sender<Message>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
         match e {
             Event::Hello(n, tx, site) => {
-                if self.ctl.is_some() {
-                    qlog::info!("новый пульт: прежний отключён");
-                    // not a connection broken: another page plays now, this one is to stay quiet
-                    self.send(&json!({ "t": "taken" }));
+                if self.ctl.is_none() {
+                    self.seat(n, tx, site);
+                    return;
                 }
-                self.stop();
-                // the device may have changed meanwhile
-                self.memo.clear();
-                self.ctl = Some((n, tx));
-                self.site = site;
-                // a new controller says its own output, if any
-                self.chosen = None;
-                self.pin = None;
-                self.astray = false;
-                self.said = None;
-                self.said_resample = None;
+                if self.others.len() >= MAX_WAITING {
+                    // the oldest: its connection ends with its `Sender`
+                    self.others.remove(0);
+                }
+                self.others.push(Waiting::new(n, tx, site));
+            }
+            Event::Gone(n) if self.others.iter().any(|w| w.n == n) => {
+                self.others.retain(|w| w.n != n);
+            }
+            Event::Cmd(n, c) if self.others.iter().any(|w| w.n == n) => {
+                self.waits(n, Said::Cmd(c));
+            }
+            Event::Data(n, id, b) if self.others.iter().any(|w| w.n == n) => {
+                self.waits(n, Said::Data(id, b));
             }
             // ours, or none is there (found gone while sending: `lost`) — all it played stops
             Event::Gone(n) if ours(n, &self.ctl) || self.ctl.is_none() => {
@@ -1619,6 +1726,56 @@ impl Player {
                 }));
             }
             _ => {}
+        }
+    }
+
+    /// The controller from now on; the one before it, if any, is told and let go.
+    fn seat(&mut self, n: u64, tx: Sender<Message>, site: Option<String>) {
+        if self.ctl.is_some() {
+            qlog::info!("играет новый пульт: прежний отключён");
+            // not a connection broken: another page plays now, this one is to stay quiet
+            self.send(&json!({ "t": "taken" }));
+        }
+        self.stop();
+        self.lost = false;
+        // the device may have changed meanwhile
+        self.memo.clear();
+        self.ctl = Some((n, tx));
+        self.site = site;
+        // a new controller says its own output, if any
+        self.chosen = None;
+        self.pin = None;
+        self.astray = false;
+        self.said = None;
+        self.said_resample = None;
+    }
+
+    /// What a player says before it plays: kept, and once it plays the device is its.
+    fn waits(&mut self, n: u64, s: Said) {
+        let Some(i) = self.others.iter().position(|w| w.n == n) else {
+            return;
+        };
+        let w = &mut self.others[i];
+        if matches!(s, Said::Cmd(Cmd::Outputs { .. })) {
+            let v = outputs(w.output());
+            let _ = w.tx.send(Message::text(v.to_string()));
+            return;
+        }
+        if !w.keep(s) {
+            qlog::info!("пульт на паузе прислал лишнее: отключён до «играть»");
+            self.others.remove(i);
+            return;
+        }
+        if !w.plays() {
+            return;
+        }
+        let w = self.others.remove(i);
+        self.seat(w.n, w.tx, w.site);
+        for s in w.said {
+            match s {
+                Said::Cmd(c) => self.command(c),
+                Said::Data(id, b) => self.data(id, &b),
+            }
         }
     }
 
@@ -1805,6 +1962,7 @@ impl Player {
             Cmd::Hello { .. }
             | Cmd::Who
             | Cmd::Token
+            | Cmd::Pair { .. }
             | Cmd::Devices { .. }
             | Cmd::Find { .. }
             | Cmd::Forget { .. }
@@ -2711,8 +2869,7 @@ pub fn write_token(file: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAIR_WITHIN, Pairing, Stalls, local_network, page_origin};
-    use std::time::{Duration, Instant};
+    use super::*;
 
     /// Hundreds of stalls a minute say one line, then one with how many there were.
     #[test]
@@ -2758,6 +2915,95 @@ mod tests {
         *p.open.lock().unwrap() = (long_ago, PAIR_WITHIN);
         assert_eq!(p.closed(), Some("late"));
         assert!(!p.give());
+        // opened by hand: the ones that have the token go on using it, one new one gets it
+        p.again();
+        p.used();
+        assert_eq!(p.closed(), None);
+        assert!(p.give());
+        assert!(!p.give());
+        p.used();
+        assert_eq!(p.closed(), Some("paired"));
+        let Some(ago) = Instant::now().checked_sub(PAIR_AGAIN * 2) else {
+            return;
+        };
+        p.again();
+        p.open.lock().unwrap().0 = ago;
+        assert_eq!(p.closed(), Some("late"));
+    }
+
+    /// A player let in takes the device when it plays, not before.
+    #[test]
+    fn whoever_plays_has_it() {
+        let words = |rx: &mpsc::Receiver<Message>| -> Vec<String> {
+            rx.try_iter()
+                .filter_map(|m| serde_json::from_str::<Value>(m.to_text().ok()?).ok())
+                .filter_map(|v| v["t"].as_str().map(str::to_string))
+                .collect()
+        };
+        let cmd = |s: &str| serde_json::from_str::<Cmd>(s).unwrap();
+        let (me, _rx) = mpsc::sync_channel(256);
+        let way = DsdWay {
+            mode: DsdMode::Auto,
+            up: 1,
+            filter: Default::default(),
+        };
+        let mut p = Player::new("auto".into(), way, Some("/dev/null".into()), me).unwrap();
+        let (a, a_rx) = mpsc::channel();
+        let (b, b_rx) = mpsc::channel();
+        p.event(Event::Hello(1, a, None));
+        assert_eq!(p.ctl.as_ref().unwrap().0, 1, "nobody there: it is the one");
+        p.event(Event::Cmd(1, cmd(r#"{"t":"open","id":1,"kind":"wav"}"#)));
+        p.event(Event::Cmd(1, cmd(r#"{"t":"play","id":1}"#)));
+        // another comes with a track on a pause: the first plays on
+        p.event(Event::Hello(2, b, Some("https://example.org".into())));
+        for s in [
+            r#"{"t":"pause"}"#,
+            r#"{"t":"open","id":7,"kind":"flac"}"#,
+            r#"{"t":"play","id":7}"#,
+        ] {
+            p.event(Event::Cmd(2, cmd(s)));
+        }
+        p.event(Event::Data(2, 7, Bytes::from_static(b"fLaC")));
+        assert_eq!(p.ctl.as_ref().unwrap().0, 1);
+        assert_eq!(p.cur, Some(1));
+        assert!(!words(&a_rx).contains(&"taken".to_string()));
+        // it asks for the outputs: told at once
+        p.event(Event::Cmd(2, cmd(r#"{"t":"outputs"}"#)));
+        assert_eq!(words(&b_rx), ["outputs"]);
+        // it plays: the device is its, with all it said before
+        p.event(Event::Cmd(2, cmd(r#"{"t":"resume"}"#)));
+        assert_eq!(p.ctl.as_ref().unwrap().0, 2);
+        assert_eq!(p.cur, Some(7));
+        assert!(!p.paused && p.others.is_empty());
+        assert_eq!(p.site.as_deref(), Some("https://example.org"));
+        assert!(words(&a_rx).contains(&"taken".to_string()));
+        assert!(matches!(a_rx.try_recv(), Err(TryRecvError::Disconnected)));
+        // the first one's connection ends: nothing changes
+        p.event(Event::Gone(1));
+        assert_eq!(p.cur, Some(7));
+        // one that sends too much without playing is let go, one gone is forgotten
+        let (c, c_rx) = mpsc::channel();
+        p.event(Event::Hello(3, c, None));
+        p.event(Event::Cmd(3, cmd(r#"{"t":"pause"}"#)));
+        for _ in 0..9 {
+            p.event(Event::Data(3, 1, Bytes::from(vec![0u8; 1 << 20])));
+        }
+        assert!(p.others.is_empty());
+        assert!(matches!(c_rx.try_recv(), Err(TryRecvError::Disconnected)));
+        let (d, _d_rx) = mpsc::channel();
+        p.event(Event::Hello(4, d, None));
+        p.event(Event::Gone(4));
+        assert!(p.others.is_empty());
+        assert_eq!(p.ctl.as_ref().unwrap().0, 2);
+        // no more of them than there may be
+        let mut kept = Vec::new();
+        for n in 10..20 {
+            let (t, r) = mpsc::channel();
+            kept.push(r);
+            p.event(Event::Hello(n, t, None));
+        }
+        assert_eq!(p.others.len(), MAX_WAITING);
+        assert_eq!(p.others[0].n, 16);
     }
 
     #[test]

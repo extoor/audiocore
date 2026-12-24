@@ -114,12 +114,27 @@
   "message": "the token taken from the device again"
  },
  "pairedHint": {
-  "message": "it is paired already: it comes by itself to the browsers of the same account (Chrome sync); else restart quasar-sink on it (pairing opens for an hour) or paste its token — cat /etc/quasar-sink/token on it"
+  "message": "it is paired already: it comes by itself to the browsers of the same account (Chrome sync); else open the connection for 10 minutes from a player connected before (“Let one in” here, or in the app) or with “quasar-sink pair” on the device, and look again"
  },
  "deniedPaired": {
-  "message": "refused: the token is not the device's; it gives a new one only for an hour after quasar-sink starts — restart it there, or paste the token"
+  "message": "refused: the token is not the device's; for a new one open the connection for 10 minutes from a player connected before, or with “quasar-sink pair” on the device, and check again"
  },
  "page": {
   "message": "quasar-sink on this computer: the sites allowed without the extension, the devices in the network"
+ },
+ "letIn": {
+  "message": "Let one in"
+ },
+ "letInTitle": {
+  "message": "Waits 10 minutes for one more player: another browser, the app on a phone"
+ },
+ "letInOpen": {
+  "message": "$1 waits 10 minutes for one new player: press “find” or “connect” on it"
+ },
+ "letInOld": {
+  "message": "refused: quasar-sink there is older than 0.20.0, or its token changed — update it and check again"
+ },
+ "letInOff": {
+  "message": "it gives no token by itself (--no-auto-token)"
  }
 }

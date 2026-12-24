@@ -59,6 +59,25 @@ function check(dev) {
   });
 }
 
+// One more player let in (quasar-sink 0.20.0): the device waits for it 10 minutes and gives
+// its token once more. Only who has the token may ask.
+function letIn(dev) {
+  say(t("checking"));
+  let ws;
+  try { ws = new WebSocket(dev.url); } catch { say(t("unreachable"), "bad"); return; }
+  let over = false;
+  const end = (text, how) => { if (over) return; over = true; clearTimeout(timer); ws.close(); say(text, how); };
+  const timer = setTimeout(() => end(t("unreachable"), "bad"), 6000);
+  ws.onopen = () => ws.send(JSON.stringify({ t: "pair", token: dev.token }));
+  ws.onmessage = (m) => {
+    let v = {};
+    try { v = JSON.parse(m.data); } catch { /* not ours */ }
+    if (v.t === "pair") end(t("letInOpen", dev.name), "good");
+    else end(t(v.why === "off" ? "letInOff" : "letInOld"), "bad");
+  };
+  ws.onerror = () => end(t("unreachable"), "bad");
+}
+
 // Devices in the network: each claims a common mDNS name if free (quasar-sink.local,
 // quasar-sink-2.local …); a browser can't browse DNS-SD, but it can resolve those. Each that
 // answers `who` gives its own name, kept as the address (the common one may pass to another
@@ -160,12 +179,15 @@ async function show() {
     };
     const test = el("button", "", t("check"));
     test.onclick = () => check(d);
+    const more = el("button", "", t("letIn"));
+    more.title = t("letInTitle");
+    more.onclick = () => letIn(d);
     const drop = el("button", "", t("remove"));
     drop.onclick = async () => { await keep((await load()).devices.filter((x) => x.id !== d.id)); show(); };
     // this computer's: said so (the address is always the same), the address on hover
     const u = el("span", "u", LOCAL.test(d.url) ? t("here") : d.url);
     u.title = d.url;
-    li.append(edit, u, test, drop);
+    li.append(edit, u, test, more, drop);
     return li;
   }) : [el("li", "none", t("none"))]));
 

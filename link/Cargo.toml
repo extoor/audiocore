@@ -11,10 +11,11 @@ description = "quasar-sink and its players: the pairing melody, the code's excha
 
 [dependencies]
 getrandom = "0.4.4"
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 # SPAKE2 over Ed25519: a code of 24 bits that a listener in the network can't search
-spake2 = "0.4.0"
+# (0.5.0-pre.0: the same exchange as 0.4.0, on curve25519-dalek 5.1, without RUSTSEC-2026-0620)
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 
 [lints.rust]
 unsafe_code = "forbid"

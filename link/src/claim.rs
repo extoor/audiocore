@@ -4,7 +4,7 @@
 //! melody and learns nothing to search at home (a code is short). The device takes a code
 //! for one try, right or wrong.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
@@ -91,7 +91,7 @@ impl Claim {
 impl Agreed {
     fn mac(&self, words: &[u8]) -> Hmac<Sha256> {
         // any length of a key is taken
-        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("hmac");
+        let mut m = Hmac::<Sha256>::new_from_slice(&self.key).expect("hmac");
         m.update(words);
         m
     }

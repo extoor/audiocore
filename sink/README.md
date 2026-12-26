@@ -566,7 +566,12 @@ GoReleaser without Pro takes only plain semver tags, so the workflow runs it wit
 `goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (the files in
 `dist/`).
 
-The macOS programs are signed in the build (`sink/deploy/macos-sign.sh`, rcodesign —
+The release is two jobs, so that no code of a package ever runs beside a key: the first, without
+secrets, compiles (`goreleaser build`, once every package has passed Socket Firewall Free —
+`.github/workflows/packages.yml`); the second signs, packs and publishes what the first made,
+with `QS_CARGO=true` — the command `true` in cargo's place.
+
+The macOS programs are signed in the second (`sink/deploy/macos-sign.sh`, rcodesign —
 `.github/rcodesign.sh`) with the project's own certificate, the secret `MACOS_SIGN_PEM` (its
 key and certificate, PEM) of the environment `macos-sign`, which gives it only to `sink-v*`
 tags: the designated requirement — `identifier

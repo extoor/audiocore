@@ -1,0 +1,44 @@
+# Every package of the lock file through Socket Firewall Free before anything is built: it
+# answers each download with a refusal when the version is known as malware, and stops when
+# its own service is away (nothing passes unchecked). Called by ci.yml and release.yml, and
+# every day by audit.yml: a version is often found out after it has been taken.
+#
+# A job of its own, because the firewall is a closed program and the packages are strangers:
+# it only downloads (cargo fetch runs none of their code), has no secret and no right to
+# write. The builds download the packages again: the lock file holds their checksums, so what
+# was checked here is what is built there. No cache on purpose: a package from a cache would
+# pass by the firewall.
+#
+# The same job is in the repositories podcast-site and quasar-player.
+name: packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  firewall:
+    name: through the firewall
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # the action holds the checksum of the firewall's program
+      - uses: SocketDev/action@9ba0dc64cc8718a5e775c1cbcad779f4788bf6a6 # v1.4.0
+        with:
+          mode: firewall-free
+          shims: false       # called by name below
+          use-cache: false
+          job-summary: errors
+      - name: crates
+        env:
+          SFW_TELEMETRY_DISABLED: 'true'
+        run: sfw cargo fetch --locked

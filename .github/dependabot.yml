@@ -1,11 +1,17 @@
-# Weekly update pull requests for the actions and the Rust crates.
+# Weekly update pull requests for the actions and the Rust crates. A version is taken when it
+# is a week old: a poisoned one is usually found out and withdrawn within days. The fixes of
+# known vulnerabilities come at once (the cooldown does not apply to security updates).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

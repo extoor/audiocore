@@ -7,6 +7,11 @@
 #                         of it and SHA256SUMS, never the latest
 # The version in the tag is the one in sink/Cargo.toml or the extension's manifest.json
 # (the configs' before hooks check it).
+#
+# quasar-sink's release is two jobs, so that no code of a package ever runs beside a key:
+#   build    cargo, by the same GoReleaser config: the programs, not signed; no secrets, and
+#            only after the packages have passed the firewall (packages.yml);
+#   release  signs the macOS programs, packs and publishes; compiles nothing.
 name: release
 
 on:
@@ -17,8 +22,59 @@ permissions:
   contents: read
 
 jobs:
+  packages:
+    name: packages
+    if: startsWith(github.ref_name, 'sink-v')
+    uses: ./.github/workflows/packages.yml
+
+  build:
+    name: build, not signed
+    needs: packages
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.programs.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the tags: the config checks the program's version against its own
+      # the static programs: Rust with the musl targets, clang and llvm-ar for ring's C part
+      # (GoReleaser adds the targets itself)
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          command -v llvm-ar || sudo apt-get install -y -qq llvm
+      # macOS and Windows: cross-built with cargo-zigbuild (Zig the C compiler and linker);
+      # both release downloads pinned by version and sha256 (as the site's image)
+      - name: Zig and cargo-zigbuild
+        run: sh .github/zig.sh
+      # post-hooks: the signature and the installers, the job release's
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.6
+          args: build --clean --skip=validate,post-hooks -f sink/.goreleaser.yaml
+        env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      - name: the programs
+        id: programs
+        run: |
+          tar -cf programs.tar target/*/release/quasar-sink target/*/release/quasar-sink*.exe
+          tar -tvf programs.tar
+          echo "sha256=$(sha256sum programs.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: programs.tar
+          retention-days: 1
+          if-no-files-found: error
+
   release:
     name: release
+    needs: build
+    # the extension has nothing to build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || startsWith(github.ref_name, 'extension-v')) }}
     runs-on: ubuntu-latest
     # quasar-sink's: the environment macos-sign, which holds the secret MACOS_SIGN_PEM and
     # gives it only to sink-v* tags (its deployment rule); none for the extension's tags
@@ -37,19 +93,31 @@ jobs:
             extension-v*) echo "CONFIG=sink/extension/.goreleaser.yaml" >> "$GITHUB_ENV" ;;
             *) echo "::error::no release for the tag $GITHUB_REF_NAME"; exit 1 ;;
           esac
-      # quasar-sink's static programs: Rust with the musl targets, clang and llvm-ar for
-      # ring's C part (GoReleaser adds the targets itself)
-      - name: Rust stable
+      # quasar-sink's programs, as the job build made them; `true` in cargo's place
+      # (sink/.goreleaser.yaml). Strangers' code ran in that job, so its archive is not
+      # trusted: only plain files under the programs' names go to target/ — not a script in
+      # place of ours, not a link that would publish the certificate as a program.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: startsWith(github.ref_name, 'sink-v')
+        with:
+          name: programs
+          path: ${{ runner.temp }}
+      - name: the programs built
+        if: startsWith(github.ref_name, 'sink-v')
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          command -v llvm-ar || sudo apt-get install -y -qq llvm
-      # macOS and Windows: cross-built with cargo-zigbuild (Zig the C compiler and linker);
-      # both release downloads pinned by version and sha256 (as the site's image)
-      - name: Zig and cargo-zigbuild
+          echo "$SHA256  $RUNNER_TEMP/programs.tar" | sha256sum -c
+          mkdir "$RUNNER_TEMP/programs"
+          tar -xf "$RUNNER_TEMP/programs.tar" -C "$RUNNER_TEMP/programs"
+          (cd "$RUNNER_TEMP/programs" && find target -type f -path 'target/*/release/quasar-sink*' \
+            -exec install -D -m 755 {} "$GITHUB_WORKSPACE/{}" \;)
+          find target -type f | sort
+          echo "QS_CARGO=true" >> "$GITHUB_ENV"
+      # the Windows installers: NSIS (the .exe) and wixl of msitools (the .msi)
+      - name: NSIS and wixl
         if: startsWith(github.ref_name, 'sink-v')
-        run: sh .github/zig.sh
+        run: sudo apt-get install -y -qq nsis wixl
       # the macOS programs signed with the project's own certificate (sink/deploy/macos-sign.sh):
       # rcodesign, and the certificate from the secret MACOS_SIGN_PEM (environment macos-sign)
       # into a file of the job
@@ -64,10 +132,6 @@ jobs:
           (umask 077; printf '%s\n' "$PEM" > "$RUNNER_TEMP/sign.pem")
           echo "QS_SIGN_PEM=$RUNNER_TEMP/sign.pem" >> "$GITHUB_ENV"
           echo "QS_SIGN_REQUIRED=1" >> "$GITHUB_ENV"
-      # the Windows installers: NSIS (the .exe) and wixl of msitools (the .msi)
-      - name: NSIS and wixl
-        if: startsWith(github.ref_name, 'sink-v')
-        run: sudo apt-get install -y -qq nsis wixl
       # GoReleaser (without Pro) takes only a plain semver tag, not a prefixed one (sink-v…):
       # its validation is skipped (--skip=validate); what it checked besides — nothing
       # changed in the working tree — is checked here

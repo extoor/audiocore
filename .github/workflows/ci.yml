@@ -15,10 +15,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  packages:
+    name: packages
+    uses: ./.github/workflows/packages.yml
+
   rust:
     name: fmt, clippy, tests
+    needs: packages
+    # GitHub counts a skipped check as passed: with a package refused this one must fail
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: the packages passed
+        if: needs.packages.result != 'success'
+        run: |
+          echo "::error::the packages did not pass the firewall (the job packages)"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # the token stays out of .git: no step pushes

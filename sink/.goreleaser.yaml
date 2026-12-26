@@ -8,6 +8,11 @@
 #   curl -fsSL https://github.com/extoor/audiocore/releases/latest/download/install.sh | sh
 # installs exactly these programs (sink/README.md). Locally, without publishing:
 #   goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate
+#
+# No code of a package ever runs beside a key: the workflow builds the programs in a job
+# without secrets (`goreleaser build --skip=post-hooks` with this same file) and releases them
+# in another, with QS_CARGO=true — the command `true` in cargo's place, so that GoReleaser
+# takes the programs already in target/ (and fails without them).
 version: 2
 project_name: quasar-sink
 dist: dist/sink
@@ -24,6 +29,7 @@ before:
 builds:
   - id: quasar-sink
     builder: rust
+    tool: '{{ envOrDefault "QS_CARGO" "cargo" }}'
     # the workspace's root: its target/ is the one cargo builds into
     dir: .
     binary: quasar-sink
@@ -44,6 +50,7 @@ builds:
   # linker; no macOS SDK needed — CoreAudio is opened at run time); macOS 11 and later
   - id: quasar-sink-macos
     builder: rust
+    tool: '{{ envOrDefault "QS_CARGO" "cargo" }}'
     dir: .
     binary: quasar-sink
     command: zigbuild
@@ -58,6 +65,7 @@ builds:
         - sh sink/deploy/macos-sign.sh {{ .Path }}
   - id: quasar-sink-windows
     builder: rust
+    tool: '{{ envOrDefault "QS_CARGO" "cargo" }}'
     dir: .
     binary: quasar-sink
     command: zigbuild

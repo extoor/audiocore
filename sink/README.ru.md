@@ -561,7 +561,12 @@ GoReleaser без Pro принимает только теги semver без п�
 `goreleaser release -f sink/.goreleaser.yaml --clean --skip=publish,validate` (файлы — в
 `dist/`).
 
-Программы для macOS подписываются при сборке (`sink/deploy/macos-sign.sh`, rcodesign —
+Выпуск — две задачи, чтобы код пакетов никогда не работал рядом с ключом: первая, без секретов,
+компилирует (`goreleaser build`, когда все пакеты прошли Socket Firewall Free —
+`.github/workflows/packages.yml`); вторая подписывает, упаковывает и публикует то, что сделала
+первая, с `QS_CARGO=true` — команда `true` вместо cargo.
+
+Программы для macOS подписываются во второй (`sink/deploy/macos-sign.sh`, rcodesign —
 `.github/rcodesign.sh`) собственным сертификатом проекта, секрет `MACOS_SIGN_PEM` (его ключ и
 сертификат, PEM) окружения `macos-sign`, которое даёт его только тегам `sink-v*`: назначенное требование — `identifier "io.github.extoor.quasar-sink" and
 certificate root = H"<его хеш>"` — одно и то же в каждой версии, выпуск без секрета падает.

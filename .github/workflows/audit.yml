@@ -7,13 +7,18 @@ on:
     - cron: '23 5 * * *'   # every day, 05:23 UTC
   push:
     branches: [main]
-    paths: [Cargo.lock, deny.toml, .github/workflows/audit.yml]
+    paths: [Cargo.lock, deny.toml, .github/workflows/audit.yml, .github/workflows/packages.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # malware is often found out after a release: the same packages through the firewall again
+  packages:
+    name: packages
+    uses: ./.github/workflows/packages.yml
+
   audit:
     name: advisories
     runs-on: ubuntu-latest

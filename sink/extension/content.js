@@ -8,7 +8,9 @@
 //               WebSocket to the device and gets one end of a MessageChannel, the page
 //               the other: { quasarSink: "port", n } with the port (or an error); with
 //               peek — the device's outputs only (it answers "outputs" and closes; a
-//               controller playing there is not taken over);
+//               controller playing there is not taken over); with look (0.8.0) — what
+//               plays there, whoever plays it, and words for it (`state`, `remote`);
+//               me — the page's own number, the same in both;
 //   "close", n → that frame removed (its connection ends with it).
 // The frame does the network: a page on HTTPS may not open ws:// itself (mixed content).
 (() => {
@@ -30,7 +32,7 @@
     // for ever, thousands of times a second, from the first question on
     if (m[KEY] === "devices" && !("list" in m)) devices();
     else if (m[KEY] === "connect" && Number.isInteger(m.n) && typeof m.device === "string" && !frames.has(m.n)) {
-      if (frames.size >= 4) { tell({ n: m.n, error: "too many connections" }); return; }
+      if (frames.size >= 12) { tell({ n: m.n, error: "too many connections" }); return; }
       const f = document.createElement("iframe");
       f.src = chrome.runtime.getURL("bridge.html");
       f.setAttribute("aria-hidden", "true");
@@ -41,7 +43,7 @@
         const ch = new MessageChannel();
         // to the extension's own origin (the frame's address is a per-session one,
         // use_dynamic_url: unguessable, so no other page can frame it)
-        f.contentWindow.postMessage({ [KEY]: "port", device: m.device, peek: m.peek === true }, `chrome-extension://${chrome.runtime.id}`, [ch.port1]);
+        f.contentWindow.postMessage({ [KEY]: "port", device: m.device, peek: m.peek === true, look: m.look === true, me: typeof m.me === "string" ? m.me.slice(0, 64) : null }, `chrome-extension://${chrome.runtime.id}`, [ch.port1]);
         tell({ n: m.n }, [ch.port2]);
       }, { once: true });
       document.documentElement.appendChild(f);

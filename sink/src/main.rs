@@ -67,6 +67,7 @@ mod stream;
 #[cfg(windows)]
 mod tray;
 mod vis;
+mod watch;
 mod zone;
 
 use anyhow::{Context, Result, bail};

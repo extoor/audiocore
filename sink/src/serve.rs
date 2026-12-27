@@ -28,6 +28,7 @@ use crate::players::Role;
 use crate::relay;
 use crate::stream::{Kind, Start, Stream};
 use crate::vis::{self, Vis};
+use crate::watch::{self, About, Caller, Do, Now, Pace as Going, Watch};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,6 +62,8 @@ const MAX_UNKNOWN: usize = 32;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// How often a connection looks for messages to send.
 const POLL: Duration = Duration::from_millis(10);
+/// The same of one that only looks: it may stay for hours, and nothing there is in a hurry.
+const LOOK_POLL: Duration = Duration::from_millis(50);
 /// A slow reader of ours is let go after this.
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 /// How often the position goes to the controller (as the worklet: ~0.1 s).
@@ -121,6 +124,7 @@ impl Cmd {
             Self::Hello { token, to, .. } if owner || to.is_none() => *token = own.into(),
             Self::Outputs { token, to } if owner || to.is_none() => *token = Some(own.into()),
             Self::Pair { token, .. } if owner => *token = Some(own.into()),
+            Self::Watch { token, to, .. } if owner || to.is_none() => *token = Some(own.into()),
             _ => return false,
         }
         true
@@ -139,7 +143,7 @@ const MAX_SAID: usize = 512;
 struct Waiting {
     n: u64,
     tx: Sender<Message>,
-    site: Option<String>,
+    who: Caller,
     said: Vec<Said>,
     /// The streams' bytes in `said`.
     bytes: usize,
@@ -154,11 +158,11 @@ enum Said {
 }
 
 impl Waiting {
-    fn new(n: u64, tx: Sender<Message>, site: Option<String>) -> Self {
+    fn new(n: u64, tx: Sender<Message>, who: Caller) -> Self {
         Self {
             n,
             tx,
-            site,
+            who,
             said: Vec::new(),
             bytes: 0,
             paused: false,
@@ -205,9 +209,10 @@ impl Waiting {
 
 /// A message from a connection to the audio thread.
 enum Event {
-    /// A controller passed its hello: what it is sent goes through `Sender`; the site its
-    /// extension let it on (`fetch` only from there).
-    Hello(u64, Sender<Message>, Option<String>),
+    /// A controller passed its hello: what it is sent goes through `Sender`.
+    Hello(u64, Sender<Message>, Caller),
+    /// A player that looks at what plays (`watch`).
+    Watch(u64, Sender<Message>, Caller),
     Cmd(u64, Cmd),
     Data(u64, u32, Bytes),
     /// A piece of a `fetch` (its stream, the request's number), and how it ended.
@@ -234,6 +239,35 @@ enum Cmd {
         /// From this computer: not here, carried on to that device in the network (`relay`).
         #[serde(default)]
         to: Option<String>,
+        /// A number of its own, the same in its `watch`.
+        #[serde(default)]
+        me: Option<String>,
+    },
+    /// Instead of `hello`, with the token: what plays, whoever plays it (`state`, as it
+    /// changes), and what to do with it (`remote`); the device stays with its controller.
+    Watch {
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        me: Option<String>,
+    },
+    /// After `watch`: this, with the track of number `track` (as `state` says it).
+    Remote {
+        r#do: Do,
+        #[serde(default)]
+        at: f64,
+        #[serde(default)]
+        track: Option<u64>,
+    },
+    /// What the stream is, for the players that look; without `id`: what it would play,
+    /// were it not paused.
+    About {
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(flatten)]
+        about: About,
     },
     /// Before `hello`, instead of it, from this computer with the token: the devices in the
     /// network kept for `to` (ids), and the connection closed.
@@ -924,10 +958,23 @@ fn connection(
             answer(&mut ws, v);
             return Ok(());
         }
+        Some(Cmd::Watch {
+            token: Some(t),
+            to: Some(id),
+            me: own,
+        }) if ok(t) && here => {
+            drop(pending);
+            let Some(dev) = store.get(id) else {
+                answer(&mut ws, json!({ "t": "gone" }));
+                return Ok(());
+            };
+            return relay::carry(&mut ws, &dev, json!({ "t": "watch", "me": own }));
+        }
         Some(Cmd::Hello {
             token: t,
             site: s,
             to: Some(id),
+            me: own,
         }) if ok(t) && here => {
             paired();
             drop(pending);
@@ -940,25 +987,56 @@ fn connection(
                 bail!("нет устройства {id}");
             };
             qlog::info!("{peer}: пульт для {id}");
-            return relay::carry(&mut ws, &dev, site);
+            return relay::carry(
+                &mut ws,
+                &dev,
+                json!({ "t": "hello", "site": site, "me": own }),
+            );
         }
         _ => {}
     }
-    let site = match hello {
+    let short = |m: Option<String>| m.filter(|m| m.len() <= 64);
+    let name = || who.as_ref().map(|k| crate::players::clean_name(&k.name));
+    let (site, own) = match hello {
+        Some(Cmd::Watch {
+            token: Some(t),
+            to: None,
+            me: own,
+        }) if ok(&t) => {
+            drop(pending);
+            let (otx, orx) = mpsc::channel();
+            let _ = otx.send(Message::text(
+                json!({ "t": "watch", "version": env!("CARGO_PKG_VERSION") }).to_string(),
+            ));
+            let caller = Caller {
+                site: None,
+                name: name(),
+                me: short(own),
+            };
+            tx.send(Event::Watch(n, otx, caller))
+                .map_err(|_| anyhow!("поток звука остановлен"))?;
+            ws.get_ref().tcp().set_read_timeout(Some(LOOK_POLL))?;
+            let stays = door.stays(who.map(|k| k.key));
+            let r = pump(&mut ws, n, tx, &orx, Some(watch::SILENT), stays);
+            let _ = tx.send(Event::Gone(n));
+            return r;
+        }
         Some(Cmd::Hello {
             token: t,
             site: s,
             to: None,
+            me: own,
         }) if ok(&t) => {
             paired();
             let site = match page {
                 Some(o) => Some(o.to_string()),
                 None => s.filter(|s| s.len() <= 256),
             };
-            match &who {
+            let site = match &who {
                 Some(k) => door.came(k, site),
                 None => site,
-            }
+            };
+            (site, short(own))
         }
         Some(Cmd::Outputs {
             token: Some(t),
@@ -1065,10 +1143,15 @@ fn connection(
     for m in greeting(able.0, able.1, site.is_some()) {
         let _ = otx.send(Message::text(m.to_string()));
     }
-    tx.send(Event::Hello(n, otx, site))
+    let caller = Caller {
+        site,
+        name: name(),
+        me: own,
+    };
+    tx.send(Event::Hello(n, otx, caller))
         .map_err(|_| anyhow!("поток звука остановлен"))?;
     ws.get_ref().tcp().set_read_timeout(Some(POLL))?;
-    let r = pump(&mut ws, n, tx, &orx, door.stays(who.map(|k| k.key)));
+    let r = pump(&mut ws, n, tx, &orx, None, door.stays(who.map(|k| k.key)));
     let _ = tx.send(Event::Gone(n));
     r
 }
@@ -1084,14 +1167,17 @@ fn starts_tls(conn: &TcpStream) -> Option<bool> {
     }
 }
 
+/// The numbers of the service's own controllers: from here on.
+const OWN: u64 = 1 << 63;
+
 /// Plays a sound of the service's own (48 kHz, mono) through the DAC, to its end: as a
 /// controller of its own, a WAV. Not over music.
 fn sound(tx: &SyncSender<Event>, x: &[f32]) -> Result<()> {
-    static OWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(OWN);
     if matches!(crate::status::get(), crate::status::Status::Playing { .. }) {
         bail!("играет музыка");
     }
-    let n = OWN.fetch_add(1, Ordering::Relaxed);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let rate = quasar_link::tune::RATE;
     let bytes = x.len() as u32 * 3;
     let mut wav = Vec::with_capacity(44 + bytes as usize);
@@ -1117,7 +1203,7 @@ fn sound(tx: &SyncSender<Event>, x: &[f32]) -> Result<()> {
     }
     let (otx, orx) = mpsc::channel();
     let say = |e| tx.send(e).map_err(|_| anyhow!("поток звука остановлен"));
-    say(Event::Hello(n, otx, None))?;
+    say(Event::Hello(n, otx, Caller::default()))?;
     say(Event::Cmd(
         n,
         Cmd::Open {
@@ -1179,6 +1265,9 @@ fn greeting(dsd: DsdMode, vis: bool, site: bool) -> [Value; 2] {
             // a live stream (LOAS, the site's radio) plays here: one stream with no
             // length, its bytes by the page
             "live": true,
+            // told what a stream is (`about`), it says it to the players that look, and what
+            // they ask for (`remote`)
+            "remote": true,
             // the short name to show for the device (`alias`), if it has one
             "alias": crate::alias::get(),
         }),
@@ -1193,9 +1282,11 @@ fn pump(
     n: u64,
     tx: &SyncSender<Event>,
     orx: &Receiver<Message>,
+    silent: Option<Duration>,
     mut stays: impl FnMut() -> bool,
 ) -> Result<()> {
     let stopped = || anyhow!("поток звука остановлен");
+    let mut heard = Instant::now();
     loop {
         // removed by the owner, or the device was reset
         if !stays() {
@@ -1206,7 +1297,13 @@ fn pump(
             let _ = ws.flush();
             return Ok(());
         }
-        match ws.read() {
+        let got = ws.read();
+        if got.is_ok() {
+            heard = Instant::now();
+        } else if silent.is_some_and(|s| heard.elapsed() > s) {
+            return Ok(());
+        }
+        match got {
             Ok(Message::Text(t)) => match serde_json::from_str::<Cmd>(&t) {
                 Ok(c) => tx.send(Event::Cmd(n, c)).map_err(|_| stopped())?,
                 Err(e) => qlog::warn!("непонятное сообщение: {e}"),
@@ -1357,12 +1454,17 @@ struct Track {
     told: bool,
     /// Opened for a seek: where it landed goes to the page (`seeked`).
     seek: bool,
+    /// What it is, in the controller's words.
+    about: Option<About>,
     /// Given to the device: PCM frames; DSD bytes of a channel.
     written: u64,
     /// DSD bits in a frame of its PCM rate (0: PCM): the unit of its frame numbers.
     decimation: u32,
     /// Its frames a second (once `told`).
     rate: u32,
+    /// The kind it was opened as, and its kbit/s when it was told.
+    named: String,
+    kbps: u32,
     /// AAC: the HE-AAC tools told.
     tools: u32,
     /// The offset asked for (`want`), once.
@@ -1678,8 +1780,18 @@ struct Player {
     ctl: Option<(u64, Sender<Message>)>,
     /// Let in, not playing yet (`Waiting`).
     others: Vec<Waiting>,
-    /// Its site (`fetch` only from there).
-    site: Option<String>,
+    /// Who it is; its site: `fetch` only from there.
+    who: Caller,
+    /// The players that look, and what they see: kept while a pause has no stream open.
+    watch: Watch,
+    seen: Option<Now>,
+    /// The last `out`.
+    told_out: Value,
+    /// The controller said what it plays: it does what it is asked (`remote`).
+    knows: bool,
+    /// Paused by one of them, and the controller does not know such things (no `about`): what
+    /// it plays next is heard.
+    held: bool,
     /// The audio thread's own channel: where fetches send their pieces.
     me: SyncSender<Event>,
     /// The analyzer's feed (see `vis`), and whether the controller wants it.
@@ -1742,7 +1854,12 @@ impl Player {
             realtime: false,
             ctl: None,
             others: Vec::new(),
-            site: None,
+            who: Caller::default(),
+            watch: Watch::default(),
+            seen: None,
+            told_out: Value::Null,
+            knows: false,
+            held: false,
             vis: {
                 let me = me.clone();
                 // full: the piece is dropped, the page's view skips a beat
@@ -1805,6 +1922,7 @@ impl Player {
             }
             self.step();
             self.report();
+            self.show();
             if std::mem::take(&mut self.lost) && self.ctl.is_none() {
                 qlog::info!("пульт пропал");
                 self.stop();
@@ -1839,16 +1957,29 @@ impl Player {
         let ours =
             |n: u64, ctl: &Option<(u64, Sender<Message>)>| ctl.as_ref().is_some_and(|c| c.0 == n);
         match e {
-            Event::Hello(n, tx, site) => {
+            Event::Watch(n, tx, who) => {
+                // too many: its connection ends with its `Sender`
+                if !self.watch.add(n, tx, who) {
+                    qlog::warn!(
+                        "смотрят уже {} плееров: ещё один не принят",
+                        watch::MAX_WATCHERS
+                    );
+                }
+            }
+            Event::Gone(n) if self.watch.get(n).is_some() => self.watch.gone(n),
+            Event::Cmd(n, Cmd::Remote { r#do, at, track }) if self.watch.get(n).is_some() => {
+                self.remote(n, r#do, at, track);
+            }
+            Event::Hello(n, tx, who) => {
                 if self.ctl.is_none() {
-                    self.seat(n, tx, site);
+                    self.seat(n, tx, who);
                     return;
                 }
                 if self.others.len() >= MAX_WAITING {
                     // the oldest: its connection ends with its `Sender`
                     self.others.remove(0);
                 }
-                self.others.push(Waiting::new(n, tx, site));
+                self.others.push(Waiting::new(n, tx, who));
             }
             Event::Gone(n) if self.others.iter().any(|w| w.n == n) => {
                 self.others.retain(|w| w.n != n);
@@ -1936,7 +2067,7 @@ impl Player {
     }
 
     /// The controller from now on; the one before it, if any, is told and let go.
-    fn seat(&mut self, n: u64, tx: Sender<Message>, site: Option<String>) {
+    fn seat(&mut self, n: u64, tx: Sender<Message>, who: Caller) {
         if self.ctl.is_some() {
             qlog::info!("играет новый пульт: прежний отключён");
             // not a connection broken: another page plays now, this one is to stay quiet
@@ -1947,7 +2078,7 @@ impl Player {
         // the device may have changed meanwhile
         self.memo.clear();
         self.ctl = Some((n, tx));
-        self.site = site;
+        self.who = who;
         // a new controller says its own output, if any
         self.chosen = None;
         self.pin = None;
@@ -1976,7 +2107,7 @@ impl Player {
             return;
         }
         let w = self.others.remove(i);
-        self.seat(w.n, w.tx, w.site);
+        self.seat(w.n, w.tx, w.who);
         for s in w.said {
             match s {
                 Said::Cmd(c) => self.command(c),
@@ -1988,7 +2119,11 @@ impl Player {
     /// Everything stops and is forgotten; the device is let go.
     fn stop(&mut self) {
         self.tracks.clear();
-        self.site = None;
+        self.who = Caller::default();
+        self.seen = None;
+        self.told_out = Value::Null;
+        self.knows = false;
+        self.held = false;
         self.vis_on = false;
         self.cur = None;
         self.next = None;
@@ -2046,9 +2181,12 @@ impl Player {
                                 secs: PRIME,
                                 told: false,
                                 seek,
+                                about: None,
                                 written: 0,
                                 decimation: 0,
                                 rate: 0,
+                                named: kind,
+                                kbps: 0,
                                 tools: 0,
                                 wanted: None,
                                 dry: 0,
@@ -2119,6 +2257,9 @@ impl Player {
                     self.next = None;
                 }
                 self.cur = id;
+                if std::mem::take(&mut self.held) && id.is_some() {
+                    self.paused = false;
+                }
                 self.waiting = None;
                 // a switch or a seek: what the device still holds is the old sound
                 self.refeed.clear();
@@ -2150,12 +2291,40 @@ impl Player {
                 }
             }
             Cmd::Pause => {
+                self.held = false;
                 if !self.paused {
                     self.paused = true;
                     self.pause();
                 }
             }
-            Cmd::Resume => self.paused = false,
+            Cmd::Resume => {
+                self.held = false;
+                self.paused = false;
+            }
+            Cmd::About { id, about } => {
+                let about = about.clean();
+                self.knows = true;
+                match id {
+                    Some(id) => {
+                        if let Some(t) = self.tracks.get_mut(&id) {
+                            t.about = Some(about);
+                        }
+                    }
+                    // paused, with no stream open
+                    None if self.cur.is_none() => {
+                        let was = self.seen.take();
+                        self.seen = Some(Now {
+                            at: about.at,
+                            pace: Going::Paused,
+                            sound: was.map_or(Value::Null, |w| w.sound),
+                            out: self.told_out.clone(),
+                            ahead: 0.0,
+                            about: Some(about),
+                        });
+                    }
+                    None => {}
+                }
+            }
             Cmd::Gapless { on } => self.gapless = on,
             Cmd::Vis { on } => self.vis_on = on && self.vis.is_some(),
             Cmd::Outputs { .. } => {
@@ -2173,7 +2342,115 @@ impl Player {
             | Cmd::Devices { .. }
             | Cmd::Find { .. }
             | Cmd::Forget { .. }
+            | Cmd::Watch { .. }
+            | Cmd::Remote { .. }
             | Cmd::Other => {}
+        }
+    }
+
+    /// What a player that looks asks for (see `watch`).
+    fn remote(&mut self, n: u64, what: Do, at: f64, track: Option<u64>) {
+        if self.ctl.is_none() {
+            return;
+        }
+        let Some(w) = self.watch.get(n) else { return };
+        // meant for a track that is over: a pause and a stop hold for any
+        if !matches!(what, Do::Pause | Do::Stop) && track.is_some_and(|t| t != self.watch.track()) {
+            return;
+        }
+        qlog::info!(
+            "{} — с другого плеера{}",
+            what.words(),
+            w.who
+                .name
+                .as_ref()
+                .map_or_else(String::new, |n| format!(", {n}"))
+        );
+        // one that says what it plays does what it is asked
+        let can = match (what, self.seen.as_ref().and_then(|s| s.about.as_ref())) {
+            (Do::Seek, Some(a)) => a.seek && at.is_finite() && at >= 0.0,
+            (Do::Next, Some(a)) => a.next,
+            (Do::Prev, Some(a)) => a.prev,
+            (Do::Seek | Do::Next | Do::Prev, None) => false,
+            _ => true,
+        };
+        if !can {
+            return;
+        }
+        match what {
+            Do::Stop => {
+                // as another one's music would: it stays quiet, and may say why
+                self.send(&json!({ "t": "taken", "why": "stop" }));
+                self.ctl = None;
+                self.lost = false;
+                self.stop();
+                return;
+            }
+            Do::Pause => {
+                self.command(Cmd::Pause);
+                self.held = !self.knows;
+            }
+            Do::Resume if !self.knows => self.command(Cmd::Resume),
+            _ => {}
+        }
+        if self.knows {
+            let at = at.max(0.0);
+            self.send(&json!({ "t": "remote", "do": what.name(), "at": at }));
+        }
+    }
+
+    /// What plays, to the players that look.
+    fn show(&mut self) {
+        match self.cur.and_then(|id| self.tracks.get(&id)) {
+            Some(t) => {
+                let at = t.about.as_ref().map_or(0.0, |a| a.at);
+                let heard = if t.rate > 0 {
+                    t.frames().saturating_sub(self.held_frames(t)) as f64 / f64::from(t.rate)
+                } else {
+                    0.0
+                };
+                let kbps = t.stream.bitrate();
+                let (rate, bits) = match t.stream.kind() {
+                    Some(Kind::Pcm { rate, bits }) => (rate, bits),
+                    Some(Kind::Dsd { rate, .. }) => (rate, 1),
+                    None => (0, 0),
+                };
+                self.seen = Some(Now {
+                    sound: if t.told {
+                        json!({ "kind": t.named, "rate": rate, "bits": bits, "kbps": t.kbps })
+                    } else {
+                        Value::Null
+                    },
+                    out: self.told_out.clone(),
+                    ahead: if kbps > 0 {
+                        t.stream.pending() as f64 / (f64::from(kbps) * 125.0)
+                    } else {
+                        0.0
+                    },
+                    about: t.about.clone(),
+                    at: at + heard,
+                    pace: if self.paused {
+                        Going::Paused
+                    } else if t.hold {
+                        Going::Waiting
+                    } else {
+                        Going::Playing
+                    },
+                });
+            }
+            // paused with no stream (a station, a seek meanwhile): as it was
+            None if self.paused && self.ctl.is_some() => {
+                if let Some(s) = &mut self.seen {
+                    s.pace = Going::Paused;
+                }
+            }
+            None => self.seen = None,
+        }
+        // not a sound of its own (`sound`)
+        let own = self.ctl.as_ref().is_some_and(|c| c.0 >= OWN);
+        if !self.watch.is_empty() && !own {
+            let ctl = self.ctl.is_some().then_some(&self.who);
+            self.watch.tell(self.seen.clone(), ctl, Instant::now());
         }
     }
 
@@ -2184,6 +2461,7 @@ impl Player {
             return;
         };
         let ok = self
+            .who
             .site
             .as_deref()
             .is_some_and(|s| fetch::allowed(&url, s))
@@ -2407,6 +2685,7 @@ impl Player {
         {
             t.told = true;
             t.rate = f.rate;
+            t.kbps = f.bitrate;
             let landed = t.seek.then(|| t.stream.landed()).flatten();
             let rate = f.rate;
             let mut v = serde_json::to_value(&f).unwrap_or_default();
@@ -2414,6 +2693,9 @@ impl Player {
             v["id"] = json!(id);
             self.send(&v);
             if let Some(at) = landed {
+                if let Some(a) = self.tracks.get_mut(&id).and_then(|t| t.about.as_mut()) {
+                    a.at = at as f64 / f64::from(rate);
+                }
                 self.send(&json!({ "t": "seeked", "id": id, "at": at as f64 / f64::from(rate) }));
             }
         }
@@ -2794,7 +3076,7 @@ impl Player {
         };
         qlog::info!("ЦАП: {} ({what})", out.describe());
         crate::status::set(crate::status::playing(&what, &out));
-        self.send(&json!({
+        let v = json!({
             "t": "out",
             "format": out.format.name(),
             "rate": out.rate,
@@ -2807,7 +3089,9 @@ impl Player {
             "resample": out.from.map(|(_, q)| q.name()),
             // the output it is, by its name
             "output": self.outputs.iter().find(|o| o.path == self.path).map(|o| &o.name),
-        }));
+        });
+        self.send(&v);
+        self.told_out = v;
         // what auto plays on, for the player's list of outputs
         if self.dump.is_none() && self.chosen.is_none() {
             device::auto_plays(Some(self.path.clone()));
@@ -2822,6 +3106,23 @@ impl Player {
         Ok(out)
     }
 
+    /// Frames of the stream the device was given and has not played yet.
+    fn held_frames(&self, t: &Track) -> u64 {
+        let (held, dev_rate) = match &self.dev {
+            Some(d) => {
+                let fb = (d.out.format.bytes() * 2) as u64;
+                (d.delay() + self.refeed.len() as u64 / fb, d.out.rate)
+            }
+            // paused: what the pause cut off is played again
+            None => match self.refeed_out {
+                Some(o) => ((self.refeed.len() / (o.format.bytes() * 2)) as u64, o.rate),
+                None => (0, 1),
+            },
+        };
+        let rate = if t.rate > 0 { t.rate } else { dev_rate };
+        held * u64::from(rate) / u64::from(dev_rate.max(1))
+    }
+
     /// The position (frames of the stream heard: given to the device, less what it still
     /// holds) and the bytes held, as the worklet's `time`.
     fn report(&mut self) {
@@ -2833,15 +3134,7 @@ impl Player {
         let Some(t) = self.tracks.get(&id) else {
             return;
         };
-        let (held, dev_rate) = match &self.dev {
-            Some(d) => {
-                let fb = (d.out.format.bytes() * 2) as u64;
-                (d.delay() + self.refeed.len() as u64 / fb, d.out.rate)
-            }
-            None => (0, 1),
-        };
-        let rate = if t.rate > 0 { t.rate } else { dev_rate };
-        let held = held * u64::from(rate) / u64::from(dev_rate.max(1));
+        let held = self.held_frames(t);
         let next = self
             .next
             .and_then(|n| self.tracks.get(&n).map(|x| (n, x.stream.pending())));
@@ -3157,12 +3450,19 @@ mod tests {
         let mut p = Player::new("auto".into(), way, Some("/dev/null".into()), me).unwrap();
         let (a, a_rx) = mpsc::channel();
         let (b, b_rx) = mpsc::channel();
-        p.event(Event::Hello(1, a, None));
+        p.event(Event::Hello(1, a, Caller::default()));
         assert_eq!(p.ctl.as_ref().unwrap().0, 1, "nobody there: it is the one");
         p.event(Event::Cmd(1, cmd(r#"{"t":"open","id":1,"kind":"wav"}"#)));
         p.event(Event::Cmd(1, cmd(r#"{"t":"play","id":1}"#)));
         // another comes with a track on a pause: the first plays on
-        p.event(Event::Hello(2, b, Some("https://example.org".into())));
+        p.event(Event::Hello(
+            2,
+            b,
+            Caller {
+                site: Some("https://example.org".into()),
+                ..Caller::default()
+            },
+        ));
         for s in [
             r#"{"t":"pause"}"#,
             r#"{"t":"open","id":7,"kind":"flac"}"#,
@@ -3182,7 +3482,7 @@ mod tests {
         assert_eq!(p.ctl.as_ref().unwrap().0, 2);
         assert_eq!(p.cur, Some(7));
         assert!(!p.paused && p.others.is_empty());
-        assert_eq!(p.site.as_deref(), Some("https://example.org"));
+        assert_eq!(p.who.site.as_deref(), Some("https://example.org"));
         assert!(words(&a_rx).contains(&"taken".to_string()));
         assert!(matches!(a_rx.try_recv(), Err(TryRecvError::Disconnected)));
         // the first one's connection ends: nothing changes
@@ -3190,7 +3490,7 @@ mod tests {
         assert_eq!(p.cur, Some(7));
         // one that sends too much without playing is let go, one gone is forgotten
         let (c, c_rx) = mpsc::channel();
-        p.event(Event::Hello(3, c, None));
+        p.event(Event::Hello(3, c, Caller::default()));
         p.event(Event::Cmd(3, cmd(r#"{"t":"pause"}"#)));
         for _ in 0..9 {
             p.event(Event::Data(3, 1, Bytes::from(vec![0u8; 1 << 20])));
@@ -3198,7 +3498,7 @@ mod tests {
         assert!(p.others.is_empty());
         assert!(matches!(c_rx.try_recv(), Err(TryRecvError::Disconnected)));
         let (d, _d_rx) = mpsc::channel();
-        p.event(Event::Hello(4, d, None));
+        p.event(Event::Hello(4, d, Caller::default()));
         p.event(Event::Gone(4));
         assert!(p.others.is_empty());
         assert_eq!(p.ctl.as_ref().unwrap().0, 2);
@@ -3207,10 +3507,120 @@ mod tests {
         for n in 10..20 {
             let (t, r) = mpsc::channel();
             kept.push(r);
-            p.event(Event::Hello(n, t, None));
+            p.event(Event::Hello(n, t, Caller::default()));
         }
         assert_eq!(p.others.len(), MAX_WAITING);
         assert_eq!(p.others[0].n, 16);
+    }
+
+    /// The ones that look see what plays and handle it; the device stays with its controller.
+    #[test]
+    fn handled_by_those_who_look() {
+        type Heard = mpsc::Receiver<Message>;
+        let all = |rx: &Heard| -> Vec<Value> {
+            rx.try_iter()
+                .filter_map(|m| serde_json::from_str::<Value>(m.to_text().ok()?).ok())
+                .collect()
+        };
+        let asked = |rx: &Heard| -> Vec<String> {
+            all(rx)
+                .iter()
+                .filter(|v| v["t"] == "remote" || v["t"] == "taken")
+                .map(|v| format!("{} {} {}", v["t"], v["do"], v["at"]).replace('"', ""))
+                .collect()
+        };
+        let cmd = |s: &str| serde_json::from_str::<Cmd>(s).unwrap();
+        let way = DsdWay {
+            mode: DsdMode::Auto,
+            up: 1,
+            filter: Default::default(),
+        };
+        let (me, _rx) = mpsc::sync_channel(256);
+        let mut p = Player::new("auto".into(), way, Some("/dev/null".into()), me).unwrap();
+        let (a, a_rx) = mpsc::channel();
+        let (w, w_rx) = mpsc::channel();
+        p.event(Event::Watch(9, w, Caller::default()));
+        p.show();
+        assert_eq!(all(&w_rx)[0]["state"], Value::Null);
+        // nobody plays: nothing to handle
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"resume"}"#)));
+        p.event(Event::Hello(1, a, Caller::default()));
+        p.event(Event::Cmd(1, cmd(r#"{"t":"open","id":1,"kind":"wav"}"#)));
+        p.event(Event::Cmd(1, cmd(r#"{"t":"play","id":1}"#)));
+
+        // an older controller: paused and let on here, no seek; what it plays next is heard
+        p.show();
+        let v = all(&w_rx);
+        assert_eq!(
+            (&v[0]["state"], &v[0]["title"]),
+            (&json!("waiting"), &Value::Null)
+        );
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"pause"}"#)));
+        assert!(p.paused);
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"seek","at":10}"#)));
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"resume"}"#)));
+        assert!(!p.paused);
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"pause"}"#)));
+        p.event(Event::Cmd(1, cmd(r#"{"t":"open","id":2,"kind":"wav"}"#)));
+        p.event(Event::Cmd(1, cmd(r#"{"t":"play","id":2}"#)));
+        assert!(!p.paused);
+        assert!(asked(&a_rx).is_empty());
+
+        // one that says what it plays: asked, and does it itself but for the pause
+        p.event(Event::Cmd(
+            1,
+            cmd(r#"{"t":"about","id":2,"title":"One","album":"Best","length":200,"at":30,"seek":true,"next":true}"#),
+        ));
+        p.show();
+        let v = all(&w_rx).pop().unwrap();
+        assert_eq!((&v["title"], &v["at"]), (&json!("One"), &json!(30.0)));
+        assert_eq!(
+            (&v["album"], &v["state"]),
+            (&json!("Best"), &json!("waiting"))
+        );
+        let track = v["track"].as_u64().unwrap();
+        for (word, extra) in [
+            ("seek", format!(r#","at":90,"track":{track}"#)),
+            ("seek", format!(r#","at":5,"track":{}"#, track - 1)),
+            ("next", String::new()),
+            ("prev", String::new()),
+            ("pause", String::new()),
+            ("resume", String::new()),
+        ] {
+            p.event(Event::Cmd(
+                9,
+                cmd(&format!(r#"{{"t":"remote","do":"{word}"{extra}}}"#)),
+            ));
+        }
+        assert_eq!(
+            asked(&a_rx),
+            [
+                "remote seek 90.0",
+                "remote next 0.0",
+                "remote pause 0.0",
+                "remote resume 0.0"
+            ]
+        );
+        assert!(p.paused, "until the controller goes on itself");
+        // it closed the stream for the pause: what it holds is still seen, and where
+        p.event(Event::Cmd(1, cmd(r#"{"t":"drop","id":2}"#)));
+        p.event(Event::Cmd(
+            1,
+            cmd(r#"{"t":"about","title":"One","length":200,"at":120,"seek":true}"#),
+        ));
+        p.show();
+        let v = all(&w_rx).pop().unwrap();
+        assert_eq!((&v["state"], &v["at"]), (&json!("paused"), &json!(120.0)));
+
+        // the end: the controller is let go as by another's music
+        p.event(Event::Cmd(9, cmd(r#"{"t":"remote","do":"stop"}"#)));
+        assert_eq!(asked(&a_rx), ["taken null null"]);
+        assert!(p.ctl.is_none() && p.tracks.is_empty());
+        p.show();
+        assert_eq!(all(&w_rx).pop().unwrap()["state"], Value::Null);
+        // the one looking gone: not the controller's end
+        p.event(Event::Gone(9));
+        assert!(p.watch.is_empty());
     }
 
     #[test]

@@ -3,6 +3,11 @@
 All notable changes to the quasar-sink browser extension. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in `manifest.json`.
 
+## 0.8.0
+
+- What plays on a device is seen and handled from any page (quasar-sink 0.22.0): the player shows
+  it as its own and pauses, seeks or stops it without taking the device over.
+
 ## 0.7.0
 
 - "Let one in" beside each device (quasar-sink 0.20.0): it waits 10 minutes for one more

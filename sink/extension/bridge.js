@@ -19,7 +19,7 @@ addEventListener("message", async (e) => {
     const key = crypto.randomUUID();
     chrome.runtime.connect({ name: "quasar-sink-life" }).postMessage({ key });
     const reg = await navigator.serviceWorker.ready;
-    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin, peek: m.peek === true, key }, [port]);
+    reg.active.postMessage({ quasarSink: "link", device: m.device, site: e.origin, peek: m.peek === true, look: m.look === true, me: m.me, key }, [port]);
   } catch {
     port.postMessage({ t: "gone" });
     port.close();

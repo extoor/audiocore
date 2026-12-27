@@ -181,6 +181,19 @@ computer, and a closed section's file by a link the site signs for the visitor.
   stops the sound. A connection from a web page (an `Origin` other than a browser
   extension's) is refused (but for a page on this very computer, 0.13.0 — below); a program
   (no `Origin`) may connect.
+- What plays, for the players that do not play it (0.22.0): `{ "t": "watch", "token", "me" }` instead of `hello` (a guest's
+  phone too, by its key; a site's page by its own token; `to` as in `hello`) takes nothing over and answers `{ "t": "watch",
+  "version" }`, then `{ "t": "state", "state", "track", "at", "title", "artist", "album", "date", "format", "file", "cover",
+  "item", "index", "count", "length", "live", "seek", "next", "prev", "sound", "out", "ahead", "mine" }` at once, at each change and every 5 s while it plays (`state`: `playing`, `paused`, `waiting`, `null` — nothing
+  plays; in between the place goes by the clock): all a player shows of a track of its own, so that this one looks the same there — `item` is
+  its number at the site, `sound` — what was decoded (`kind`, `rate`, `bits`, `kbps`), `out` — the last `out`; `mine` — the `hello` had the
+  same `me`. `{ "t": "remote", "do": "pause" | "resume" | "seek" | "next" | "prev" | "stop", "at", "track" }` handles it: a pause
+  and a stop are done here at once, the rest is handed to the player that plays, `{ "t": "remote", "do", "at" }`: the queue, the
+  links and the way to a place in a file are its own. An order for another `track` than the one that plays is dropped. The
+  player says what a stream is, `{ "t": "about", "id", "title" … "count", "length", "at", "live", "seek", "next", "prev" }`
+  (without `id`: paused with no stream open), if `hello` answered `"remote": true`; one that does not (an older one) is
+  paused, let go on and stopped here, with no name of its track. A stop is `{ "t": "taken", "why": "stop" }` to it. Up to 16
+  look at once; one silent for 75 s is let go. `src/watch.rs`.
 - The device is held only while there is sound: paused, stopped or at the end it is let
   go, so other players (mpd, Roon …) may use it; a pause keeps what the device had not
   played yet and plays it first when the sound goes on. A busy device is reported with the
@@ -355,6 +368,7 @@ the local network (mixed content); the extension's own frame may.
   the connection ends, passes the device's binary frames (the analyzer's sound, `vis`) as
   `{ t: "vis", buf }`, keeps itself alive through a pause with a word the device ignores
   (`keep`, every 20 s) and ends the connection when the page's port closes. `connect` with
+  `look` (0.8.0): `watch` instead of `hello` — what plays there, and orders for it;
   `peek` (0.4.0): the worker says `outputs` with the token instead of `hello` — the device's
   outputs, the connection closed, nobody playing there disturbed. Only pages of
   the allowed sites are served; at most 4 connections a page.

@@ -371,13 +371,12 @@ pub fn refresh(store: &std::sync::Arc<Store>) {
 }
 
 /// The controller's connection carried to the device both ways, as it comes, until either
-/// side goes: its `hello` said there with the device's token and the page's site.
-pub fn carry(page: &mut WebSocket<Wire>, dev: &Dev, site: Option<String>) -> Result<()> {
+/// side goes: its first words (`hello` or `watch`) said there with the device's token.
+pub fn carry(page: &mut WebSocket<Wire>, dev: &Dev, mut first: Value) -> Result<()> {
     let host = host_of(&dev.url).context("адрес устройства")?;
     let mut far = dial(host)?;
-    far.send(Message::text(
-        json!({ "t": "hello", "token": dev.token, "site": site }).to_string(),
-    ))?;
+    first["token"] = json!(dev.token);
+    far.send(Message::text(first.to_string()))?;
     far.get_mut().set_read_timeout(Some(POLL))?;
     page.get_ref().tcp().set_read_timeout(Some(POLL))?;
     qlog::info!("пульт — дальше на {}", dev.id);

@@ -76,6 +76,9 @@ const PRIME_UNKNOWN: u64 = 100_000;
 const STALL_LOG: Duration = Duration::from_secs(60);
 /// The audio thread's real-time priority (`SCHED_FIFO`).
 const REALTIME: i32 = 45;
+/// With fewer seconds ahead than this, a download comes as fast as it can, whatever pace the
+/// page asked for (it asks for one with more ahead, by its own reckoning).
+const EASY: f64 = 10.0;
 /// Sound written at once: a fiftieth of a second (a pause or a switch waits for no more).
 const CHUNKS_A_SECOND: u32 = 50;
 
@@ -1484,6 +1487,9 @@ struct Track {
     /// says how fast it comes when the sound runs out).
     fetch_at: Option<Instant>,
     fetched: u64,
+    /// Its pace, and the whole file's frames (0: not known).
+    pace: Option<Arc<fetch::Pace>>,
+    total: u64,
     /// The next piece asked for ahead, and the file's size (0: not known yet).
     spare: Option<Spare>,
     size: u64,
@@ -1577,6 +1583,25 @@ impl Track {
             self.written * 8 / u64::from(self.decimation)
         } else {
             self.written
+        }
+    }
+
+    /// Bytes a second of its sound: of what was decoded, or of the whole file if that is
+    /// more (a silent beginning says nothing of the rest); 0: not known yet.
+    fn speed(&self) -> f64 {
+        let whole = if self.total > 0 && self.rate > 0 {
+            self.size as f64 * f64::from(self.rate) / self.total as f64
+        } else {
+            0.0
+        };
+        whole.max(f64::from(self.stream.bitrate()) * 125.0)
+    }
+
+    /// The download under way keeps the page's pace only with enough ahead: what plays now
+    /// (`current`) must not wait for it.
+    fn hasten(&self, current: bool) {
+        if let Some(p) = &self.pace {
+            p.hurry(current && (self.hold || (self.stream.pending() as f64) < self.speed() * EASY));
         }
     }
 
@@ -2015,6 +2040,7 @@ impl Player {
                 {
                     t.fetched += b.len() as u64;
                     self.data(id, &b);
+                    self.hasten(id);
                 }
             }
             Event::FetchDone(n, id, k, d) if ours(n, &self.ctl) => {
@@ -2025,6 +2051,7 @@ impl Player {
                     return;
                 }
                 t.cancel = None;
+                t.pace = None;
                 if let Some(e) = &d.error {
                     qlog::warn!("загрузка потока {id}: {e}");
                 }
@@ -2195,6 +2222,8 @@ impl Player {
                                 cancel: None,
                                 fetch_at: None,
                                 fetched: 0,
+                                pace: None,
+                                total: 0,
                                 spare: None,
                                 size: 0,
                                 loads: Loads::default(),
@@ -2488,6 +2517,9 @@ impl Player {
         let k = t.fetching;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
+        let pace = Arc::new(fetch::Pace::new(pace));
+        t.pace = Some(pace.clone());
+        t.hasten(self.cur == Some(id));
         // this piece asked for ahead (the same link, from here, as far at least)
         let ahead = t
             .spare
@@ -2530,7 +2562,7 @@ impl Player {
                     .filter(fetch::Opened::ok)
                     .unwrap_or_else(|| fetch::open(&url, from, to));
                 head.ttfb = at.elapsed().as_secs_f64();
-                let done = fetch::read(head, from, to, pace, &cancel, |b| {
+                let done = fetch::read(head, from, to, &pace, &cancel, |b| {
                     !cancel.load(Ordering::Relaxed) && me.send(Event::Fetched(n, id, k, b)).is_ok()
                 });
                 let _ = me.send(Event::FetchDone(n, id, k, done));
@@ -2539,8 +2571,16 @@ impl Player {
             && let Some(t) = self.tracks.get_mut(&id)
         {
             t.cancel = None;
+            t.pace = None;
             let v = refuse("no thread");
             self.send(&v);
+        }
+    }
+
+    /// See `Track::hasten`.
+    fn hasten(&self, id: u32) {
+        if let Some(t) = self.tracks.get(&id) {
+            t.hasten(self.cur == Some(id));
         }
     }
 
@@ -2665,6 +2705,7 @@ impl Player {
                 }
                 t.hold = true;
                 t.stuck = true;
+                t.hasten(true);
                 self.want(id);
                 self.wait(id);
             }
@@ -2686,6 +2727,7 @@ impl Player {
             t.told = true;
             t.rate = f.rate;
             t.kbps = f.bitrate;
+            t.total = u64::try_from(f.total).unwrap_or(0);
             let landed = t.seek.then(|| t.stream.landed()).flatten();
             let rate = f.rate;
             let mut v = serde_json::to_value(&f).unwrap_or_default();
@@ -3134,6 +3176,7 @@ impl Player {
         let Some(t) = self.tracks.get(&id) else {
             return;
         };
+        t.hasten(true);
         let held = self.held_frames(t);
         let next = self
             .next

@@ -147,7 +147,9 @@ computer, and a closed section's file by a link the site signs for the visitor.
   request a stream at a time, at most 32 MB, a thread each; HTTPS through rustls with ring
   and the roots of webpki-roots; a connection kept for the next ranges; `pace` — bytes a
   second at most, which the player sends once enough is ahead, so that DSD512's 45 Mbit/s
-  doesn't hold up the visitor's own requests to the site; the next piece's request, as long
+  doesn't hold up the visitor's own requests to the site; with less than 10 s ahead it is not
+  kept and the bytes come as fast as they can (0.22.1: a player that reckoned it by a track's
+  silent beginning stopped the sound); the next piece's request, as long
   as this one, is sent while this one's body comes, so that a server slow to answer costs
   its wait once), answered with `{
   "t": "got", "id", "status", "size", "n", "error", "cancelled" }`. Only that site's

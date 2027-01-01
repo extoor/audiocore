@@ -4,14 +4,15 @@
 //! straight into the stream, as the page's would; the page paces the requests as it
 //! paces its own (only what it asks for is fetched, one request a stream at a time); with
 //! enough already ahead it says how fast (`pace`): DSD512 is 45 Mbit/s, and at the line's
-//! speed it held up the visitor's own requests to the site.
+//! speed it held up the visitor's own requests to the site. That pace holds only while
+//! enough is ahead here (`Pace`).
 //!
 //! Only the site the controller's extension let it on (`site` in `hello`): HTTPS (plain
 //! HTTP to this machine only — a site under development), its own origin, redirects only
 //! to HTTPS (Audius's storage). No other address, no file of this machine.
 
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tungstenite::Bytes;
@@ -20,6 +21,38 @@ use tungstenite::Bytes;
 pub const MAX_RANGE: u64 = 32 << 20;
 /// Pieces of a body handed on as they come.
 const PIECE: usize = 64 << 10;
+
+/// The pace's naps: a cancel and a change of the pace are heard after one.
+const NAP: Duration = Duration::from_millis(100);
+
+/// Bytes a second a request comes at (0: as fast as they come): the page's, while the
+/// service lets it. The page reckons it by the bitrate of the first frames, and of a track
+/// that begins with silence that is next to nothing (187 bytes a second: the sound ran out
+/// and never came back), so the service takes it off while little is ahead (`hurry`).
+#[derive(Debug, Default)]
+pub struct Pace {
+    asked: u64,
+    now: AtomicU64,
+}
+
+impl Pace {
+    pub fn new(asked: u64) -> Self {
+        Self {
+            asked,
+            now: AtomicU64::new(asked),
+        }
+    }
+
+    /// As fast as they come from now on, or as asked again.
+    pub fn hurry(&self, on: bool) {
+        self.now
+            .store(if on { 0 } else { self.asked }, Ordering::Relaxed);
+    }
+
+    fn now(&self) -> u64 {
+        self.now.load(Ordering::Relaxed)
+    }
+}
 
 /// What a request ended with.
 #[derive(Debug, Default)]
@@ -103,7 +136,14 @@ pub fn range(
     cancel: &Arc<AtomicBool>,
     give: impl FnMut(Bytes) -> bool,
 ) -> Done {
-    read(open(url, from, to), from, to, pace, cancel, give)
+    read(
+        open(url, from, to),
+        from,
+        to,
+        &Pace::new(pace),
+        cancel,
+        give,
+    )
 }
 
 /// Sends the request for bytes `from..=to` and waits for its head: the next piece's,
@@ -126,12 +166,12 @@ pub fn open(url: &str, from: u64, to: u64) -> Opened {
     }
 }
 
-/// The body of an `open`ed request, as `range`.
+/// The body of an `open`ed request, as `range`; the pace may change as it comes.
 pub fn read(
     opened: Opened,
     from: u64,
     to: u64,
-    pace: u64,
+    pace: &Pace,
     cancel: &Arc<AtomicBool>,
     mut give: impl FnMut(Bytes) -> bool,
 ) -> Done {
@@ -167,20 +207,24 @@ pub fn read(
     }
     let mut body = res.body_mut().as_reader();
     let mut buf = vec![0u8; PIECE];
-    let began = Instant::now();
+    // the pace now: since when, and the bytes before it
+    let (mut rate, mut since, mut before) = (pace.now(), Instant::now(), 0);
     while done.got < want {
-        // ahead of the pace: waits (in short naps, a cancel heard)
-        if pace > 0 {
-            let due = Duration::from_secs_f64(done.got as f64 / pace as f64);
-            let now = began.elapsed();
-            if due > now {
-                std::thread::sleep((due - now).min(Duration::from_millis(100)));
-                continue;
-            }
-        }
         if cancel.load(Ordering::Relaxed) {
             done.cancelled = true;
             return done;
+        }
+        let now = pace.now();
+        if now != rate {
+            (rate, since, before) = (now, Instant::now(), done.got);
+        }
+        // ahead of the pace: waits
+        if rate > 0 {
+            let due = (done.got - before) as f64 / rate as f64 - since.elapsed().as_secs_f64();
+            if due > 0.0 {
+                std::thread::sleep(NAP.min(Duration::from_secs_f64(due)));
+                continue;
+            }
         }
         let most = usize::try_from((want - done.got).min(PIECE as u64)).unwrap_or(PIECE);
         match body.read(&mut buf[..most]) {
@@ -246,6 +290,53 @@ mod tests {
             took >= Duration::from_millis(230) && took < Duration::from_millis(600),
             "{took:?}"
         );
+    }
+
+    /// A file of 1 MB served once, on this machine.
+    fn served() -> String {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.flac", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0u8; 1024]).unwrap();
+            let n = 1 << 20;
+            let h = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {n}\r\nContent-Range: bytes 0-{}/{n}\r\n\r\n",
+                n - 1
+            );
+            let _ = c.write_all(h.as_bytes());
+            let _ = c.write_all(&vec![7u8; n]);
+        });
+        url
+    }
+
+    /// A pace next to nothing (a track's silent beginning): taken off, the rest comes at
+    /// once; and while it holds, a cancel is heard.
+    #[test]
+    fn a_pace_taken_off_and_a_cancel() {
+        for stop in [false, true] {
+            let url = served();
+            let (pace, cancel) = (Arc::new(Pace::new(187)), Arc::new(AtomicBool::new(false)));
+            let (p, c) = (pace.clone(), cancel.clone());
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                if stop {
+                    c.store(true, Ordering::Relaxed);
+                } else {
+                    p.hurry(true);
+                }
+            });
+            let t = Instant::now();
+            let to = (1 << 20) - 1;
+            let d = read(open(&url, 0, to), 0, to, &pace, &cancel, |_| true);
+            let took = t.elapsed();
+            other.join().unwrap();
+            assert!(took >= Duration::from_millis(290), "{took:?}");
+            assert!(took < Duration::from_secs(2), "{took:?}");
+            assert_eq!(d.cancelled, stop);
+            assert_eq!(d.got == 1 << 20, !stop);
+        }
     }
 
     /// TLS (graviola, webpki-roots) against a real server: `cargo test -- --ignored`.
